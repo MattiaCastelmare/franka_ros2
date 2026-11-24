@@ -133,3 +133,51 @@ class TrapezoidalTimingLaw(TimingLaw):
         self._s_dot = s_dot
         self._s += s_dot * dt
         return self._s, s_dot, s_ddot
+
+
+class GovernedPhase:
+    """Phase time-scaling by the phase governor's sigma, with consistent derivatives.
+
+    EXPERIMENT (experiment/cbf-reactivity, F-3-3). The commander advances its timing
+    law by a SCALED step ``dt * sigma``, i.e. on a virtual clock tau with
+    ``dtau/dt = sigma``. The law's own outputs are derivatives in tau:
+    ``s' = ds/dtau`` and ``s'' = d2s/dtau2``. The reference derivatives in real time
+    are therefore (chain rule)::
+
+        ds/dt   = s' * sigma
+        d2s/dt2 = s'' * sigma**2 + s' * dsigma/dt
+
+    The original commander passes ``s'`` and ``s''`` straight to the path (F-3-3), which
+    overstates v_d by 1/sigma and the centripetal part of a_d by 1/sigma**2 while
+    sigma < 1, and has no dsigma/dt term.
+
+    dsigma/dt needs a differentiable sigma. The governor's raw sigma is piecewise
+    constant between cbf_status updates (steps up to ~0.7 per tick were measured),
+    so it is first low-passed with time constant ``tau_s`` [s]; the SAME filtered
+    sigma advances the phase and scales the derivatives, and dsigma/dt is its
+    backward difference. Position, velocity and acceleration of the reference are
+    then mutually consistent (tested in test_governed_phase.py). ``tau_s = 0``
+    applies the raw sigma with a backward-difference derivative.
+    """
+
+    def __init__(self, tau_s: float = 0.1) -> None:
+        self.tau_s = max(0.0, float(tau_s))
+        self.reset()
+
+    def reset(self) -> None:
+        self.sigma = 1.0
+        self.sigma_dot = 0.0
+
+    def step(self, law: TimingLaw, dt: float, sigma_raw: float):
+        """Advance *law*; return ``(s, s_tau_dot, s_tau_ddot, s_dot, s_ddot)``.
+
+        The first three are the law's own (virtual-time) outputs, the last two the
+        real-time derivatives to feed ``path.velocity`` / ``path.acceleration``.
+        """
+        prev = self.sigma
+        if dt > 0.0:
+            a = dt / (self.tau_s + dt)
+            self.sigma = prev + a * (float(sigma_raw) - prev)
+            self.sigma_dot = (self.sigma - prev) / dt
+        s, s1, s2 = law.step(dt * self.sigma)
+        return s, s1, s2, s1 * self.sigma, s2 * self.sigma * self.sigma + s1 * self.sigma_dot

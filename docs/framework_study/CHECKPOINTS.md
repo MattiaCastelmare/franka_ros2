@@ -2639,3 +2639,27 @@ This entry was reconstructed afterwards, at C-002, from PROGRESS.md and the chap
    keep `refactor/r2-single-executor-default`, which holds unmerged R2 code.
 6. **Exact next action:** wait for the user. The next phase is the B-2 baseline review, then the
    incremental refactoring (record §7), each with its own approval.
+
+## C-081 — 2026-11-24 — Phase governor A/B/C campaign recorded; governor OFF by default on `experiment/cbf-reactivity`
+
+- User request (pasted task, 2026-11-24): make configuration C (governor off) the default, keep the
+  implementation, the F-3-3 correction and A / B / C reproducible; no robot; no commit, merge or push
+  without approval. Branch `experiment/cbf-reactivity` (HEAD `34d8daa`); `humble-mattia` untouched;
+  stashes untouched.
+1. **Recorded the campaign** (2026-11-23, 27 valid Gazebo cells): F-8-67 (results), F-8-68 (joint-6
+   torque events = timing; two unfixed side findings). F-3-3 row annotated; Q-3-2 partly answered.
+2. **Code (uncommitted):** `pentagon_qddot_commander.py` `governor_enabled` default `False`;
+   `gz_cbf_stack.launch.py` `phase_governor` default `false`; `torque_control_stack.launch.py` new
+   optional `phase_governor` / `governor_feedforward` (empty = node default); `test_governed_phase.py`
+   +7 tests. Decision D-8-1, record F-8-69.
+3. **Verification:** suites 1424/35/9 (same 35 IDs as a clean `git archive HEAD`, 1405/35/9), 179/0;
+   hardware-launch expansion identical to HEAD with no new argument; rebuild (copy mode) and Gazebo
+   smoke S1 seed 0: default / A / B 3/3 ok (F-8-69, F-8-70). Stale param capture noted (F-8-71).
+   Evidence `~/franka_baseline_evidence/cbf_reactivity/governor_default_off_20261124/`.
+4. **Open:** Q-8-1, more commander HARD resets with the governor OFF, to investigate later.
+   Chapter 16: F-8-67, F-8-69, F-8-70 (B.1), F-8-68 (B.4), F-8-71 (B.11); 196 rows. Not done: no
+   hardware validation.
+5. **Committed** on `experiment/cbf-reactivity` at the user's request (2026-11-24; user authorship;
+   no push, no merge).
+6. **Exact next action:** wait for the user. Candidate next step: Q-8-1 (offline analysis of the
+   campaign resets). No further Gazebo or hardware work without approval.

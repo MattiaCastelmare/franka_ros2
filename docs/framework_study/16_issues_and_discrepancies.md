@@ -48,6 +48,9 @@ every recorded run evidence about another revision).
 | F-3-15 | `StateGovernor.velocity_margin` scores a stopped joint against its upper envelope only | `check_nominal_shaping.py` | S2 | P2 | high | yes | no | use the binding side by position, not by sign(q̇) | — |
 | F-5-17 | ISO stop-latch deadlock (dormant; needs `iso_enabled` + `iso_monitor_enabled`) | static | S2 | P2 | high | static | no | break the cycle between `fault_braking` and the monitor's STALE trip | F-5-19 |
 | F-5-19 | ISO monitor liveness is one-sided (trips 30 ms after start; ignores a dead filter) | static | S2 | P2 | high | static | no | timestamped status; bidirectional heartbeat | F-5-17 |
+| F-8-67 | Phase governor (CMD-3) A/B/C Gazebo campaign, 27 cells: OFF (σ = 1) tracks better, is smoother and keeps more clearance (S1/S2/S3 min 0.125/0.138/0.149 m vs A 0.111/0.102/0.135, B 0.100/0.117/0.121); about half of the governor's slowdown is caused by the table and furniture; OFF has more commander HARD resets (Q-8-1) | `governor_abc_20261123/` (Runtime) | S3 | P1 | medium (n = 3) | yes | sim | governor OFF by default (D-8-1); direction-aware redesign if slowing is needed | F-3-3, F-8-69, F-8-70 |
+| F-8-69 | Decision D-8-1: governor OFF by default (node `governor_enabled` False, Gazebo `phase_governor` false, optional hardware launch args); F-3-3 correction kept opt-in; hardware default not validated on the robot | code, tests 1424/35/9 = HEAD's 35, sim smoke 3/3 | S3 | P1 | high | yes | sim | validate on hardware with approval; watch HARD resets (Q-8-1) | F-8-67, F-3-3 |
+| F-8-70 | With the governor ON, S1 clearance went below d_safe in 3 of 8 cells (≤ 3.5 mm), OFF 0 of 4 | `governor_default_off_20261124/` (Runtime) | S3 | P2 | medium (small n) | yes | sim | none beyond D-8-1 | F-8-67 |
 
 ### B.2 CBF mathematical formulation
 
@@ -93,6 +96,7 @@ every recorded run evidence about another revision).
 | F-1-8 | `lpf_alpha`, `tau_max_scale`, `urdf_path` written into the controller YAML but never declared → inert launch arguments | static | S3 | P2 | high | static | no | declare or remove | F-4-7 |
 | F-1-3 | Torque-stack docstring: "rt_torque_controller adds g(q)" (it does not; firmware/plugin does) | static | S4 | P3 | high | static | no | correct the docstring | F-4-13 |
 | F-4-13 | The same claim in `qddot_to_torque`'s module docstring | static | S4 | P3 | high | static | no | as above | F-1-3 |
+| F-8-68 | Joint-6 torque-limit events in GUI runs are timing-induced: a ≥ 0.1 s τ_ff gap triggers `rt_torque_controller`'s HOLD, whose unbounded PD step exceeds 12 N·m for one tick; executed torque never exceeded 12 N·m (DART clamp; +0.2 N·m friction in the measurement); gone at RTF 0.30 | `governor_abc_20261123/torque_investigation/` (Runtime + code) | S3 | P2 | high | yes | sim | keep the stack fed (rate); bound the HOLD law only as an approved hardware-controller change | F-4-7, F-7-6 |
 
 ### B.5 Perception and tracking
 
@@ -278,8 +282,9 @@ every recorded run evidence about another revision).
 | F-7-8 | The old technical guide is stale (E.3: QP size, fallback, slew rule, FIFO, logger truth) and misses the 10 mechanisms of E.4; its config values still match but 51 keys are missing | `check_guide_vs_code.py` (21 checks) | S3 | P3 | high | yes | — | Part E; do not use the guide as reference | F-0-9 |
 | F-8-11 | S6A record overstated "no obstacle row bound / only the box" (`n_act` = count h̄ < 0; slew bound and the gap-dependent link-speed cap also acted) and F-8-5's budget argument; corrected by dated notes | S6A.1 (code + Derived) | S4 | P3 | high | S6A.1 | — | none beyond the notes; read binding from per-row data in future runs | F-5-23, F-8-5 |
 | F-8-65 | `humble-mattia` carries the R2 documentation and tools (cherry-picked `0895a2c`, `68e2cdd`, `62c0c5f`) but not R2's code (`cadaf62`, `359dd7c`); those documents cite R2-branch hashes, and R2-specific tools assume the R2 install (`r2gz_resolve.py` requires an installed `executor_mode: single`; `r2_default_replay.py` would build MT(3) on this install) | integration record §2 | S4 | P3 | high | yes | — | run R2 tools only from the R2 branch and install; the integration record maps the hashes | F-8-61 |
+| F-8-71 | The fake-hardware param capture (`sim_reference_contract/fake_hw/params/NS_1__pentagon_qddot_commander.yaml`, `ac528f1`) still shows `governor_enabled: true`; not compared by `graph_contract.py`; kept as a dated record | static | S4 | P3 | high | static | no | note on recapture | F-8-69 |
 
-Total: 191 findings (B.6 repeats F-4-9 only as a pointer). `tools/stage7_verification/check_docs.py`
+Total: 196 findings (B.6 repeats F-4-9 only as a pointer). `tools/stage7_verification/check_docs.py`
 asserts that every ID of PROGRESS §4 has exactly one row here.
 
 ---

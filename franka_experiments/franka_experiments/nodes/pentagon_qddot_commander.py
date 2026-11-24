@@ -75,7 +75,7 @@ from franka_experiments.utils.trajectory import (
     LinearSegmentPath, CompositePath,
 )
 from franka_experiments.utils.timing_law import (
-    LinearTimingLaw, ExponentialTimingLaw, TrapezoidalTimingLaw,
+    LinearTimingLaw, ExponentialTimingLaw, TrapezoidalTimingLaw, GovernedPhase,
 )
 from franka_experiments.utils.logging_utils import ThrottledLogger, vec_to_str
 from franka_experiments.utils.singularity_recovery import SingularityRecovery
@@ -234,13 +234,27 @@ class PentagonQddotCommander(Node):
         # (thresholds of 3.75 cm and 1.5 cm, which a real obstacle never
         # reaches, so the governor never fired at all) to 1.5 / 0.8. The values
         # below are only the fallback for a config that does not carry them.
-        self.declare_parameter('governor_enabled',   True)
+        #
+        # DEFAULT OFF (experiment/cbf-reactivity, 2026-11-24): the Gazebo A/B/C
+        # campaign (governor_abc_20261123, 27 cells) found sigma = 1 better on
+        # tracking and smoothness with no loss of clearance; the governor stays
+        # in the code and is enabled explicitly with governor_enabled:=true
+        # (launch arg phase_governor:=true). The hardware default changes with
+        # it and is NOT yet validated on the real robot.
+        self.declare_parameter('governor_enabled',   False)
         self.declare_parameter('governor_r_full',
                                float(_params.get('governor_r_full', 0.25)))
         self.declare_parameter('governor_r_stop',
                                float(_params.get('governor_r_stop', 0.10)))
         self.declare_parameter('governor_sigma_min', 0.05)  # never exactly 0
         self.declare_parameter('governor_timeout',   0.5)   # [s] stale -> sigma=1
+        # EXPERIMENT (experiment/cbf-reactivity, F-3-3): how sigma enters the
+        # reference derivatives. 'original' (default, shipped behaviour) passes the
+        # timing law's virtual-time s_dot/s_ddot to the path unscaled (F-3-3);
+        # 'consistent' uses ds/dt = sigma*s_dot and d2s/dt2 = sigma^2*s_ddot +
+        # dsigma/dt*s_dot on a low-passed sigma (timing_law.GovernedPhase).
+        self.declare_parameter('governor_feedforward', 'original')
+        self.declare_parameter('governor_sigma_tau',   0.1)  # [s] consistent only
         self.declare_parameter('cbf_status_topic',   '/NS_1/cbf_status')
         # ── ISO layer: the independent monitor's stop ────────────────────
         # While iso_safety_monitor has a stop latched the commander publishes
@@ -363,6 +377,12 @@ class PentagonQddotCommander(Node):
             f'{self.gov_d_stop:.3f} m (x d_safe={d_safe} m)')
         self.gov_s_min   = float(self.get_parameter('governor_sigma_min').value)
         self.gov_timeout = float(self.get_parameter('governor_timeout').value)
+        gov_ff = str(self.get_parameter('governor_feedforward').value).strip().lower()
+        if gov_ff not in ('original', 'consistent'):
+            raise ValueError(f'governor_feedforward={gov_ff!r}: expected original or consistent')
+        self._gov_phase = (GovernedPhase(float(self.get_parameter('governor_sigma_tau').value))
+                           if gov_ff == 'consistent' else None)
+        self.get_logger().info(f'governor: enabled={self.gov_on} feedforward={gov_ff}')
         self.cart_err_max = float(self.get_parameter('cart_err_max').value)
         # (d_obs_min, monotonic stamp) from cbf_status; +inf = nothing in range.
         self._cbf_dmin   = float('inf')
@@ -936,10 +956,16 @@ class PentagonQddotCommander(Node):
                     f'{self._cbf_dmin:.3f} m) — path may be blocked')
         else:
             self._gov_slow_since = None
-        s, s_dot, s_ddot = self._timing.step(actual_dt * self._gov_sigma)
+        if self._gov_phase is None:
+            # original: the virtual-time s_dot/s_ddot go to the path unscaled (F-3-3).
+            s, s_dot, s_ddot = self._timing.step(actual_dt * self._gov_sigma)
+            s_dot_t, s_ddot_t = s_dot, s_ddot
+        else:
+            s, s_dot, s_ddot, s_dot_t, s_ddot_t = self._gov_phase.step(
+                self._timing, actual_dt, self._gov_sigma)
         p_d = self._path.position(s)
-        v_d = self._path.velocity(s, s_dot)
-        a_d = self._path.acceleration(s, s_dot, s_ddot)
+        v_d = self._path.velocity(s, s_dot_t)
+        a_d = self._path.acceleration(s, s_dot_t, s_ddot_t)
 
         # 6D error
         np.subtract(p_d, self._p_ee, out=self._tmp3)
@@ -1481,6 +1507,8 @@ class PentagonQddotCommander(Node):
 
         self._timing = self._build_timing_law()
         self._timing.reset(0.0)
+        if self._gov_phase is not None:
+            self._gov_phase.reset()
 
         # Seed joint-space integration from the current measured state
         np.copyto(self._q_d,  js['q'])

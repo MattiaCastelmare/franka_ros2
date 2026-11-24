@@ -143,6 +143,7 @@ _ALL_PARAMS = [
     'start_move_group',
     'motion_source', 'rl_onnx_model', 'rl_sim_config', 'rl_target_xyz',
     'rl_target_sequence', 'rl_action_scale', 'isolation_test', 'external_plant',
+    'phase_governor', 'governor_feedforward',
     'cbf_param_overrides',
     'robot_config_yaml', 'torque_command_topic', 'controller_spawner_timeout_s',
     'torque_dynamics_delay_s', 'torque_rtd_delay_s', 'torque_commander_extra_delay_s',
@@ -926,7 +927,16 @@ def _launch_all(context):
             # False on the node itself and nothing else in this launch file
             # ever set it — a run that does not pass isolation_test:=true is
             # therefore identical to before this argument existed.
-            parameters=[{'isolation_test': _as_bool(p['isolation_test'])}],
+            #
+            # phase_governor / governor_feedforward: passed ONLY when set, so an
+            # unset argument leaves the node's own defaults (governor OFF since
+            # 2026-11-24, feedforward 'original') and any global SetParameter of
+            # an including launch file (gz_cbf_stack) in force.
+            parameters=[{'isolation_test': _as_bool(p['isolation_test']),
+                         **({'governor_enabled': _as_bool(p['phase_governor'])}
+                            if p['phase_governor'].strip() else {}),
+                         **({'governor_feedforward': p['governor_feedforward'].strip().lower()}
+                            if p['governor_feedforward'].strip() else {})}],
         )
         commander_label = 'pentagon_qddot_commander'
     if motion_source == 'none':
@@ -1256,6 +1266,20 @@ def generate_launch_description():
                             'isolation/step-response diagnostic instead of the '
                             'normal pentagon trajectory. Self-terminating '
                             '(14 s, 7 joints x 2 s)'),
+            # pentagon_qddot_commander's proximity phase governor (CMD-3). Empty =
+            # the node default: OFF since 2026-11-24 (Gazebo A/B/C campaign
+            # governor_abc_20261123; NOT yet validated on the real robot).
+            DeclareLaunchArgument(
+                'phase_governor',
+                default_value='',
+                description='pentagon_qddot_commander governor_enabled: true = '
+                            'phase governor on; false or empty = off (node default)'),
+            DeclareLaunchArgument(
+                'governor_feedforward',
+                default_value='',
+                description='pentagon_qddot_commander governor_feedforward: '
+                            'original (F-3-3) | consistent (F-3-3 corrected); '
+                            'empty = node default (original)'),
 
             # ── Wiring / sequencing (defaults in config/launch_defaults.yaml) ──
             DeclareLaunchArgument(
