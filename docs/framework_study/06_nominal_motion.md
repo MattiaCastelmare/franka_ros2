@@ -258,7 +258,8 @@ order, modifies it before the QP `min ½‖q̈ − q̈_nom‖²` (chapter 08):
 
 Each bias is computed from the nominal as already modified by the previous steps.
 
-Which terms are on in the hardware default (`effective_params.py`): the zone fade, the state
+Which terms are on in the hardware default (`effective_params.py`, at the baseline; the zone fade
+is off by default on `experiment/cbf-reactivity` since 2026-11-24, §6.1): the zone fade, the state
 governor, the tangential bias (gain 0.5), go-around, lateral evasion and livelock. Outrun is off.
 `minimal_l1` turns all of them off. The EMA factors are a = α^(Δt/0.01 s) at the 300 Hz tick
 (`__init__` L332–336, Verified): a_tan = 0.9^{1/3} = 0.965 (τ = −Δt/ln a ≈ 95 ms) and
@@ -271,6 +272,13 @@ w_task = `ZoneLadder.task_weight(d_obs_min, dt)`. Its target is
 1 − (0.5·w_prio(d) + w_hold(d)), clipped to [0, 1]; it falls at once and recovers at 1/0.5 s⁻¹.
 Then q̈_nom ← w_task q̈_nom + (1 − w_task)(−k_brake q̇). This is the "hold" rung of 07 §5: the
 task is suspended, the barrier rows keep full authority.
+
+> **Branch `experiment/cbf-reactivity`, 2026-11-24 (after the baseline; D-8-2, F-8-72, F-8-76).**
+> This fade (SHP-1) is now behind `zone_task_fade_enabled`, **false by default** in
+> `fr3_control.yaml` and in both launch files (re-enable with `zone_task_fade_enabled:=true`).
+> With it off, w_task ≡ 1 and STEP 3a is skipped; the ladder's gain schedule and slack multipliers
+> (07 §5) are unchanged. In the Gazebo A/B study it never activated in a realistic scenario and gave
+> no measured benefit where it did. Not validated on the robot. The baseline text above is unchanged.
 
 ### 6.2 State governor (`utils/state_governor.py`, Verified)
 

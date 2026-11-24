@@ -143,7 +143,7 @@ _ALL_PARAMS = [
     'start_move_group',
     'motion_source', 'rl_onnx_model', 'rl_sim_config', 'rl_target_xyz',
     'rl_target_sequence', 'rl_action_scale', 'isolation_test', 'external_plant',
-    'phase_governor', 'governor_feedforward',
+    'phase_governor', 'governor_feedforward', 'zone_task_fade_enabled',
     'cbf_param_overrides',
     'robot_config_yaml', 'torque_command_topic', 'controller_spawner_timeout_s',
     'torque_dynamics_delay_s', 'torque_rtd_delay_s', 'torque_commander_extra_delay_s',
@@ -390,6 +390,13 @@ def _cbf_parameters(p) -> list:
         'enable_latency_compensation': _as_bool(p['latency_compensation']),
         'enable_uncertainty_margin': _as_bool(p['uncertainty_margin']),
         'enable_zone_ladder':       _as_bool(p['zone_ladder']),
+        # The zone ladder's TASK FADE only (SHP-1); passed ONLY when set, so an
+        # unset argument leaves fr3_control.yaml's default (OFF since
+        # 2026-11-24) and any global SetParameter of an including launch file
+        # (gz_cbf_stack) in force. .get: bag_replay / ball_closed_loop build
+        # their own p.
+        **({'zone_task_fade_enabled': _as_bool(p['zone_task_fade_enabled'])}
+           if str(p.get('zone_task_fade_enabled', '')).strip() else {}),
         'enable_vobs_in_hdot':      _as_bool(p['vobs_in_hdot']),
         'enable_velocity_standoff': _as_bool(p['velocity_standoff']),
         # ── ISO 10218-1/-2:2025 layer ────────────────────────────────
@@ -1280,6 +1287,16 @@ def generate_launch_description():
                 description='pentagon_qddot_commander governor_feedforward: '
                             'original (F-3-3) | consistent (F-3-3 corrected); '
                             'empty = node default (original)'),
+            # cbf_safety_filter's zone-ladder task fade (SHP-1). Empty = the
+            # fr3_control.yaml default: OFF since 2026-11-24 (Gazebo A/B study
+            # zone_fade_ab_20261124; NOT yet validated on the real robot). Row
+            # gains and slack multipliers of the ladder are not affected.
+            DeclareLaunchArgument(
+                'zone_task_fade_enabled',
+                default_value='',
+                description='cbf_safety_filter zone_task_fade_enabled: true = '
+                            'zone-ladder nominal fade on; false or empty = off '
+                            '(fr3_control.yaml default)'),
 
             # ── Wiring / sequencing (defaults in config/launch_defaults.yaml) ──
             DeclareLaunchArgument(
@@ -1338,7 +1355,8 @@ def generate_launch_description():
                             'slack priority and whether the trajectory runs at '
                             'all; boundaries are multiples of d_safe '
                             '(zone_r_*). Below zone_r_hold*d_safe the TASK is suspended and '
-                            'the nominal becomes a braking command; the barrier '
+                            'the nominal becomes a braking command (only with '
+                            'zone_task_fade_enabled:=true, off by default); the barrier '
                             'rows keep full authority, so this is not a freeze '
                             '(cbf_safety_filter enable_zone_ladder)'),
             DeclareLaunchArgument(

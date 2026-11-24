@@ -407,6 +407,9 @@ params:
   #   hold     < 0.25·d_safe       (0.05)  priority gains, plus the TASK is
   #                      switched off.
   #
+  # (The task fade described here runs only with zone_task_fade_enabled: true,
+  # OFF by default since 2026-11-24 — see that key below. The gain schedule and
+  # the slack multipliers do not depend on it.)
   # WHY HOLD IS NOT A FREEZE. The nominal is faded into -k_brake*qdot, so the
   # arm sheds its speed and stops pursuing the path, while every barrier row
   # keeps full authority to push it away. It is not a latch, for three reasons
@@ -553,6 +556,19 @@ params:
   # short enough not to be read as a hang. 0.0 restores an instant resume,
   # which will step the nominal by whatever the commander wants at that moment.
   zone_resume_s: 0.5
+
+  # The ladder's TASK FADE only (SHP-1) — cbf_safety_filter STEP 3a,
+  # q̈_nom -> w·q̈_nom + (1-w)(-k_brake·q̇) with w = ZoneLadder.task_weight(d_obs_min).
+  # false bypasses that blend and nothing else: the per-row k0/k1 schedule and
+  # the slack multipliers of the ladder (built by the constraint builder's own
+  # instance), the state governor and every CBF row are unchanged. Inert while
+  # enable_zone_ladder is false.
+  # OFF by default since 2026-11-24 (decision D-8-2, experiment/cbf-reactivity):
+  # in the Gazebo A/B study (~/franka_baseline_evidence/cbf_reactivity/
+  # zone_fade_ab_20261124) it never activated in a realistic scenario and gave no
+  # measurable benefit where it did. true = the behaviour before that date
+  # (launch: zone_task_fade_enabled:=true). NOT validated on the real robot.
+  zone_task_fade_enabled: false
 
   # NOTE: cbf_activation_margin / cbf_hysteresis below are RETIRED for
   # cbf_safety_filter — that node replaced its old step activation gate

@@ -2663,3 +2663,34 @@ This entry was reconstructed afterwards, at C-002, from PROGRESS.md and the chap
    no push, no merge).
 6. **Exact next action:** wait for the user. Candidate next step: Q-8-1 (offline analysis of the
    campaign resets). No further Gazebo or hardware work without approval.
+
+## C-082 — 2026-11-24 — SHP-1 zone-ladder nominal fade: A/B study recorded; fade OFF by default on `experiment/cbf-reactivity`
+
+- User requests (2026-11-24): investigate SHP-1 with a reversible switch and an A/B Gazebo study
+  (no robot, no default change, no commit); then, after the report, "I approve disabling the
+  Zone-ladder task fade by default", with a launch argument `zone_task_fade_enabled:=true` on both
+  launch files, every other mechanism unchanged, short smoke tests, documentation, and a commit on
+  `experiment/cbf-reactivity` (no push, no merge, `humble-mattia` untouched). HEAD before: `d930c32`.
+  Stashes untouched.
+1. **Study** (evidence `~/franka_baseline_evidence/cbf_reactivity/zone_fade_ab_20261124/`, README,
+   `SHP1_ANALYSIS.md`, `PROTOCOL.md` with two amendments): 44 valid cells (S1, S2, S3, S6e × 3 seeds;
+   S4e × 10 seeds; 3 start-up hangs kept and rerun), GUI side-by-side videos for 5 scenarios, 66
+   focused tests. Findings F-8-72 (results), F-8-73 (F-8-21 blinds the fade band with real
+   perception), F-8-74 (unresolved S4e joint-position trips, both arms), F-8-75 (A/A noise floor),
+   F-8-77 (side observations).
+2. **Code:** `fr3_control.yaml` `zone_task_fade_enabled: false` (+ comments, also in
+   `launch_defaults.yaml`); `utils/config.py` spec entry; `cbf_safety_filter.py` STEP 3a guard and
+   `task_fade=` start-up log; `gz_cbf_stack.launch.py` argument `zone_task_fade_enabled` (default
+   false; the study's `zone_task_fade:=` is refused); `torque_control_stack.launch.py` argument
+   `zone_task_fade_enabled` (empty = YAML default, passed only when set); tests
+   `test_zone_task_fade_switch.py` (16) + `_zone_fade_node_probe.py`. Decision D-8-2, record F-8-76.
+3. **Verification** (evidence `zone_fade_default_off_20261124/`): rebuild; suites 1440/35/9 (same 35
+   IDs as `d930c32`) and 179/0; hardware-launch default expansion identical to `d930c32`; Gazebo
+   smoke S4e seed 0: default → fade off at runtime, gain schedule active; `:=true` → fade acts; old
+   argument refused. Both smoke cells had joint-position trips (F-8-74).
+4. **Docs:** PROGRESS §0, §4 (F-8-72…F-8-77), §5 (D-8-2, Q-8-2, note on Q-8-1); chapter 16
+   (202 rows); dated notes in chapters 06 §6.1 and 07 §5.3.
+5. **Committed** on `experiment/cbf-reactivity` at the user's request (user authorship; no push, no
+   merge).
+6. **Exact next action:** wait for the user. Candidates, each on approval: Q-8-2 (offline analysis
+   of the S4e bags), Q-8-1 against the F-8-75 noise floor, hardware validation of D-8-1 / D-8-2.

@@ -69,6 +69,15 @@ _ARGS = {
     # 2026-11-24, A/B/C campaign governor_abc_20261123); true = enable it (configs A / B).
     'phase_governor': ('false', 'pentagon_qddot_commander governor_enabled: false = phase '
                                 'governor off (sigma = 1 always, default); true = governor on'),
+    # EXPERIMENT (experiment/cbf-reactivity, reversible): the zone ladder's task fade (SHP-1) in
+    # cbf_safety_filter (zone_task_fade_enabled). false = OFF, the default since 2026-11-24 (A/B
+    # study zone_fade_ab_20261124, decision D-8-2) and fr3_control.yaml's own default; true =
+    # the pre-2026-11-24 behaviour. Only the nominal fade: row gains / slack multipliers unchanged.
+    'zone_task_fade_enabled': ('false', 'cbf_safety_filter zone_task_fade_enabled: false = zone-'
+                                        'ladder nominal fade off (default); true = fade on'),
+    # The SHP-1 campaign's name for the same switch. Refused (not silently ignored) so an old
+    # command line cannot run with a different fade setting than it asks for.
+    'zone_task_fade': ('', 'RENAMED to zone_task_fade_enabled; any value is an error'),
     'governor_feedforward': ('original', 'pentagon_qddot_commander governor_feedforward: original '
                                          '= shipped (F-3-3); consistent = chain rule on sigma'),
 }
@@ -144,6 +153,12 @@ def _launch(context):
     governor_ff = p['governor_feedforward'].strip().lower()
     if governor_ff not in ('original', 'consistent'):
         raise RuntimeError(f'governor_feedforward:={governor_ff}: expected original or consistent')
+    if p['zone_task_fade'].strip():
+        raise RuntimeError('zone_task_fade:= was renamed: use zone_task_fade_enabled:=true|false')
+    zone_task_fade = p['zone_task_fade_enabled'].strip().lower()
+    if zone_task_fade not in ('true', 'false'):
+        raise RuntimeError(f'zone_task_fade_enabled:={zone_task_fade}: expected true or false')
+    zone_task_fade = zone_task_fade == 'true'
     duration = (float(p['duration_s']) if p['duration_s'] != ''
                 else (scen['T'] if scen else 0.0))
     perception_mode = p['perception'].strip().lower()
@@ -181,6 +196,7 @@ def _launch(context):
         'git': sc.git_provenance(), 'run_dir': run_dir,
         'motion': motion, 'scenario': p['scenario'], 'seed': seed, 'duration_s': duration,
         'phase_governor': phase_governor, 'governor_feedforward': governor_ff,
+        'zone_task_fade': zone_task_fade,
         'scenario_resolved': scen, 'perception': perception, 'perception_mode': perception_mode,
         'emulated_fps': float(p['emulated_fps']) if perception_mode == 'emulated' else None,
         'filter_cpu': p['filter_cpu'] or None,
@@ -225,6 +241,8 @@ def _launch(context):
         # Only pentagon_qddot_commander declares governor_enabled; every other node ignores it.
         SetParameter(name='governor_enabled', value=phase_governor),
         SetParameter(name='governor_feedforward', value=governor_ff),
+        # Only cbf_safety_filter declares zone_task_fade_enabled; every other node ignores it.
+        SetParameter(name='zone_task_fade_enabled', value=zone_task_fade),
         # experiment_logger's default-off truth columns (only the logger
         # declares these; every other node ignores an undeclared override)
         *([SetParameter(name='truth_topic', value='/sim/truth/cp_gaps'),

@@ -449,6 +449,8 @@ values: k₀ = (50, 50, 25, 12), k₁ = (14, 14, 10.5, 7), m = (0.25, 0.5, 1, 1)
   expensive under the ½ρs² cost (chapter 08).
 - The **task weight** (`task_weight`, applied in `_qp_tick`, chapter 06 §6.1) fades the nominal
   toward −k_brake·q̇. It is computed from `d_obs_min`, not per row.
+  On `experiment/cbf-reactivity` (2026-11-24, D-8-2) this fade is off by default
+  (`zone_task_fade_enabled`); the gain and slack rungs above do not depend on it.
 
 ---
 

@@ -347,7 +347,8 @@ class CBFSafetyFilter(Node):
         self._zones = ladder_from_params(P, self.get_logger())
         if self._zones is not None:
             self.get_logger().info(
-                f'zone ladder (x d_safe={P.d_safe} m): {self._zones.describe()}')
+                f'zone ladder (x d_safe={P.d_safe} m): {self._zones.describe()} '
+                f'task_fade={bool(P.zone_task_fade_enabled)}')
         self._zone_held = False     # edge detector for the hold-zone log line
         self._diag_w_task = 1.0     # last task weight, for CBFDIAG
         # State governor: the SECOND task switch, keyed on the arm's own state
@@ -1184,7 +1185,10 @@ class CBFSafetyFilter(Node):
         # avoidance, not task, and attenuating them in the zone where avoidance
         # matters most would be precisely backwards.
         w_task = 1.0
-        if self._zones is not None:
+        # zone_task_fade_enabled (SHP-1 switch, default false since 2026-11-24): false skips
+        # this blend only; the row gains and slack multipliers come from the
+        # constraint builder's own ladder and are untouched.
+        if self._zones is not None and P.zone_task_fade_enabled:
             # Global gap, not per row: there is one trajectory to switch off.
             # inf on every braking path — n_c is 0 there while `con` still
             # holds the last snapshot, and the nominal is ALREADY the braking

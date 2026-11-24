@@ -549,6 +549,8 @@ CBF_PARAM_SPEC = {
     'zone_slack_m_hold': ('float', dict(positive=True, maximum=1.0)),
     'zone_task_priority_cut': ('float', dict(minimum=0.0, maximum=1.0)),
     'zone_resume_s': ('float', dict(minimum=0.0, maximum=10.0)),
+    # SHP-1 ablation switch: false bypasses only the filter's task fade (STEP 3a).
+    'zone_task_fade_enabled': ('bool', dict()),
     'obstacle_velocity_normal_rot_max': ('float', dict(minimum=0.0, maximum=1.6)),
     'obstacle_velocity_identity_jump': ('float', dict(minimum=0.0, maximum=1.0)),
     'accept_inaccurate_qp': ('bool', dict()),

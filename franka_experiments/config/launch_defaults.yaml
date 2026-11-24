@@ -233,6 +233,8 @@ livelock_escape: true
 # multiples of d_safe (zone_r_*), so the ladder follows d_safe. Below
 # zone_r_hold*d_safe the TASK is suspended and the nominal becomes a braking command
 # — the barrier rows keep full authority throughout, so this is not a freeze.
+# That task fade runs only with zone_task_fade_enabled (fr3_control.yaml, OFF
+# by default since 2026-11-24); the gain and slack scheduling run regardless.
 zone_ladder: true
 
 # Discard a residual v_obs frame when the contact normal rotated further than
