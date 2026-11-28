@@ -20,7 +20,6 @@ tracking:
   kd_position: 20.0                 # [1/s] same Cartesian gain as the baseline
   nullspace_damping: 24.0           # [1/s], secondary acceleration target
   qp_weight: 1000.0                # relative tracking weight in the single QP
-  posture_gain: 0.0                 # disabled during tracking, including custom YAML
   startup_ramp_duration: 0.1        # [s] mass/damping ramp on each tracking restart
 
 mass_minimization:

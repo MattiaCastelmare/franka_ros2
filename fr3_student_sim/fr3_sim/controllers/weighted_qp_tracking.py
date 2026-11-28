@@ -1,12 +1,29 @@
 """Cartesian tracking and online mass reduction with one constrained QP."""
+from typing import NamedTuple
+
 import numpy as np
 
 from fr3_sim.controllers.base import StudentController
 from fr3_sim.methods.cartesian_tracking import CartesianAccelerationTracking
-from fr3_sim.methods.hierarchical_qp import QPInfeasibleError, WeightedAccelerationQP
-from fr3_sim.methods.joint_constraints import JointLimits, vector
+from fr3_sim.methods.constrained_qp import QPInfeasibleError, WeightedAccelerationQP
+from fr3_sim.methods.joint_limits import JointLimits, vector
 from fr3_sim.methods.mass_objective import DirectionalMassObjective
 from fr3_sim.simulation.fr3_model import Q_MAX, Q_MIN
+
+
+class TrackingGains(NamedTuple):
+    mass: float
+    damping: float
+    posture: float = 0.0
+    q_posture: np.ndarray | None = None
+
+
+def gain_ramp(elapsed, duration):
+    """Blend gains smoothly from zero to one on the current phase clock."""
+    if duration == 0:
+        return 1.0
+    phase = min(max(float(elapsed / duration), 0.0), 1.0)
+    return phase * phase * (3.0 - 2.0 * phase)
 
 
 class WeightedQPTrackingController(StudentController):
@@ -21,16 +38,17 @@ class WeightedQPTrackingController(StudentController):
         tracking = params.get('tracking', {})
         self.tracking = CartesianAccelerationTracking(tracking.get('kp_position', 100.0),
                                                       tracking.get('kd_position', 20.0))
-        self.null_damping = float(tracking.get('nullspace_damping', default_damping))
         self.startup_ramp_duration = float(tracking.get('startup_ramp_duration', default_ramp))
-        self.q_posture = None
-        self.posture_gain = 0.0
         mass = params['mass_minimization']
         self.mass_objective = DirectionalMassObjective(robot, mass['direction'])
-        self.mass_gain = float(mass.get('gain', default_mass_gain))
-        for name, value in (('tracking.nullspace_damping', self.null_damping),
+        self._tracking_gains = TrackingGains(
+            mass=float(mass.get('gain', default_mass_gain)),
+            damping=float(tracking.get('nullspace_damping', default_damping)),
+        )
+        self._active_gains = self._tracking_gains
+        for name, value in (('tracking.nullspace_damping', self._tracking_gains.damping),
                             ('tracking.startup_ramp_duration', self.startup_ramp_duration),
-                            ('mass_minimization.gain', self.mass_gain)):
+                            ('mass_minimization.gain', self._tracking_gains.mass)):
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f'{name} must be finite and nonnegative')
         safety = params.get('safety', {})
@@ -45,7 +63,28 @@ class WeightedQPTrackingController(StudentController):
                                       7, 'failure_damping', positive=True)
         self.failure_reason = ''
 
+    @property
+    def mass_gain(self):
+        return self._active_gains.mass
+
+    @property
+    def null_damping(self):
+        return self._active_gains.damping
+
+    @property
+    def posture_gain(self):
+        return self._active_gains.posture
+
+    @property
+    def q_posture(self):
+        return self._active_gains.q_posture
+
     def update(self, t, q, dq):
+        scale = gain_ramp(t, self.startup_ramp_duration)
+        gains = self._tracking_gains
+        return self._update_with_gains(t, q, dq, TrackingGains(scale * gains.mass, gains.damping), scale)
+
+    def _update_with_gains(self, t, q, dq, gains, startup_scale):
         q, dq = np.asarray(q, dtype=float), np.asarray(dq, dtype=float)
         p_ref, v_ref, a_ref = self.reference.sample(t)
         p, J = self.robot.position(q), self.robot.jacobian_pos(q)
@@ -62,13 +101,10 @@ class WeightedQPTrackingController(StudentController):
         acceleration = self.tracking.acceleration(a_ref, ep, ev)
         target = acceleration - self.robot.jdot_dq(q, dq)
         mass, gradient = self.mass_objective.evaluate(q, J=J, M_inv=M_inv)
-        ramp = self.startup_ramp_duration
-        phase = 1.0 if ramp == 0 else float(np.clip(t / ramp, 0.0, 1.0))
-        startup_scale = phase**2 * (3.0 - 2.0 * phase)
-        tau_mass = -startup_scale * self.mass_gain * (N.T @ gradient)
-        preference = Jbar @ target - self.null_damping * (N @ dq) + M_inv @ tau_mass
-        if self.q_posture is not None:
-            preference += self.posture_gain * (N @ (self.q_posture - q))
+        tau_mass = -gains.mass * (N.T @ gradient)
+        preference = Jbar @ target - gains.damping * (N @ dq) + M_inv @ tau_mass
+        if gains.q_posture is not None:
+            preference += gains.posture * (N @ (gains.q_posture - q))
 
         lower, upper = self.limits.braking_bounds(q, dq, position_buffer=self.braking_buffer)
         # Limit the published torque and the nominal motor torque including gravity.

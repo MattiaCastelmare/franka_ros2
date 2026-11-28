@@ -31,22 +31,19 @@ class Controller(DampedCircleController):
             if options is not None:
                 self.reference = CircularLapReference(self.reference, self.q0, options)
 
+    def _nullspace_acceleration(self, q, N, dq_null):
+        qdd_damping = super()._nullspace_acceleration(q, N, dq_null)
+        qdd_posture = self.kp_nullspace * (N @ (self.q0 - np.asarray(q, dtype=float)))
+        return qdd_damping + qdd_posture
+
     def update(self, t, q, dq):
-        """Add the projected posture term; the parent supplies damping once."""
         reference = self.reference
         if isinstance(reference, CircularLapReference):
             reference.advance(t, q, dq)
-        tau_damped = super().update(t, q, dq)
-        J = self.robot.jacobian_pos(q)
-        N = np.eye(7) - np.linalg.pinv(J) @ J
-        qdd_posture = self.kp_nullspace * (N @ (self.q0 - np.asarray(q, dtype=float)))
-
-        # Both logs contain the complete nullspace contribution, not only damping.
-        self.log['qdd_null'] = self.log['qdd_null'] + qdd_posture
-        self.log['qdd_command'] = self.log['qdd_command'] + qdd_posture
+        torque = super().update(t, q, dq)
         if isinstance(reference, CircularLapReference):
             self.log.update(reference.diagnostics(t))
             if reference.failure_reason:
                 self.failure_reason = reference.failure_reason
                 self.done = True
-        return tau_damped + self.robot.mass_matrix(q) @ qdd_posture
+        return torque

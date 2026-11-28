@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import numpy as np
 
-from fr3_sim.controllers.weighted_qp_tracking import WeightedQPTrackingController
+from fr3_sim.controllers.weighted_qp_tracking import (
+    TrackingGains, WeightedQPTrackingController, gain_ramp,
+)
 from fr3_sim.methods.circle_reference import CircleReference, CircularLapReference
-from fr3_sim.methods.joint_constraints import vector
+from fr3_sim.methods.joint_limits import vector
 
 
 class Controller(WeightedQPTrackingController):
@@ -17,8 +19,8 @@ class Controller(WeightedQPTrackingController):
     def __init__(self, robot, params, dt):
         online_params = dict(params)
         online_params.pop('q_posture_ref', None)
-        online_params['tracking'] = dict(params.get('tracking', {}))
-        online_params['tracking']['posture_gain'] = 0.0
+        if 'posture_gain' in params.get('tracking', {}):
+            online_params['tracking'] = dict(params['tracking'], posture_gain=0.0)
         # Older circular YAMLs can supply their hard position margin and OSQP settings.
         qp_settings = dict(params.get('qp', {}))
         qp_settings.pop('primary_regularization', None)
@@ -41,12 +43,7 @@ class Controller(WeightedQPTrackingController):
             raise ValueError('initial_q must respect configured hard position margins')
         options = circle.get('lap_return', {})
         self.reference = CircularLapReference(self.reference, self.q0, options)
-        self._tracking_mass_gain = self.mass_gain
-        self._tracking_damping = self.null_damping
-        # Apply the same smooth ramp on the local clock of each phase.
-        # The adapter scales the objectives using elapsed time in this phase.
-        self._ramp_duration = self.startup_ramp_duration
-        self.startup_ramp_duration = 0.0
+        self._return_damping = 2.0 * np.sqrt(self.reference.posture_gain)
 
     @property
     def lap_index(self):
@@ -57,26 +54,26 @@ class Controller(WeightedQPTrackingController):
         reference.advance(t, q, dq)
 
         elapsed = float(t) - reference.started_at
-        ramp = reference.transition_duration if reference.returning else self._ramp_duration
-        phase = 1.0 if ramp == 0 else float(np.clip(elapsed / ramp, 0.0, 1.0))
-        scale = phase * phase * (3.0 - 2.0 * phase)
-        return_damping = 2.0 * np.sqrt(reference.posture_gain)
+        tracking = self._tracking_gains
+        return_damping = self._return_damping
         if reference.returning:
-            self.mass_gain = (1.0 - scale) * self._tracking_mass_gain
-            self.q_posture = self.q0
-            self.posture_gain = scale * reference.posture_gain
-            self.null_damping = self._tracking_damping + scale * (return_damping - self._tracking_damping)
+            scale = gain_ramp(elapsed, reference.transition_duration)
+            gains = TrackingGains(
+                mass=(1.0 - scale) * tracking.mass,
+                damping=tracking.damping + scale * (return_damping - tracking.damping),
+                posture=scale * reference.posture_gain,
+                q_posture=self.q0,
+            )
         else:
-            self.mass_gain = scale * self._tracking_mass_gain
-            self.q_posture = None
-            self.posture_gain = 0.0
-            self.null_damping = (self._tracking_damping if self.lap_index == 1 else
-                                 return_damping + scale * (self._tracking_damping - return_damping))
+            scale = gain_ramp(elapsed, self.startup_ramp_duration)
+            damping = (tracking.damping if self.lap_index == 1 else
+                       return_damping + scale * (tracking.damping - return_damping))
+            gains = TrackingGains(scale * tracking.mass, damping)
 
-        tau = super().update(t, q, dq)
+        self._active_gains = gains
+        tau = self._update_with_gains(t, q, dq, gains, scale)
         if reference.failure_reason and not self.done:
             self.failure_reason = reference.failure_reason
             self.done = True
         self.log.update(reference.diagnostics(t))
-        self.log['startup_scale'] = scale
         return tau

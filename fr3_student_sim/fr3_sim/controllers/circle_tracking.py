@@ -47,10 +47,10 @@ class PositionTrackingController(StudentController):
         # Cartesian PD with acceleration feedforward (lecture 13, slide 11).
         a = self.cartesian_tracking.acceleration(a_ref, position_error, velocity_error)
 
-        # Minimum-norm solution (lecture 02, slide 7), with qdd_0 = 0.
+        # Minimum-norm Cartesian tracking component (lecture 02, slide 7).
         J_pinv = np.linalg.pinv(J)
-        qdd_command = J_pinv @ (a - self.robot.jdot_dq(q, dq))
-        torque = self.robot.mass_matrix(q) @ qdd_command + self.robot.coriolis(q, dq)
+        qdd_task = J_pinv @ (a - self.robot.jdot_dq(q, dq))
+        M = self.robot.mass_matrix(q)
 
         # Each array is a snapshot: the runner retains these values until saving.
         self.log = {
@@ -65,9 +65,14 @@ class PositionTrackingController(StudentController):
             'position_error': position_error.copy(),
             'velocity_error': velocity_error.copy(),
             'tracking_acceleration': a.copy(),
-            'qdd_command': qdd_command.copy(),
         })
-        return torque
+        qdd_command = self._add_nullspace(q, dq, J, J_pinv, M, qdd_task)
+        self.log['qdd_command'] = qdd_command.copy()
+        return M @ qdd_command + self.robot.coriolis(q, dq)
+
+    def _add_nullspace(self, q, dq, J, J_pinv, M, qdd_task):
+        """Combine task acceleration with any nullspace contribution."""
+        return qdd_task
 
 
 class DampedTrackingController(PositionTrackingController):
@@ -86,15 +91,11 @@ class DampedTrackingController(PositionTrackingController):
             raise ValueError('wall normal must have a finite, nonzero norm')
         self.mass_direction = normal / length
 
-    def update(self, t, q, dq):
-        tau_minimal = super().update(t, q, dq)
-        J = self.robot.jacobian_pos(q)
-        N = np.eye(7) - np.linalg.pinv(J) @ J
+    def _add_nullspace(self, q, dq, J, J_pinv, M, qdd_task):
+        N = np.eye(7) - J_pinv @ J
         dq_null = N @ dq
-        qdd_null = -self.kd_nullspace * dq_null
-        M = self.robot.mass_matrix(q)
+        qdd_null = self._nullspace_acceleration(q, N, dq_null)
 
-        self.log['qdd_command'] = self.log['qdd_command'] + qdd_null
         self.log['dq_null'] = dq_null.copy()
         self.log['qdd_null'] = qdd_null.copy()
 
@@ -103,4 +104,7 @@ class DampedTrackingController(PositionTrackingController):
         J_n = self.mass_direction @ J
         inverse_mass = float(J_n @ np.linalg.solve(M, J_n))
         self.log['mass_kg'] = 1.0 / inverse_mass if inverse_mass > 0.0 else np.inf
-        return tau_minimal + M @ qdd_null
+        return qdd_task + qdd_null
+
+    def _nullspace_acceleration(self, q, N, dq_null):
+        return -self.kd_nullspace * dq_null

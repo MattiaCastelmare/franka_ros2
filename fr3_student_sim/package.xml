@@ -29,7 +29,6 @@
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-matplotlib</exec_depend>
-  <!-- Offline posture search and the new OSQP/HQP controller use SciPy. -->
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python3-osqp</exec_depend>
   <!-- Pinocchio comes from robotpkg in the franka_ros2 Docker image (no rosdep key). -->
