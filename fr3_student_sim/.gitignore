@@ -7,3 +7,9 @@ trash/
 test/
 docs/report_assets/
 docs/build_report.py
+
+# Ambiente locale, asset intermedi e collaudi della presentazione
+/presentation/*
+!/presentation/output/
+/presentation/output/*
+!/presentation/output/FR3_presentazione_base.pptx
