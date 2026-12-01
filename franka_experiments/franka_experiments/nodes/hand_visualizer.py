@@ -77,6 +77,7 @@ class HandVisualizer(Node):
     def __init__(self):
         super().__init__('hand_visualizer')
         self.declare_parameter('standoff_m', 0.20)
+        cv2.setNumThreads(int(self.declare_parameter('opencv_threads', 1).value))
 
         # main camera: intrinsics and extrinsics from config
         config_dir = get_package_share_directory('franka_experiments') + '/config/'
@@ -179,6 +180,8 @@ class HandVisualizer(Node):
         self._latest = (filtered_msg, state_msg, distance_msg)
         if state_msg.position_valid:
             self._palms.append((stamp_s(state_msg.header.stamp), xyz(state_msg.palm_position)))
+        if self.publisher.get_subscription_count() == 0:
+            return
         image = self.bridge.imgmsg_to_cv2(image_msg, desired_encoding='bgr8')
         self._greys[True].append((stamp_s(image_msg.header.stamp), cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)))
         self._draw(image, image_msg, filtered_msg, state_msg, distance_msg)
@@ -189,6 +192,8 @@ class HandVisualizer(Node):
     def gripper_callback(self, image_msg):
         """The latest state drawn on the D405 image, with the D405 pose and intrinsics; the main-camera
         model and the display state are left untouched."""
+        if self.gripper_publisher.get_subscription_count() == 0:
+            return
         image = self.bridge.imgmsg_to_cv2(image_msg, desired_encoding='bgr8')
         self._greys[False].append((stamp_s(image_msg.header.stamp), cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)))
         latest, k = self._latest, self.gripper_k
@@ -323,15 +328,21 @@ class HandVisualizer(Node):
                         if msg.gripper_camera:
                             text += '  (D405)'
                     # outline of the detection frame in the image of its camera, moved with the palm since then
-                    contour = np.array(msg.detection_contour_px, np.int32).reshape(-1, 1, 2)
+                    raw = np.array(msg.detection_contour_px, np.int32).reshape(-1, 2)
+                    sep = (raw[:, 0] < 0) & (raw[:, 1] < 0)  # several pieces separated by (-1, -1) (grasp.py, 4/11)
+                    contour = raw[~sep].reshape(-1, 1, 2)
+                    pieces = [p.reshape(-1, 1, 2) for p in np.split(raw, np.flatnonzero(sep)) if len(p[(p >= 0).all(1)]) >= 3]
+                    pieces = [p[(p >= 0).all(2)].reshape(-1, 1, 2) for p in pieces] or [contour]
                     if msg.object_present and main != msg.gripper_camera and len(contour) >= 3:
                         t_detection = stamp_s(msg.detection_stamp)
                         shift = self._flow_shift(main, t_detection, contour)
-                        contour = contour + (self._palm_shift(t_detection, t_image) if shift is None else shift)
+                        move = self._palm_shift(t_detection, t_image) if shift is None else shift
+                        contour = contour + move
+                        pieces = [p + move for p in pieces]
                         fill = image.copy()
-                        cv2.fillPoly(fill, [contour], color)
+                        cv2.fillPoly(fill, pieces, color)
                         cv2.addWeighted(fill, .35, image, .65, 0, image)
-                        cv2.polylines(image, [contour], True, color, 2, cv2.LINE_AA)
+                        cv2.polylines(image, pieces, True, color, 2, cv2.LINE_AA)
                         u0, v0 = contour.reshape(-1, 2).min(0)
                         cv2.putText(image, f'OGGETTO {100*d.x:.0f}x{100*d.y:.0f} cm', (int(u0), max(12, int(v0) - 6)),
                                     cv2.FONT_HERSHEY_SIMPLEX, .4, color, 1, cv2.LINE_AA)

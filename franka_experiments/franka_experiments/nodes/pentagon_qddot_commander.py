@@ -49,6 +49,22 @@ from typing import List, Optional
 
 import numpy as np
 import pinocchio as pin
+
+
+# 15/11/2026: FR3 firmware velocity envelope (franka_rt_controllers/src/rt_torque_controller.cpp defaults)
+_FR3_QDOT_MAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])
+_FR3_Q_HI = np.array([2.75010, 1.79180, 2.90650, -0.14580, 2.81010, 4.52050, 3.01960])
+_FR3_Q_LO = np.array([-2.75010, -1.79180, -2.90650, -3.04810, -2.81010, 0.54092, -3.01960])
+_FR3_DECEL = np.array([6.0, 2.585, 3.5, 4.0, 17.0, 5.5, 17.0])
+_FR3_V_OFF = np.array([0.30, 0.20, 0.20, 0.30, 0.35, 0.35, 0.35])
+
+
+def fr3_velocity_envelope(q):
+    """(lower, upper) joint velocity allowed by the FR3 at q: qdot_max, shrinking near the limits (decel, offset)."""
+    q = np.asarray(q, float)[:7]
+    hi = np.minimum(_FR3_QDOT_MAX, -_FR3_V_OFF + np.sqrt(np.maximum(0.0, 2.0 * _FR3_DECEL * (_FR3_Q_HI - q))))
+    lo = np.maximum(-_FR3_QDOT_MAX, _FR3_V_OFF - np.sqrt(np.maximum(0.0, 2.0 * _FR3_DECEL * (q - _FR3_Q_LO))))
+    return lo, hi
 from rclpy.node import Node
 from geometry_msgs.msg import PointStamped
 from sensor_msgs.msg import JointState
@@ -267,6 +283,17 @@ class PentagonQddotCommander(Node):
 
         self.declare_parameter('q_des_max_error',  0.5)   # rad, |q_d − q|
         self.declare_parameter('dq_des_max',       2.0)   # rad/s
+        # 15/11/2026: the FR3 firmware's position-based velocity envelope (the constants of rt_torque_controller.cpp) times this
+        # margin, applied to the commanded acceleration (velocity barrier, tau 0.05 s): the arm keeps clear of joint_velocity_violation
+        # near the joint limits (FR3 twin: ~15 % of the trials ended in that reflex, joint 4 at 1.5-2.3 rad/s, stretched arm).
+        # 0 = off (default: unchanged behaviour)
+        self.declare_parameter('joint_envelope_margin', 0.0)
+        # 16/11/2026: joint-limit-aware task solution, as the KUKA follower (ruckig_follower.ik_step: a joint at its limit is taken out
+        # and the others solve the task again): no joint moves towards its limit faster than sqrt(2 a (d - margin)) (it stops margin rad
+        # before it), a joint so braked is fixed and the task acceleration re-solved with the others. FR3 twin with real hands: 12-42 %
+        # of the trials ended in the envelope reflex with joint 2 / joint 4 near their limits. 0 = off
+        self.declare_parameter('joint_limit_margin_rad', 0.0)
+        self.declare_parameter('joint_limit_brake_rad_s2', 3.0)
         # Low-pass on the *measured* joint velocity, logging only (real signal,
         # lightly smoothed):  dq_filt += alpha·(dq_meas − dq_filt).
         self.declare_parameter('dq_filter_alpha',  0.2)
@@ -376,6 +403,9 @@ class PentagonQddotCommander(Node):
 
         self.q_des_max_error  = float(self.get_parameter('q_des_max_error').value)
         self.dq_des_max       = float(self.get_parameter('dq_des_max').value)
+        self.env_margin       = float(self.get_parameter('joint_envelope_margin').value)
+        self.jl_margin        = float(self.get_parameter('joint_limit_margin_rad').value)
+        self.jl_brake         = float(self.get_parameter('joint_limit_brake_rad_s2').value)
         self._dq_filter_alpha = float(self.get_parameter('dq_filter_alpha').value)
         self.isolation_test   = bool(self.get_parameter('isolation_test').value)
         self.iso_amp          = float(self.get_parameter('isolation_amp').value)
@@ -484,6 +514,10 @@ class PentagonQddotCommander(Node):
         self._J_rot_tmp      = np.zeros((3, NUM_JOINTS))
         self._p_ee           = np.zeros(3)
         self._R_des          = np.eye(3)
+        # desired angular velocity of the orientation reference [rad/s, world]: zero = the hold of before (the PD brakes
+        # any turn: with kp_rot 5, kd_rot 6 the tool stays kd/kp = 1.2 s x the turn rate behind a turning reference). A subclass
+        # that turns the reference sets it each cycle (handover executor, rot_feedforward)
+        self._w_des          = np.zeros(3)
         self._R_err          = np.zeros((3, 3))
         self._e_rot          = np.zeros(3)
         self._e6             = np.zeros(6)
@@ -961,6 +995,7 @@ class PentagonQddotCommander(Node):
         np.dot(self._J_arm, qdot, out=self._edot6)
         np.subtract(v_d, self._edot6[:3], out=self._edot6[:3])
         np.negative(self._edot6[3:], out=self._edot6[3:])
+        self._edot6[3:] += self._w_des
 
         # Task-space acceleration: xddot6 = a_d + Kp*e + Kd*edot
         self._xddot6[:3] = a_d
@@ -1013,6 +1048,26 @@ class PentagonQddotCommander(Node):
         np.add(self._qddot_task, self._null_proj, out=self._q_ddot)
         self._diag_qddot_task_norm = float(np.linalg.norm(self._qddot_task))
         self._diag_qddot_null_norm = float(np.linalg.norm(self._null_proj))
+
+        if self.jl_margin > 0.0:   # 16/11: joint-limit-aware solution (KUKA follower's ik_step), see joint_limit_margin_rad
+            q_ = np.asarray(js['q'], float)[:7]
+            room_hi = np.maximum(0.0, _FR3_Q_HI - self.jl_margin - q_)
+            room_lo = np.maximum(0.0, q_ - (_FR3_Q_LO + self.jl_margin))
+            v_hi = np.sqrt(2.0 * self.jl_brake * room_hi)
+            v_lo = -np.sqrt(2.0 * self.jl_brake * room_lo)
+            a_hi = (v_hi - qdot[:7]) / 0.05
+            a_lo = (v_lo - qdot[:7]) / 0.05
+            stuck = (self._q_ddot[:7] > a_hi) | (self._q_ddot[:7] < a_lo)
+            if stuck.any():
+                fixed = np.clip(self._q_ddot[:7], a_lo, a_hi)
+                free = ~stuck
+                Jf = self._J_arm[:, free]
+                res = self._xddot6 - self._J_arm[:, stuck] @ fixed[stuck]
+                A_ = Jf @ Jf.T + (self._lambda_sq + 1e-4) * np.eye(6)
+                qf = Jf.T @ np.linalg.solve(A_, res)
+                self._q_ddot[:7] = fixed
+                self._q_ddot[:7][free] = np.clip(qf, a_lo[free], a_hi[free])
+                self._diag_jl_stuck = int(stuck.sum())
 
         # Saturation monitor (Change 5): per-joint ratio BEFORE clipping.
         np.abs(self._q_ddot, out=self._sat_ratio)
@@ -1096,6 +1151,11 @@ class PentagonQddotCommander(Node):
                     self.get_logger().info(
                         f'soft reset: EE error {ee_err:.3f} m > '
                         f'{self.soft_reset_thr} m (blend α={a})')
+
+        if self.env_margin > 0.0:   # 15/11: velocity barrier inside the FR3 envelope (joint_envelope_margin)
+            lo_e, hi_e = fr3_velocity_envelope(js['q'])
+            np.clip(self._q_ddot, (self.env_margin * lo_e - qdot) / 0.05, (self.env_margin * hi_e - qdot) / 0.05, out=self._q_ddot)
+            np.clip(self._dq_d, self.env_margin * lo_e, self.env_margin * hi_e, out=self._dq_d)
 
         # ── Publish Float64MultiArray (legacy / CBF filter path) ─────────────
         for i in range(NUM_JOINTS):
@@ -1408,6 +1468,7 @@ class PentagonQddotCommander(Node):
         np.dot(self._Jn_arm, self._dq_nom, out=self._edotn6)
         np.subtract(v_d, self._edotn6[:3], out=self._edotn6[:3])
         np.negative(self._edotn6[3:], out=self._edotn6[3:])
+        self._edotn6[3:] += self._w_des
 
         # Task-space acceleration: ẍ = a_d + Kp·e + Kd·edot
         self._xddotn6[:3] = a_d

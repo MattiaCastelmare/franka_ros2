@@ -37,6 +37,7 @@ from sensor_msgs.msg import CameraInfo, Image
 
 VENV = '/ros2_ws/offline_object_tests/venv_hands23'
 H23 = '/ros2_ws/offline_object_tests/hands23_detector'
+YOLO_WEIGHTS = '/ros2_ws/src/franka_experiments/models/hand_object_yolo/run11_ep1.pt'  # object_detector:=yolo
 
 CROP_M = 0.30          # half side of the palm-centred crop [m]
 DEPTH_BAND_M = 0.15    # object pixels must be this close to the palm depth
@@ -281,7 +282,18 @@ def moved_outline(grey0, grey1, mask):
     return cv2.warpAffine(mask.astype(np.uint8), np.float32([[1, 0, dx], [0, 1, dy]]), mask.shape[::-1]) > 0
 
 
-def measure(obj, depth, K, palm_z, thin_objects=True):
+def outline_px(o, shift, multi):
+    """HandObjectState outline: the largest piece, or (multi) every piece separated by (-1, -1)
+    (handover_grasp.outline_polys reads both)."""
+    if not multi or len(o.get('pieces', [])) < 2:
+        return np.round(o['contour'] + shift).astype(int).ravel().tolist()
+    flat = []
+    for k, piece in enumerate(o['pieces']):
+        flat += ([-1, -1] if k else []) + np.round(piece + shift).astype(int).ravel().tolist()
+    return flat
+
+
+def measure(obj, depth, K, palm_z, thin_objects=True, preserve_holes=False):
     """Outline, box, centroid (camera) and principal extents of the object.
 
     3D only from object pixels near the palm depth: the mask of a thin object
@@ -290,8 +302,16 @@ def measure(obj, depth, K, palm_z, thin_objects=True):
     m = obj['mask'].astype(np.uint8)
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     contour = cv2.approxPolyDP(max(cs, key=cv2.contourArea), 1.5, True).reshape(-1, 2)
+    # every piece of the object (4/11/2026): the fingers can split it (hammer head and handle on both sides of the fist);
+    # with the largest outline only the grasp node saw part of the object (full simulation 33 -> 38/55 with every piece).
+    # Pieces under 15 % of the largest are noise
+    big = max(cv2.contourArea(c) for c in cs)
+    pieces = [cv2.approxPolyDP(c, 1.5, True).reshape(-1, 2).astype(float) for c in cs if cv2.contourArea(c) >= 0.15 * big]
+    if preserve_holes:
+        from franka_experiments.utils.grasp_masks import contours_with_holes
+        pieces = contours_with_holes(m)
     x, y, bw, bh = cv2.boundingRect(m)
-    out = {'contour': contour.astype(float), 'bbox': np.array([x, y, x + bw, y + bh], float),
+    out = {'contour': contour.astype(float), 'pieces': pieces, 'bbox': np.array([x, y, x + bw, y + bh], float),
            'centroid': None, 'dims': np.full(3, np.nan), 'score': obj['score']}
     # depth of the object only: drop the fingers wrapped around it
     hand = cv2.dilate(obj['hand'].astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
@@ -350,11 +370,39 @@ class Grasp(Node):
         self.hold_s = float(par('hold_s', 0.6))
         self.max_dt = float(par('max_state_image_dt_s', 0.05))
         self.thin_objects = bool(par('thin_objects', True))
-        self.detector = Hands23(par('hands23_root', H23), int(par('input_size', 384)),
-                                par('device', 'cuda'), bool(par('fp16', True)), self.thin_objects)
+        self.multi_piece = bool(par('multi_piece_outline', True))  # every piece of the object in the outline (4/11)
+        self.preserve_holes = bool(par('preserve_mask_holes', True))  # 5/11: part of the best full-sim combination
+        if self.preserve_holes:
+            self.multi_piece = True  # the contour transport needs multiple rings for holes
+        # object detector: 'hands23' (default) or 'yolo', the light network of utils/yolo_hands.py (31/10/2026: better on the
+        # user's contours, 15-19 ms against ~100 ms on the laptop); yolo_weights = its .pt, or a TensorRT .engine
+        self.detector_name = str(par('object_detector', 'hands23')).lower()
+        yolo_weights = str(par('yolo_weights', YOLO_WEIGHTS))
+        if self.detector_name == 'yolo':
+            from franka_experiments.utils.yolo_hands import YoloHands
+            # TensorRT FP16 engine next to the .pt (4/11 night: 5.5 against 11 ms per frame, the object mask IoU 0.985 with the
+            # .pt on 150 bag frames, same detections 149/150); engines are per GPU: rebuild on another one (LEGGIMI)
+            engine = os.path.splitext(yolo_weights)[0] + '.engine'
+            if yolo_weights.endswith('.pt') and bool(par('yolo_tensorrt', True)) and os.path.exists(engine):
+                try:
+                    self.detector = YoloHands(engine, imgsz=(384, 640))
+                    yolo_weights = engine
+                except Exception as error:  # noqa: BLE001
+                    self.get_logger().warn(f'YOLO TensorRT engine not usable ({error}): the .pt')
+                    self.detector = YoloHands(yolo_weights)
+            else:
+                self.detector = YoloHands(yolo_weights)
+            self.get_logger().info(f'object detector: light network {yolo_weights}, outline = its mask')
+        elif self.detector_name == 'hands23':
+            self.detector = Hands23(par('hands23_root', H23), int(par('input_size', 384)),
+                                    par('device', 'cuda'), bool(par('fp16', True)), self.thin_objects)
+        else:
+            raise ValueError(f"object_detector must be 'hands23' or 'yolo', got '{self.detector_name}'")
         # object outline: 'etam' / 'sam2' = Hands23 mask refined by EfficientTAM / SAM 2.1 tiny (MaskRefiner),
-        # 'none' = the Hands23 mask
+        # 'none' = the Hands23 mask. With the light network always 'none': the refiner made its masks worse (31/10)
         refine, self.refiner = str(par('object_refine', 'etam')), None
+        if self.detector_name == 'yolo':
+            refine = 'none'
         if refine != 'none':
             try:
                 self.refiner = MaskRefiner(refine)
@@ -393,7 +441,7 @@ class Grasp(Node):
             self.create_subscription(Image, ns + 'aligned_depth_to_color/image_raw',
                                      self.depth[name].append, qos_profile_sensor_data)
         self.create_subscription(HandState, '/handover/hand_state', self.on_state, 10)
-        self.ms, self.ms_refine = deque(maxlen=50), deque(maxlen=50)
+        self.ms, self.ms_refine = deque(maxlen=400), deque(maxlen=400)
         self.outline = None  # D405: (grey, refined outline, stamp) of the last detection, for the next choice
         self.n_arm = 0  # objects rejected on the arm since the last log
         self.create_timer(5.0, self.log_rate,
@@ -406,7 +454,8 @@ class Grasp(Node):
         # only while detections are running (silent once the bag/camera stops)
         if self.ms:
             refine = f' + outline {np.median(self.ms_refine):.0f} ms' if self.ms_refine else ''
-            self.get_logger().info(f'Hands23 {np.median(self.ms):.0f} ms/detection{refine} on {self.cam}, '
+            self.get_logger().info(f'{self.detector_name} {np.median(self.ms):.0f} ms/detection{refine} on {self.cam} '
+                                   f'({len(self.ms) / 5.0:.1f} detections/s), '
                                    f'present={self.present}, on the arm {self.n_arm}')
             self.ms.clear(); self.ms_refine.clear()
             self.n_arm = 0
@@ -539,7 +588,7 @@ class Grasp(Node):
             if obj is not None and self.on_arm(obj, depth, cam, R, t_cam, self.palm(state)) > ON_ARM:
                 obj, self.n_arm = None, self.n_arm + 1
             if obj is not None:
-                obj = measure(obj, depth, self.K[cam], palm_cam[2], self.thin_objects)
+                obj = measure(obj, depth, self.K[cam], palm_cam[2], self.thin_objects, self.preserve_holes)
                 c = obj['centroid']
                 c_base = None if c is None else R @ c + t_cam
                 if c is not None and (np.linalg.norm(c - palm_cam) > MAX_CENTROID_M
@@ -623,9 +672,9 @@ class Grasp(Node):
                 dpx = self.to_pixel(o['cam'], pose[0].T @ (palm - pose[1])) - o['palm_px']
                 out.object_confidence = o['score']
                 out.bbox_px = (o['bbox'] + np.tile(dpx, 2)).tolist()
-                out.contour_px = np.round(o['contour'] + dpx).astype(int).ravel().tolist()
+                out.contour_px = outline_px(o, dpx, self.multi_piece)
                 out.detection_stamp = o['stamp']
-                out.detection_contour_px = np.round(o['contour']).astype(int).ravel().tolist()
+                out.detection_contour_px = outline_px(o, 0.0, self.multi_piece)
                 out.dimensions.x, out.dimensions.y, out.dimensions.z = map(float, o['dims'])
                 if o['centroid'] is not None:
                     c = o['centroid'] + palm - o['palm']

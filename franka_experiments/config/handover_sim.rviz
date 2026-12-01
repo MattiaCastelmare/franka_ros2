@@ -1,0 +1,68 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+
+Visualization Manager:
+  Class: ""
+
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: fr3_link0
+    Frame Rate: 30
+
+  Displays:
+
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Reference Frame: <Fixed Frame>
+      Value: true
+    # simulated robot (handover_sim_robot -> robot_state_publisher)
+    - Class: rviz_default_plugins/RobotModel
+      Name: Simulated FR3
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Depth: 5
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Visual Enabled: true
+      Collision Enabled: false
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+      Value: false
+    # grasp pose (start_grasp_pose:=true), Franka TCP convention: z approach
+    - Class: rviz_default_plugins/Pose
+      Name: Grasp Pose
+      Enabled: true
+      Shape: Axes
+      Axes Length: 0.1
+      Axes Radius: 0.01
+      Topic:
+        Value: /handover/grasp_pose
+      Value: true
+    # bag image with the pipeline state; the cyan line ends on the SIMULATED gripper tip
+    - Class: rviz_default_plugins/Image
+      Name: Hand State Debug
+      Enabled: true
+      Topic:
+        Value: /handover/hand_debug_image
+      Value: true
+
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Target Frame: <Fixed Frame>
+      Distance: 2.2
+      Focal Point:
+        X: 0.4
+        Y: 0.0
+        Z: 0.3
+      Pitch: 0.45
+      Yaw: 2.6
+    Saved: ~

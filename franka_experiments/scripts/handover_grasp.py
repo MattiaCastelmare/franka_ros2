@@ -139,11 +139,25 @@ def skeleton_of(kp):
     return (kp[bones[:, 0]], kp[bones[:, 1]]) if np.isfinite(kp[:, 0]).sum() >= 8 and len(bones) else None
 
 
+def outline_polys(contour):
+    """The object outline as a list of polygons: HandObjectState.detection_contour_px may hold several pieces separated
+    by the point (-1, -1) (4/11: an object split by the fingers, hammer head and handle; with the largest piece only the
+    node saw part of the object). A single outline without separators works as before."""
+    c = np.asarray(contour, np.int32).reshape(-1, 2)
+    sep = np.flatnonzero((c[:, 0] < 0) & (c[:, 1] < 0))
+    pieces = [q[(q[:, 0] >= 0) | (q[:, 1] >= 0)] for q in np.split(c, sep)]
+    return [q for q in pieces if len(q) >= 3] or [c]
+
+
 def seg_dist(P, A, B):
     """Distance of points P (N, 3) from the segments A -> B (M, 3): (N, M)."""
+    P, A, B = (np.asarray(x, dtype=np.float64) for x in (P, A, B))
     AB = B - A
-    t = np.clip(np.einsum('nmk,mk->nm', P[:, None] - A[None], AB) / np.maximum((AB * AB).sum(1), 1e-12), 0, 1)
-    return np.linalg.norm(P[:, None] - (A[None] + t[..., None] * AB[None]), axis=2)
+    length2 = (AB * AB).sum(1)
+    dot = P @ AB.T - (A * AB).sum(1)
+    t = np.clip(dot / np.maximum(length2, 1e-12), 0, 1)
+    distance2 = (P * P).sum(1)[:, None] + (A * A).sum(1) - 2 * (P @ A.T)
+    return np.sqrt(np.maximum(distance2 - 2 * t * dot + t * t * length2, 0))
 
 
 def skeleton_clear(tips, axes, width, A, B):
@@ -156,15 +170,21 @@ def skeleton_clear(tips, axes, width, A, B):
 
 
 def between_fingers(obj, centre, axes, depth, width):
-    """Object points obj (base) held between the fingers of each candidate (centre, axes x approach / y closing)."""
-    ok = np.zeros(len(centre), bool)
-    for i in range(len(centre)):
-        q = (obj - centre[i]) @ axes[i]
-        y = q[(q[:, 0] > depth[i] - FINGER_L) & (q[:, 0] < depth[i]) & (np.abs(q[:, 2]) < SLAB_Z), 1]
-        inside = np.abs(y) <= 0.5 * width[i]
-        ok[i] = (inside.sum() >= MIN_IN and 1.0 - inside.mean() <= MAX_OUT
-                 and abs(y.max() + y.min()) / max(width[i], 2e-3) <= CENTRE)
-    return ok
+    """Object points obj (base) held between the fingers of each candidate (centre, axes x approach / y closing).
+    All candidates at once (4/11 night: the loop cost ~10 ms per choice); same test as the loop."""
+    if not len(centre):
+        return np.zeros(0, bool)
+    q = np.matmul(obj, axes) - np.einsum('mk,mkj->mj', centre, axes)[:, None]
+    sel = (q[..., 0] > depth[:, None] - FINGER_L) & (q[..., 0] < depth[:, None]) & (np.abs(q[..., 2]) < SLAB_Z)
+    y = q[..., 1]
+    n = sel.sum(1)
+    inside = (sel & (np.abs(y) <= 0.5 * width[:, None])).sum(1)
+    y_max = np.where(sel, y, -np.inf).max(1)
+    y_min = np.where(sel, y, np.inf).min(1)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        ok = ((inside >= MIN_IN) & (1.0 - inside / np.maximum(n, 1) <= MAX_OUT)
+              & (np.abs(y_max + y_min) / np.maximum(width, 2e-3) <= CENTRE))
+    return ok & (n > 0)
 
 
 def voxels(points, voxel=0.01):
@@ -352,6 +372,7 @@ class GraspPoseNode(Node):
     def __init__(self):
         super().__init__('grasp_pose')
         par = lambda n, v: self.declare_parameter(n, v).value
+        cv2.setNumThreads(int(par('opencv_threads', 1)))
         self.max_width = float(par('max_gripper_width_m', 0.08))   # Franka hand
         self.crop_m = float(par('crop_m', 0.25))                   # cloud around the object
         self.approach_thresh = np.radians(float(par('approach_thresh_deg', 60.0)))
@@ -370,14 +391,28 @@ class GraspPoseNode(Node):
         self.shift = None              # (stamp, object shift since that grasp as the D405 sees it)
         self.track_ms = deque(maxlen=100)
         self.period = 1.0 / float(par('max_rate_hz', 30.0))
+        self.synchronous_selection = bool(par('synchronous_selection', False))
+        # latency (4/11 night, the user: frame -> grasp to the bone): wake on a detection instead of polling, the D405 skeleton
+        # started when the frame arrives (own thread), the grasp published before the outline set-up when no newer frame
+        self.wake_on_detection = bool(par('wake_on_detection', False))
+        self._wake = threading.Event()
+        self.skeleton_async = bool(par('d405_skeleton_async', True))  # bag: skeleton 21 -> 2 ms in the step
+        self._skel_cache, self._skel_busy, self._skel_cv = {}, None, threading.Condition()
+        self.publish_first = bool(par('publish_first', False))
+        self.crop_stride = max(1, int(par('crop_stride', 2)))  # bag: frame -> grasp 122 -> 99 ms with the async skeleton
+        self.predict_s = float(par('predict_s', 0.0))  # republished grasp moved ahead with the palm velocity (0: off)
         self.yield_s = float(par('tracker_yield_s', 2.0))  # HGGD pause after a frame the tracker skipped
+        self.tracker_min_hz = float(par('tracker_min_hz', 0.0))  # 16/11: >0 = yield only under max(this, tracker_min_frac x camera rate); 0 = any skipped frame (default, as before)
+        self.tracker_min_frac = float(par('tracker_min_frac', 0.67))  # and at least this fraction of the camera rate
         self.cam_stamps, self.tracked = deque(maxlen=90), deque(maxlen=90)  # main camera infos / tracker frames
         self.skipped_t = -np.inf  # newest main camera frame the tracker skipped
 
         poses = {}
         for name in ('camera_extrinsics', 'd405_extrinsics'):
-            with open(os.path.join(get_package_share_directory('franka_experiments'), 'config', name + '.yaml'),
-                      'r', encoding='utf-8') as file:
+            path = os.path.join(get_package_share_directory('franka_experiments'), 'config', name + '.yaml')
+            if name == 'd405_extrinsics' and os.environ.get('FR3_D405_EXTRINSICS'):   # 16/11: diagnostic D405 mounts (twin only)
+                path = os.environ['FR3_D405_EXTRINSICS']
+            with open(path, 'r', encoding='utf-8') as file:
                 e = yaml.safe_load(file)
             poses[name] = (e['parent_frame'], Rotation.from_quat([e['rotation'][k] for k in 'xyzw']).as_matrix(),
                            np.array([e['translation'][k] for k in 'xyz']))
@@ -403,10 +438,13 @@ class GraspPoseNode(Node):
             self.sync.registerCallback(self.on_frame)
             self.create_subscription(CameraInfo, '/d405/d405/aligned_depth_to_color/camera_info',
                                      self.on_info, qos_profile_sensor_data)
-            self.hands_d405 = mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=2, model_complexity=1)
+            self.hands_d405 = mp.solutions.hands.Hands(
+                static_image_mode=bool(par('d405_static_hand', True)), max_num_hands=2,
+                model_complexity=int(par('d405_hand_model_complexity', 1)))
+            self._skel_complexity = int(self.get_parameter('d405_hand_model_complexity').value)
             self.tf = Buffer()
             self.tf_listener = TransformListener(self.tf, self)
-        self.create_subscription(HandObjectState, '/handover/hand_object', lambda m: self._set('obj', m), 10)
+        self.create_subscription(HandObjectState, '/handover/hand_object', self._on_obj, 10)
         self.create_subscription(HandTrackingFiltered, '/handover/hand_tracking_filtered',
                                  self.hands.append, 10)
         self.create_subscription(HandoverDistance, '/handover/distance', lambda m: self._set('ee', m), 10)
@@ -416,16 +454,57 @@ class GraspPoseNode(Node):
 
         self.stats = dict.fromkeys(
             ('cycles', 'no object', 'no d405 object', 'd405', 'no grasp', 'filtered', 'near hand', 'palm side',
-             'collision', 'off object', 'published', 'newest frame', 'moved', 'moved d405', 'yield', 'skeleton'), 0)
+             'collision', 'off object', 'published', 'newest frame', 'moved', 'moved d405', 'yield', 'skeleton',
+             'skeleton cached'), 0)
         self.ages = []  # (frame age when HGGD starts, when the grasp is published, of the published pose) [s]
+        self.t_parts, self.t_select = deque(maxlen=400), deque(maxlen=400)  # step / selector timings (4/11 night)
+        self.t_pub = {}
         self.create_timer(5.0, self.log_stats)
         self.stop = threading.Event()
         try:
-            self.backend = Hggd(par('hggd_root', '/ros2_ws/hggd'), int(par('hggd_num_point', 8000)), self.crop_m)
-            self.get_logger().info('grasp backend: HGGD (TensorRT), D405' if self.gripper else
-                                   'grasp backend: HGGD (TensorRT), no D405: idle')
+            # 13/11/2026: grasp_backend cgn = Contact-GraspNet (.hand_tmp/extnets/tools/cgn_backend.py, CUDA PointNet++ kernels), the
+            # same output as HGGD; hggd (default) as before
+            backend_name = str(par('grasp_backend', 'hggd'))   # declared once (14/11)
+            self.backend_name = backend_name
+            # 15/11 (the nets' protocol in our framework): point-cloud nets get the GraspNet workspace (the object's box + this margin, as
+            # get_workspace_mask) instead of the whole 0.25 m crop (hand and forearm in it); 0 = off. And grasps leaving less than
+            # width_margin_m of the gripper's opening go last (on 7-7.5 cm cups at the 8 cm opening the object slipped); 0 = off
+            self.pc_ws_m = float(par('pc_workspace_m', 0.0))
+            self.width_margin = float(par('width_margin_m', 0.0))
+            self.tcp_at_depth = float(par('tcp_at_depth', 1.0))
+            # 15/11 (the user: the wrist must not spin to grasp an object in front of it): score x (1 - rot_pref x turn / 90 deg), the
+            # turn from the present TCP orientation to the grasp's (parallel-jaw symmetric; the present TCP in the D405 frame is fixed:
+            # camera on the hand), at least x 0.05. 0 = off
+            self.rot_pref = float(par('rot_pref', 0.0))
+            # 16/11: score x (1 - centroid_pref x d / 3 cm), d = distance of the object's centre (median of its D405 points) from the
+            # grasp's closing line (Dex-Net's torque argument: far from the centre the object turns between the pads), at least x 0.05; 0 = off
+            self.centroid_pref = float(par('centroid_pref', 0.0))
+            tools = str(par('extnets_tools', '/ros2_ws/src/.hand_tmp/extnets/tools'))
+            if backend_name == 'cgn':
+                sys.path.insert(0, tools)
+                from cgn_backend import CgnBackend
+                self.backend = CgnBackend(int(par('cgn_num_point', 20000)), self.crop_m, float(par('cgn_min_score', 0.0)))
+                self.get_logger().info('grasp backend: Contact-GraspNet (PyTorch + CUDA PointNet++)')
+            elif backend_name == 'none':
+                # 16/11 (KUKA lab, the user: "why HGGD? the grasp is geometric"): the passive node replaces the backend with its geometric
+                # push; it loaded the HGGD TensorRT nets for nothing (GPU memory beside the tracker). 'none' = the subclass sets it
+                self.backend = None
+                self.get_logger().info('grasp backend: none loaded here (set by the subclass)')
+            elif backend_name != 'hggd':
+                # 14/11/2026: the other literature methods (.hand_tmp/extnets/tools/<name>_backend.py, class Backend, same output as HGGD)
+                sys.path.insert(0, tools)
+                import importlib
+                name = backend_name
+                self.backend = importlib.import_module(f'{name}_backend').Backend(crop_m=self.crop_m)
+                self.get_logger().info(f'grasp backend: {name} (.hand_tmp/extnets/tools/{name}_backend.py)')
+            else:
+                self.backend = Hggd(par('hggd_root', '/ros2_ws/hggd'), int(par('hggd_num_point', 8000)), self.crop_m)
+                self.get_logger().info('grasp backend: HGGD (TensorRT), D405' if self.gripper else
+                                       'grasp backend: HGGD (TensorRT), no D405: idle')
             self.job, self.job_ready = None, threading.Event()  # GPU thread -> CPU thread, latest frame only
             threading.Thread(target=self.worker, daemon=True).start()
+            if self.skeleton_async and self.gripper:
+                threading.Thread(target=self._skeleton_worker, daemon=True).start()
             threading.Thread(target=self.selector, daemon=True).start()
         except Exception as error:
             self.backend = None
@@ -436,6 +515,17 @@ class GraspPoseNode(Node):
             a = 1e3 * np.median(self.ages, axis=0) if self.ages else None
             age = (f', frame age at HGGD / at publish {a[0]:.0f} / {a[1]:.0f} ms, published pose {a[2]:.0f} ms'
                    if self.ages else '')
+            if self.ages:
+                age += f', source age p95 {1000 * np.percentile(np.asarray(self.ages)[:, 1], 95):.0f} ms'
+            if self.t_parts:
+                tp = np.median(self.t_parts, axis=0)
+                age += f', D405 skeleton {tp[0]:.0f} ms, backend {tp[1]:.0f} ms, step prelude {tp[2]:.0f} ms'
+            if self.t_select:
+                age += f', job -> published {np.median(self.t_select):.0f} ms'
+            if self.t_pub:
+                age += ' (' + ', '.join(f'{k} {np.median(v):.0f}' for k, v in self.t_pub.items()) + ')'
+                self.t_pub = {}
+            self.t_parts.clear(); self.t_select.clear()
             age += f', D405 tracking {np.median(self.track_ms):.1f} ms' if self.track_ms else ''
             self.get_logger().info('last 5 s: ' + ', '.join(f'{k} {v}' for k, v in self.stats.items()) + age)
         self.stats, self.ages = dict.fromkeys(self.stats, 0), []
@@ -444,9 +534,49 @@ class GraspPoseNode(Node):
         with self.lock:
             setattr(self, key, msg)
 
+    def _on_obj(self, msg):
+        self._set('obj', msg)
+        self._wake.set()  # wake_on_detection: the worker starts on a new detection at once (4/11 night: ~16 ms of polling)
+
     def on_frame(self, rgb, depth):
         with self.lock:
             self.frames.append((rgb, depth))
+            obj = self.obj
+        if self.skeleton_async and obj is not None and obj.object_present and obj.gripper_camera:
+            with self._skel_cv:
+                self._skel_next = rgb
+                self._skel_cv.notify()
+
+    def _skeleton_worker(self):
+        """d405_skeleton_async: MediaPipe on the newest D405 frame as soon as it arrives (own instance), cached by stamp."""
+        hands = mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=2,
+                                         model_complexity=self._skel_complexity)
+        while rclpy.ok() and not self.stop.is_set():
+            with self._skel_cv:
+                self._skel_cv.wait_for(lambda: getattr(self, '_skel_next', None) is not None or self.stop.is_set(), 0.5)
+                rgb, self._skel_next = getattr(self, '_skel_next', None), None
+                if rgb is None:
+                    continue
+                self._skel_busy = stamp(rgb)
+            found = hands.process(self.bridge.imgmsg_to_cv2(rgb, 'rgb8')).multi_hand_landmarks
+            with self._skel_cv:
+                self._skel_cache[stamp(rgb)] = found
+                for k in sorted(self._skel_cache)[:-10]:
+                    del self._skel_cache[k]
+                self._skel_busy = None
+                self._skel_cv.notify_all()
+
+    def _landmarks(self, rgb):
+        """MediaPipe hands of the frame being processed: from the async worker when it has (or is finishing) this
+        frame, else computed here."""
+        t = getattr(self, '_frame_stamp', None)
+        if self.skeleton_async and t is not None:
+            with self._skel_cv:
+                self._skel_cv.wait_for(lambda: t in self._skel_cache or self._skel_busy != t, 0.05)
+                if t in self._skel_cache:
+                    self.stats['skeleton cached'] = self.stats.get('skeleton cached', 0) + 1
+                    return self._skel_cache[t]
+        return self.hands_d405.process(rgb).multi_hand_landmarks
         try:
             self.track(rgb, depth)
         except Exception as error:
@@ -481,6 +611,18 @@ class GraspPoseNode(Node):
             cams, done = list(self.cam_stamps), np.array(self.tracked)
         if not len(done) or not cams:
             return False
+        # 16/11 KUKA lab (D455 at 60 Hz, run 144722): the tracker runs ~50 of the 60 frames by design, so "a frame skipped" was always
+        # true, HGGD waited all the time (149 of 149 cycles) and the grasp command got 18 poses in 40 s, no descent. With
+        # tracker_min_hz > 0 the tracker is "behind" only when its own rate over the last second falls under that (the 30 Hz pipeline's floor)
+        if self.tracker_min_hz > 0.0:
+            rec = done[done > done[-1] - 1.0]
+            hz = (len(rec) - 1) / max(float(rec[-1] - rec[0]), 1e-3) if len(rec) >= 3 else 0.0
+            # compromise (the user, 16/11): at 60 Hz the tracker keeps >= 2/3 of the camera (40 Hz), at 30 Hz the 27 Hz floor
+            cr = np.array(cams)[np.array(cams) > cams[-1] - 1.0]
+            cam_hz = (len(cr) - 1) / max(float(cr[-1] - cr[0]), 1e-3) if len(cr) >= 3 else 0.0
+            if hz < max(self.tracker_min_hz, self.tracker_min_frac * cam_hz):
+                self.skipped_t = max(self.skipped_t, float(done[-1]))
+            return cams[-1] - self.skipped_t < self.yield_s
         for t in cams:
             if t < done[-1] and np.abs(done - t).min() > 1e-3:
                 self.skipped_t = max(self.skipped_t, t)
@@ -512,6 +654,10 @@ class GraspPoseNode(Node):
         move = shift[1] if d405 else palm - palm0
         self.stats['moved d405'] += d405
         p = np.array([src.pose.position.x, src.pose.position.y, src.pose.position.z]) + move
+        if self.predict_s > 0.0 and msg.velocity_valid:  # where the hand will be: palm velocity x (age + predict_s), <= 3 cm
+            v = np.array([msg.palm_velocity.x, msg.palm_velocity.y, msg.palm_velocity.z])
+            lead = v * (max(0.0, self.get_clock().now().nanoseconds * 1e-9 - t) + self.predict_s)
+            p = p + lead * min(1.0, 0.03 / max(np.linalg.norm(lead), 1e-9))
         out.pose.position.x, out.pose.position.y, out.pose.position.z = map(float, p)
         out.valid_until.sec, out.valid_until.nanosec = divmod(int((t + self.validity_s) * 1e9), 1_000_000_000)
         self.pub.publish(out)
@@ -554,7 +700,11 @@ class GraspPoseNode(Node):
                 except Exception as error:
                     self.get_logger().warn(f'grasp step failed: {error}', throttle_duration_sec=5.0)
 
-            time.sleep(max(0.005, self.period - (time.monotonic() - t0)))
+            if self.wake_on_detection:
+                self._wake.wait(max(0.0, self.period - (time.monotonic() - t0)))
+                self._wake.clear()
+            else:
+                time.sleep(max(0.005, self.period - (time.monotonic() - t0)))
 
     def selector(self):
         while rclpy.ok() and not self.stop.is_set():
@@ -586,16 +736,20 @@ class GraspPoseNode(Node):
             return (*pair, contour)
         grey0, grey1 = (cv2.cvtColor(self.bridge.imgmsg_to_cv2(f[0], 'rgb8'), cv2.COLOR_RGB2GRAY) for f in (pair, newest))
         mask = np.zeros(grey0.shape, np.uint8)
-        cv2.fillPoly(mask, [contour], 1)
+        cv2.fillPoly(mask, outline_polys(contour), 1)
         corners = outline_corners(grey0, mask)
         moved = None if corners is None else flow_shift(grey0, grey1, corners)
         if moved is None:
             return (*pair, contour)
         self.stats['newest frame'] += 1
-        return (*newest, np.round(contour + moved).astype(np.int32))
+        sep = (contour[:, 0] < 0) & (contour[:, 1] < 0)
+        shifted = np.round(contour + moved).astype(np.int32)
+        shifted[sep] = -1  # the separators between pieces stay
+        return (*newest, shifted)
 
     def step(self, rgb_msg, depth_msg, contour, obj, ee):
         """HGGD on a D405 frame with its object outline; hand landmarks of that frame. Nothing without TF."""
+        _tp = time.monotonic()
         t = stamp(depth_msg)
         hand = min(list(self.hands), key=lambda m: abs(stamp(m) - t), default=None)
         if abs(stamp(obj) - t) > 0.5:
@@ -614,7 +768,7 @@ class GraspPoseNode(Node):
         fx, fy, cx, cy = self.K
         h, w = depth.shape
         mask = np.zeros((h, w), np.uint8)
-        cv2.fillPoly(mask, [contour], 1)
+        cv2.fillPoly(mask, outline_polys(contour), 1)
         vv, uu = np.nonzero(mask & (depth > 0.07))  # 0.07 m: D405 minimum range
         if len(uu) < 30:
             return
@@ -627,21 +781,76 @@ class GraspPoseNode(Node):
         if u1 - u0 < 8 or v1 - v0 < 8:
             return
 
-        v, u = np.mgrid[v0:v1, u0:u1]
-        z = depth[v0:v1, u0:u1]
-        keep = (z > 0.07) & (np.abs(z - c_cam[2]) < self.crop_m)
+        zc = depth[v0:v1, u0:u1]
+        keep_c = (zc > 0.07) & (np.abs(zc - c_cam[2]) < self.crop_m)
+        image_region = np.zeros((h, w), bool)  # the same pixels as before, without going through the points
+        image_region[v0:v1, u0:u1] = keep_c & (mask[v0:v1, u0:u1] > 0)
+        k = self.crop_stride  # crop_stride 2 (4/11 night): a quarter of the points for the checks; the backend has the image
+        v, u = np.mgrid[v0:v1:k, u0:u1:k]
+        z = zc[::k, ::k]
+        keep = keep_c[::k, ::k]
         u, v, z = u[keep], v[keep], z[keep]
         points = np.column_stack([(u - cx) * z / fx, (v - cy) * z / fy, z]).astype(np.float32)
         region = mask[v, u].astype(bool)
-        if region.sum() < 30:
+        if region.sum() < 30 // (k * k):
             return
-        image_region = np.zeros((h, w), bool)
-        image_region[v[region], u[region]] = True
         self.stats['d405'] += 1
 
         rgb = self.bridge.imgmsg_to_cv2(rgb_msg, 'rgb8')
         t_start = self.get_clock().now().nanoseconds * 1e-9 - t
-        g = self.backend(rgb, depth, self.K, image_region)
+        if not self.observation_ready(image_region):
+            self.stats['no grasp'] += 1
+            return
+        # hand skeleton of that frame (21 points, >= 8 with depth) on the D405 frame itself (the main camera
+        # calibration differs by ~5 cm on the same hand, 17/10), else the hand surface: cloud around the palm
+        # outside the object region (fingers in any pose). Before the backend (4/11): the RL backend removes the finger
+        # pixels from the filled object outline (a hammer in the fist: the outline closed over the fingers)
+        _t0 = time.monotonic()
+        self._t_prelude = 1e3 * (_t0 - _tp)
+        self._frame_stamp = stamp(rgb_msg)
+        skeleton = self.d405_skeleton(rgb, depth, self.K, R, t_cam, image_region)
+        self._skeleton_now = skeleton
+        _t1 = time.monotonic()
+        if hasattr(self.backend, 'T_wc'):   # 15/11: nets trained in a z-up world (M2T2): the camera pose in the base, the 'table' = the hand under the object
+            T_wc = np.eye(4)
+            T_wc[:3, :3], T_wc[:3, 3] = R, t_cam
+            self.backend.T_wc, self.backend.z0 = T_wc, float(np.percentile((points @ R.T + t_cam)[:, 2], 5)) if len(points) else 0.0
+        if hasattr(self.backend, 'stamp'):   # 15/11: policies with memory (GenH2R: point flow over 0.13 s steps): the frame time
+            self.backend.stamp = t
+        if getattr(self.backend, 'policy', False):   # 15/11: closed-loop handover policy (GenH2R): the next hand target, not a grasp
+            self._policy_step(rgb, depth, image_region, depth_msg, t)
+            return
+        depth_in = depth
+        if self.pc_ws_m > 0.0 and getattr(self, 'backend_name', '') in ('graspnet', 'gsnet', 'cgn', 'm2t2', 'graspgen', 'edge') and region.any():
+            P_obj = points[region]
+            lo, hi = P_obj.min(0) - self.pc_ws_m, P_obj.max(0) + self.pc_ws_m
+            vv_, uu_ = np.nonzero(depth > 0.07)
+            zz_ = depth[vv_, uu_]
+            Pc = np.column_stack([(uu_ - self.K[2]) * zz_ / self.K[0], (vv_ - self.K[3]) * zz_ / self.K[1], zz_])
+            inside = np.all((Pc >= lo) & (Pc <= hi), axis=1)
+            depth_in = np.zeros_like(depth)
+            depth_in[vv_[inside], uu_[inside]] = depth[vv_[inside], uu_[inside]]
+        g = self.backend(rgb, depth_in, self.K, image_region)
+        if g is not None and self.centroid_pref > 0.0 and len(g['score']) and region.any():
+            co = np.median(points[region], axis=0)                       # object centre, camera frame
+            dv = co[None, :] - np.asarray(g['t'])
+            yax = np.asarray(g['R'])[:, :, 1]
+            perp = dv - np.sum(dv * yax, axis=1)[:, None] * yax
+            dist = np.linalg.norm(perp, axis=1)
+            g['score'] = np.asarray(g['score']) * np.clip(1.0 - self.centroid_pref * dist / 0.03, 0.05, 1.0)
+        if g is not None and self.rot_pref > 0.0 and len(g['score']):
+            Rl = self.d405_on_link[0]                       # D405 -> fr3_link8 rotation
+            c45 = np.cos(-np.pi / 4); s45 = np.sin(-np.pi / 4)
+            C = Rl.T @ np.array([[c45, -s45, 0.0], [s45, c45, 0.0], [0.0, 0.0, 1.0]])   # present TCP axes in the D405 frame
+            A = np.asarray(g['R'])
+            Rt_ = np.stack([np.cross(A[:, :, 1], A[:, :, 0]), A[:, :, 1], A[:, :, 0]], axis=2)   # TCP convention: z approach, y closing
+            cos1 = (np.einsum('nij,ij->n', Rt_, C) - 1.0) / 2.0
+            cos2 = (np.einsum('nij,ij->n', Rt_ * np.array([-1.0, -1.0, 1.0]), C) - 1.0) / 2.0
+            ang = np.arccos(np.clip(np.maximum(cos1, cos2), -1.0, 1.0))
+            g['score'] = np.asarray(g['score']) * np.clip(1.0 - self.rot_pref * ang / (np.pi / 2), 0.05, 1.0)   # >= 0: still lockable
+        if g is not None and self.width_margin > 0.0 and len(g['score']):
+            g['score'] = np.where(np.asarray(g['width']) > self.max_width - self.width_margin, 0.25 * np.asarray(g['score']), g['score'])   # still >= 0: lockable when nothing else
+        self.t_parts.append((1e3 * (_t1 - _t0), 1e3 * (time.monotonic() - _t1), getattr(self, '_t_prelude', 0.0)))  # 4/11 night: where the latency goes
         if g is None:
             self.stats['no grasp'] += 1
             return
@@ -658,10 +867,6 @@ class GraspPoseNode(Node):
             self.stats['filtered'] += 1
             return
 
-        # hand skeleton of that frame (21 points, >= 8 with depth) on the D405 frame itself (the main camera
-        # calibration differs by ~5 cm on the same hand, 17/10), else the hand surface: cloud around the palm
-        # outside the object region (fingers in any pose)
-        skeleton = self.d405_skeleton(rgb, depth, self.K, R, t_cam, image_region)
         self.stats['skeleton'] += skeleton is not None
         hand_surface = np.zeros((0, 3))
         if hand is not None and skeleton is None:
@@ -671,14 +876,22 @@ class GraspPoseNode(Node):
                 palm = R.T @ (np.mean(mcp, 0) - t_cam)
                 near = ~region & (np.linalg.norm(points - palm, axis=1) < self.hand_radius)
                 hand_surface = points[near][::max(1, int(near.sum()) // 400)] @ R.T + t_cam
-        self.job = (depth_msg, pose, g, hand, hand_surface, points, region, skeleton, t_start,
-                    (cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), image_region, depth))
-        self.job_ready.set()
+        self._job_t = time.monotonic()
+        job = (depth_msg, pose, g, hand, hand_surface, points, region, skeleton, t_start,
+               (cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), image_region, depth))
+        if self.synchronous_selection:
+            self.publish(*job)
+        else:
+            self.job = job
+            self.job_ready.set()
+
+    def observation_ready(self, region):
+        return True
 
     def d405_skeleton(self, rgb, depth, K, R, t_cam, region):
         """Skeleton of the hand nearest the object on a D405 frame: MediaPipe, 5x5 median depth, a depth > 10 cm
         from the hand median takes the median (as the tracker), D405 pose of that frame."""
-        found = self.hands_d405.process(rgb).multi_hand_landmarks
+        found = self._landmarks(rgb)
         if not found:
             return None
         h, w = depth.shape
@@ -703,7 +916,9 @@ class GraspPoseNode(Node):
         """Free grasps among ok, checked in score order 64 at a time down to the first free one, plus the
         candidates that may keep the previous grasp: the same choice as checking them all."""
         scores, free, checked = g['score'], np.zeros(len(ok), bool), np.zeros(len(ok), bool)
-        points = voxels(points)  # the 1 cm voxels of collisions(), once per choice
+        # the 1 cm voxels of collisions(), once per choice; every 4th pixel of the crop (~3 mm apart at the D405 range) fills
+        # the same voxels (4/11 night: the whole crop took 10-20 ms)
+        points = voxels(points[::max(1, 4 // self.crop_stride ** 2)])
 
         def check(c):
             free[c] = ~collisions(points, g['t'][c], g['R'][c], g['width'][c], g['depth'][c], g['height'][c])
@@ -722,9 +937,39 @@ class GraspPoseNode(Node):
                 check(np.where(keep)[0])
         return free
 
+    def _tf_matrix(self, frame, stamp_msg):
+        tf = self.tf.lookup_transform(self.base_frame, frame, Time.from_msg(stamp_msg)).transform
+        T = np.eye(4)
+        T[:3, :3] = Rotation.from_quat([tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w]).as_matrix()
+        T[:3, 3] = [tf.translation.x, tf.translation.y, tf.translation.z]
+        return T
+
+    def _policy_step(self, rgb, depth, image_region, depth_msg, t):
+        """GenH2R closed loop (15/11): the measured hand (fr3_hand, as HandoverSim's panda_hand) -> the policy's next hand target,
+        published as the TCP pose (fr3_hand_tcp) of a GraspPose; score 1 = the policy's termination test passed (close now)."""
+        try:
+            T_we = self._tf_matrix('fr3_hand', depth_msg.header.stamp)
+            T_wt = self._tf_matrix('fr3_hand_tcp', depth_msg.header.stamp)
+        except TransformException:
+            return
+        self.backend.T_we = T_we
+        r = self.backend(None, depth, self.K, image_region)
+        if r is None:
+            self.stats['no grasp'] += 1
+            return
+        tcp = r['target'] @ (np.linalg.inv(T_we) @ T_wt)
+        out = GraspPose(width=0.08, score=1.0 if r['reached'] else 0.0, confidence=1.0, gripper_camera=True)
+        out.header.frame_id, out.header.stamp, out.source_stamp = self.base_frame, depth_msg.header.stamp, depth_msg.header.stamp
+        q = Rotation.from_matrix(tcp[:3, :3]).as_quat()
+        out.pose.position.x, out.pose.position.y, out.pose.position.z = map(float, tcp[:3, 3])
+        out.pose.orientation.x, out.pose.orientation.y, out.pose.orientation.z, out.pose.orientation.w = map(float, q)
+        out.valid_until.sec, out.valid_until.nanosec = divmod(int((t + 0.5) * 1e9), 1_000_000_000)
+        self.pub.publish(out)
+
     def publish(self, depth_msg, pose, g, hand, hand_surface, points, region, skeleton, t_start, frame):
         R, t_cam = pose
         rot = g['R']  # graspnet: x approach, y closing
+        _ts = time.monotonic()
         tips = (g['t'] + g['depth'][:, None] * rot[:, :, 0]) @ R.T + t_cam  # camera -> base
         axes = np.einsum('ij,njk->nik', R, rot)
         scores = g['score']
@@ -735,7 +980,8 @@ class GraspPoseNode(Node):
             if not ok.any():
                 self.stats['near hand'] += 1
                 return
-            obj = points[region] @ R.T + t_cam
+            obj = points[region]
+            obj = obj[::max(1, len(obj) // 3000)] @ R.T + t_cam  # 4/11 night: thinned before the bone distances
             obj = obj[seg_dist(obj, *skeleton).min(1) >= BONE_R + 0.005]  # region pixels on the fingers out
             obj = obj[::max(1, len(obj) // 1500)]
             idx = np.where(ok)[0]
@@ -755,14 +1001,23 @@ class GraspPoseNode(Node):
             if not ok.any():
                 self.stats['near hand'] += 1
                 return
+        self.t_pub.setdefault('hand checks', []).append(1e3 * (time.monotonic() - _ts))
         t = stamp(depth_msg)
         palm = min(list(self.normals), key=lambda n: abs(n[0] - t), default=None)  # palm normal of that frame
         if palm is not None and abs(t - palm[0]) <= self.palm_max_age_s and self.palm_approach < np.pi:
-            ok &= axes[:, :, 0] @ -palm[1] > np.cos(self.palm_approach)
+            side = axes[:, :, 0] @ -palm[1] > np.cos(self.palm_approach)
+            top_deg = getattr(self, 'palm_top_deg', 0.0)
+            if top_deg > 0.0 and palm[1][2] / max(np.linalg.norm(palm[1]), 1e-9) > -0.5:
+                # 10/11: from above on a hand that is not turned down is not through the back of the hand (the cup held by its
+                # handle is pinched on the rim from above: 90 deg from the palm normal)
+                side |= axes[:, 2, 0] < -np.cos(np.radians(top_deg))
+            ok &= side
             if not ok.any():
                 self.stats['palm side'] += 1
                 return
+        _tc = time.monotonic()
         ok = self._collision_free(points, g, ok, tips, axes)
+        self.t_pub.setdefault('collision', []).append(1e3 * (time.monotonic() - _tc))
         if not ok.any():
             self.stats['collision'] += 1
             return
@@ -785,11 +1040,16 @@ class GraspPoseNode(Node):
         R_tcp = np.column_stack([np.cross(y_cl, x_ap), y_cl, x_ap])  # Franka TCP: z approach
 
         out = GraspPose(width=float(g['width'][best]), score=float(scores[best]), gripper_camera=True)
+        self.best_pick = (tips[best].copy(), int(g['idx'][best])) if 'idx' in g else None  # for handover_grasp_rl (extent)
         out.header.stamp, out.header.frame_id = depth_msg.header.stamp, self.base_frame
         out.source_stamp = depth_msg.header.stamp
         out.confidence = float(np.clip(scores[best], 0.0, 1.0) * (1 + sum(same)) / (1 + len(same)))
         out.valid_until.sec, out.valid_until.nanosec = divmod(int((t + self.validity_s) * 1e9), 1_000_000_000)
-        out.pose.position.x, out.pose.position.y, out.pose.position.z = map(float, tips[best])
+        # 15/11: tcp_at_depth = fraction of the net's depth the Franka TCP (pad centre, fr3_hand_tcp) goes past the grasp point t: 1 = the
+        # finger tips of the graspnet format (as before), 0 = t itself, where the graspnet contact is (a 7 cm ball closed at 60 mm, 1.8 cm
+        # past its equator, with 1: popped out). The checks above still use the tips (the fingers' reach).
+        pos = tips[best] - (1.0 - self.tcp_at_depth) * float(g['depth'][best]) * axes[best, :, 0]
+        out.pose.position.x, out.pose.position.y, out.pose.position.z = map(float, pos)
         qx, qy, qz, qw = Rotation.from_matrix(R_tcp).as_quat()
         out.pose.orientation.x, out.pose.orientation.y = float(qx), float(qy)
         out.pose.orientation.z, out.pose.orientation.w = float(qz), float(qw)
@@ -798,6 +1058,23 @@ class GraspPoseNode(Node):
         # the checks took ~0.2 s), as the republished ones
         near = [(abs(tp - t), p) for tp, p in list(self.palms) if abs(tp - t) <= 0.1]
         grey, outline, depth = frame
+        _tv = time.monotonic()
+        if self.publish_first:
+            with self.lock:
+                newest = self.frames[-1] if self.frames else None
+            if newest is None or stamp(newest[0]) <= t:  # nothing newer to move it to: out now, the view after
+                self.pub.publish(out)
+                now = self.get_clock().now().nanoseconds * 1e-9
+                self.ages.append((t_start, now - t, now - stamp(out)))
+                self.t_select.append(1e3 * (time.monotonic() - getattr(self, '_job_t', time.monotonic())))
+                self.stats['published'] += 1
+                corners = outline_corners(grey, outline)
+                centre = outline_centre(outline, depth, *pose, self.K)
+                self.shift = None
+                self.view = (None if corners is None or centre is None else
+                             dict(grey=grey, corners=corners, mask=outline, centre=centre, t=t))
+                self.source = (out, min(near, key=lambda x: x[0])[1] if near else None)
+                return
         corners = outline_corners(grey, outline)
         centre = outline_centre(outline, depth, *pose, self.K)
         self.shift = None
@@ -809,6 +1086,7 @@ class GraspPoseNode(Node):
         if newest is not None and stamp(newest[0]) > t:
             self.track(*newest)
         shift = self.shift
+        self.t_pub.setdefault('view+track', []).append(1e3 * (time.monotonic() - _tv))
         sent = out
         if shift is not None:
             sent = GraspPose(width=out.width, score=out.score, confidence=out.confidence, gripper_camera=True,
@@ -821,6 +1099,7 @@ class GraspPoseNode(Node):
         self.pub.publish(sent)
         now = self.get_clock().now().nanoseconds * 1e-9
         self.ages.append((t_start, now - t, now - stamp(sent)))
+        self.t_select.append(1e3 * (time.monotonic() - getattr(self, '_job_t', time.monotonic())))
         self.stats['published'] += 1
 
 
@@ -836,7 +1115,7 @@ class GraspExecutor(HandoverQddotCommander):
         super().__init__()
         par = lambda n, v: self.declare_parameter(n, v).value
         self.pregrasp_m = float(par('pregrasp_m', 0.25))            # standoff along the grasp approach
-        self.view_m = float(par('view_m', 0.30))                    # hand pregrasp: TCP - palm (D405 at 0.25-0.35 m)
+        self.view_m = float(par('view_m', 0.38))                    # hand pregrasp: TCP - palm (D405 at 0.25-0.35 m)
         self.normal_s = float(par('view_normal_s', 0.3))            # hand pregrasp: palm normal low-pass
         self.view_tilt = np.radians(float(par('view_tilt_deg', 30.0)))  # approach axis from the vertical
         self.view_rate = np.radians(float(par('view_rate_deg_s', 30.0)))  # turn rate of the hand pregrasp direction
@@ -859,6 +1138,11 @@ class GraspExecutor(HandoverQddotCommander):
         self.min_z_m = float(par('min_z_m', 0.10))
         self.phase_timeout_s = float(par('phase_timeout_s', 8.0))
         self.min_manipulability = float(par('min_manipulability', 0.01))   # sqrt(det J J^T) at the grasp
+        # 15/11: closed-loop handover policy (GenH2R): PREGRASP follows the policy's targets (GraspPose = next TCP pose) and closes
+        # when the policy's termination test passes (score 1); the rest of the cycle unchanged
+        self.policy_mode = bool(par('policy_mode', False))
+        self.policy_timeout_s = float(par('policy_timeout_s', 12.0))
+        self._grasp_score = 0.0
         self.joint_margin = float(par('ik_joint_margin_rad', 0.05))
         # observer RETREATING during PREGRASP / APPROACH: hold the arm; back home after retreat_abort_s
         par('pause_on_retreat', True)
@@ -899,6 +1183,7 @@ class GraspExecutor(HandoverQddotCommander):
         self._grasp_valid_until = msg.valid_until.sec * 1_000_000_000 + msg.valid_until.nanosec
         # IK once per backend grasp, not at every republished (moved) one
         self._grasp_source = msg.source_stamp.sec * 1_000_000_000 + msg.source_stamp.nanosec or self._grasp[2]
+        self._grasp_score = float(msg.score)
 
     def _hand_cb(self, msg):
         super()._hand_cb(msg)
@@ -1163,6 +1448,24 @@ class GraspExecutor(HandoverQddotCommander):
                 self._phase_t += dt  # the pause does not count towards phase_timeout_s
                 return self._p_ee.copy()
             self._retreat_t = None
+            if self.policy_mode:
+                fresh = grasp is not None
+                grasp = grasp or self._fresh_grasp(max_age=self.lost_s)
+                if grasp is None:
+                    if elapsed > self.policy_timeout_s:
+                        self._armed, self._retry_at = True, now + self.retry_s
+                        self._set_phase('RETURN', f'policy: no target in {self.policy_timeout_s:.0f} s')
+                    return self._p_ee.copy()
+                p, R, _ = grasp
+                self._turn_towards(R, dt)
+                if fresh and self._grasp_score >= 0.5:
+                    self._frozen = (self._p_ee.copy(), self._R_des.copy())
+                    self.gripper.command(True)
+                    self._set_phase('CLOSE')
+                elif elapsed > self.policy_timeout_s:
+                    self._armed, self._retry_at = True, now + self.retry_s
+                    self._set_phase('RETURN', f'policy: not closed in {self.policy_timeout_s:.0f} s')
+                return self._step_to(p, self.max_step())
             fresh = grasp is not None
             grasp = grasp or self._fresh_grasp(max_age=self.lost_s)  # short gaps ride on the last grasp
             view = self._view_pose(now) if self.hand_trusted() else None

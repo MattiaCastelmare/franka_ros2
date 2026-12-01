@@ -83,6 +83,10 @@ def plan_duration(q0, v0, q1, vmax, amax, t_min=1.0, samples=200):
     q1 = np.asarray(q1, dtype=np.float64)
     v0 = np.asarray(v0, dtype=np.float64)
     dmax = float(np.max(np.abs(q1 - q0)))
+    # A joint already faster than vmax (the arm thrown by a hard reset, sim 10/11) can never meet |dq| <= vmax at
+    # tau = 0: T grew to its cap (2834 s) and the "return" drifted to the joint limits at the start speed. Such a
+    # joint may keep its start speed and must only not exceed it.
+    vmax = np.maximum(np.asarray(vmax, dtype=np.float64), np.abs(v0) * 1.001)
     # quintic rest-to-rest peaks: 1.875·Δ/T and 5.77·Δ/T²
     T = max(t_min, 1.875 * dmax / float(np.min(vmax)) if dmax > 0 else t_min,
             np.sqrt(5.78 * dmax / float(np.min(amax))) if dmax > 0 else t_min)

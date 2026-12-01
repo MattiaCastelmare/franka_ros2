@@ -1,0 +1,28 @@
+# grasp_method:=improved (robot_handover.launch.py, hand_tracker.launch.py): the grasp pose node and the grasp executor of
+# scripts/handover_grasp_prior.py / handover_grasp_wait.py with the configuration measured best in the MuJoCo simulation
+# (31/10 - 1/11/2026, "configuration A": 32/55 = 58 % on 11 objects with the hand still, 15/20 on ball, screwdriver, pen and cup,
+# no collision with the hand or the table). Reasons and tests: Desktop/markdown/report_rete_leggera_e_prese_2026-10-31.md, sec. 5.
+grasp_pose:
+  ros__parameters:
+    propagate_s: 3.0             # republish the last HGGD grasp, moved with the object, up to 3 s
+    reject_s: 4.0                # skip for 4 s the grasps the executor could not reach
+    rim_top: true                # objects wider than the gripper: pinched on their rim from above
+    approach_thresh_deg: 85.0    # approach cone wide enough for the rim from above
+    rules_off: palm_margin       # the reduced hand margin broke the ball (ablation 1/11)
+    skeleton_fallback: false     # the 4-point skeleton model hurt fist / pinch grasps (1/11)
+handover_qddot_commander:
+  ros__parameters:
+    max_joint_change_rad: 1.6    # 2.0 led to far arm branches and table hits on the way back, 1.2 rejected pen / hammer
+    grasp_wait_s: 1.5
+    reach_tol_m: 0.015
+    approach_overshoot_m: 0.01
+    phase_timeout_s: 10.0
+    contact_force_n: 0.0
+    width_tolerance: true        # closing tolerance from the free space between the fingers and the object
+    min_manipulability: 0.02     # = manip_thr: the executor and the controller's damping agree
+    manip_thr: 0.02
+    ik_opt_iters: 30             # IK from several starts, highest manipulability
+    posture_guide: false         # the null-space guide caused table hits on the way back (31/10)
+    pregrasp_m: 0.18             # adaptive pregrasp: 18, then 15, 12, 8 cm
+    pregrasp_short_m: [0.15, 0.12, 0.08]
+    empty_width_m: 0.002
