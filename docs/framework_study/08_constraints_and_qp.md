@@ -294,6 +294,52 @@ reproduced.**
   gives way, as intended. The ρ ranking sc (20000) > sing (2000) > obs (1000) > spd (500) > ssb
   (400) > qlim (200) > cap (100) is the effective priority order **among rows**, all below the box.
 
+> **Branch `experiment/cbf-reactivity`, 2026-11-25 (after the baseline; root-cause study, F-8-90,
+> F-8-91, F-8-95; Derived + Runtime).**
+> (1) **Correction to the last sentence of §3.4.** By (8.12) the effective price of a row is ρ‖a‖²,
+> not ρ, so the ρ ranking is not the priority order among rows. Measured row norms: σ ‖a‖ ≈ 0.14 →
+> ρ‖a‖² ≈ 39; obstacle ≈ 0.51 → ≈ 262; sc ≈ 0.33 → ≈ 2 120; joint limit 1 → 200. The singularity
+> row, ρ = 2000, is therefore the cheapest barrier to violate.
+> (2) **Closed-loop confirmation of (8.12) and of the slack equilibrium h = −s/k₀** (offline replay of
+> the real node on SHP-2 T2): closed form = QP violation (0.0726); predicted σ_min 0.047 vs measured
+> 0.046 without the governor, 0.0499 vs 0.0501 with it.
+> (3) **F-4-3 in closed loop.** Ticks infeasible at zero slack only because of the hard slew window
+> carry the largest violations (T3 sc 0.08–0.85, each followed by a 3–5 mm d_sc drop). No analysed
+> tick (2 041 violated row-ticks) was infeasible within the state box alone.
+> (4) Offline, normalised rows with an exact L1 price (as in §3.6, extended to every family) plus a
+> slew bound priced below the barriers remove every violated tick at the same state (F-8-95). This
+> is a single-tick result, not closed loop; nothing is implemented. The baseline text above is
+> unchanged.
+>
+> **Branch `experiment/cbf-reactivity`, 2026-11-26 (Stage 5 results, C-087; F-8-103 … F-8-113;
+> Runtime + Derived; every default unchanged).** The opt-in lexicographic QP
+> (`utils/cbf_qp_rows.py::RowSlackQP`, switches `cbf_slack_mode`, `cbf_row_normalize`,
+> `slew_priority`, `torque_rate_rows`, `velocity_box_mode`) was tested in closed loop with the state
+> governor OFF. (1) Normalised rows with lexicographic slack remove the singularity-floor breach that
+> (8.12)'s cheap σ row produced (T2 1.85 s → 0). (2) The sampled-data velocity box removes the
+> velocity-box excess (T3, T5). (3) **The T3 self-collision margin is still breached** (2.2–2.7 s,
+> d_sc min 8–12 mm) even when the QP carries no sc slack (P3): the realised and stale-state
+> acceleration violates the row (F-8-112), so a formulation change alone does not replace the
+> governor. (4) Cost: 2–3 OSQP solves per tick; at 100 Hz the hardest cell misses up to 123 deadlines
+> per 2 103 ticks, and 300 Hz is infeasible (F-8-105). Stage A/S iteration-limit failures brake
+> (F-8-106). (5) F-8-96's optimistic sc ċ costs ≤ 0.94 mm of gap on recorded states; an exact analytic
+> ċ is proposed, not implemented (F-8-107). The baseline text above is unchanged.
+>
+> **Branch `experiment/cbf-reactivity`, 2026-11-27 (Stage 5 extension, C-088…C-090; F-8-114 … F-8-120
+> and later; Derived + Verified + Runtime; every default unchanged).** (1) **Why the T3 margin is
+> breached without the governor.** The self-collision row's d is the minimum over the capsule axes, i.e.
+> the minimum of five C¹ pieces (line–line and four endpoint-to-segment distances). By Danskin's theorem d
+> is C¹ wherever the closest pair is unique, so an interior↔endpoint switch alone does not make ḣ jump; at
+> (near-)parallel axes the active piece changes and ḣ jumps, always downward, because a minimum of smooth
+> functions is semiconcave (F-8-115). An exact linear decomposition of h along the recorded trajectory
+> assigns 80–100 % of the breach to these jumps (F-8-116), superseding F-8-112's attribution. (2) The opt-in
+> key `self_collision_pieces: endpoints` (`utils/cbf_state_rows.py`) adds HOCBF rows on the endpoint pieces
+> within the existing horizon (same safe set, margin and gains) and removes that term; with P2+P4 the
+> margin is then ridden at 19.9 mm rather than breached at 8 mm, but not kept (F-8-119). (3) That
+> governor-free candidate does not pass a regression check against the shipped stack (T4e σ-floor time,
+> S3 QP rate below 95 Hz; F-8-120): the state governor stays required. The baseline text above is
+> unchanged.
+
 ### 3.5 Feasibility
 
 With every row soft (slacks bounded by 1e6) and a non-empty box (§2.4.2), the QP is feasible for

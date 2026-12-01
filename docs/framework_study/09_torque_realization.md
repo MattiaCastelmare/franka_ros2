@@ -322,6 +322,32 @@ q̇ = 0:
   so e₆ = 0.0044 and K_d,6 e₆ = 0.044 N·m.
 - In Gazebo, the plugin then adds g(q).
 
+> **Branch `experiment/cbf-reactivity`, 2026-11-25 (root-cause study, F-8-92, F-8-94; Runtime).**
+> The realised acceleration differs from the published q̈_safe by 0.3–3.5 rad/s² (LSQ of the 1 kHz
+> q̇, 8–18 ms after the tick) while a self-collision row is ridden at h ≈ 0 (SHP-2 T3). The realised
+> row residual exceeds the commanded one by > 0.05 on 20 % of the violated ticks. In S4e, q̈_safe
+> pointed away from the joint limit at all 778 trip events, yet the joints arrived, with 27–62
+> torque-rate clips per 0.5 s. Section 6's question ("do the inverse dynamics and the limits
+> preserve the safe acceleration?") is thus answered **no, not exactly, in Gazebo**. The mechanism
+> (PD/integrator terms of `RtTorqueController::update` vs the simulated torque-rate clip) is
+> uninvestigated (proposal P5, Q-8-5).
+>
+> **Branch `experiment/cbf-reactivity`, 2026-11-26 (Stage 5, C-087; F-8-100, F-8-111, F-8-112;
+> Runtime).** The gap is the Gazebo plant's armature closed by the PD on the integrated reference
+> (F-8-100). With the soft slew (P3), command steps grow (T3 p99 1.24 → 2.2 rad/s²) and the
+> realised-error tail grows by 10–14 %; the torque-rate maximum stays below 402 N·m/s (F-8-111). In
+> T3 with the governor OFF the realised q̈ violates the self-collision row on 28–34 % of engaged
+> ticks, against 13–29 % for the command, before the margin is crossed (F-8-112). On hardware the
+> realisation error is unmeasured.
+>
+> **Branch `experiment/cbf-reactivity`, 2026-11-27 (Stage 5 extension; F-8-116, F-8-117; Runtime).** In
+> the exact decomposition of the T3 breach the realisation term (aᵀ(q̈_real − u)) and the sampled-data term
+> together contribute −3 … +0.4 mm at the h minimum, against −9 … −11 mm from closest-point switching;
+> their split is sensitive to the 2–3 ms command-receipt alignment, their sum is not. The sim-only
+> armature feedforward (`ff_armature_comp`) cuts the command→response lag from 9 to 1 ms and the
+> realised-error tail by ≈ 30 % but leaves the breach unchanged (F-8-117). F-8-112's reading of
+> realisation as the driver is superseded.
+
 ## 8. Consequences of modification
 
 | Change | Effect |

@@ -2694,3 +2694,445 @@ This entry was reconstructed afterwards, at C-002, from PROGRESS.md and the chap
    merge).
 6. **Exact next action:** wait for the user. Candidates, each on approval: Q-8-2 (offline analysis
    of the S4e bags), Q-8-1 against the F-8-75 noise floor, hardware validation of D-8-1 / D-8-2.
+
+## C-083 — 2026-11-25 — SHP-2 state-governor study: investigation and Gazebo ablation complete; no decision recorded
+
+- User request (2026-11-24, pasted "SHP-2 State Governor — Investigation and experimental ablation
+  study"): investigate the state governor (`utils/state_governor.py`, filter STEP 3a+) with reversible
+  switches, diagnostic instrumentation, tests and a Gazebo ablation on `experiment/cbf-reactivity`
+  (HEAD `f130548`); no robot, no default change, no commit, no decision record until the user
+  approves. Stashes untouched; no branch switch.
+- Working tree (uncommitted; every default = shipped behaviour, F-8-86): per-term switches, shadow
+  governor, `/NS_1/state_governor_diag` (50 fields), arm C switches (`state_governor_mode_fix`,
+  `governor_qdot_deadband`), Gazebo arguments `state_governor*`, five `shp2_t*` scenarios, tests
+  `test_state_governor_shp2.py` (19) and `test_state_governor_launch_args.py` (17). Code identical to
+  the patch the campaign ran with (`source/working_tree_code_final.patch`).
+- Campaign: 307 launches, 270 valid cells (S1 3, S2/S3/S4e/S6e 10, T1/T3/T5 10, T2/T4e 3 per arm
+  A/B/C; per-term and A/A arms 3), 37 start-up hangs kept and rerun (F-8-85). PROTOCOL written before
+  the comparative cells; extension decided from the screening only (`batch_notes.md`).
+- Results (Runtime): each term protects its own quantity where rows and box alone do not (σ floor
+  T2/T4e, d_sc margin T3, velocity box cap T3/T5/S3/S6e); no safety endpoint improves without it;
+  costs in T1 (settle +0.18 s, jerk ×2.3) and T5; S1/S2 no difference; S4e no effect beyond A/A
+  (F-8-78, F-8-84). Defects D1, D2, F-3 confirmed in code, node and closed loop (F-8-79…F-8-81);
+  arm C non-inferior on every endpoint, no measured safety gain (F-8-82). Q-8-2 narrowed: the S4e
+  trips are not governor-driven; two classes; the plant-side cause stays Unverified (F-8-83).
+- Videos: 9 side-by-side A/B (S1, S2, S3, S4e, S6e, T1, T2, T3, T5), inspected; T3 shows the
+  self-collision term visibly; S4e shows extreme poses in both arms; GUI hangs rerun.
+- Tests (container, source tree): `franka_experiments` 1459/35/9 (1440 + 19; the same 35 failing IDs
+  as `f130548`); `franka_simulation_experiments` 196 passed (179 + 17).
+- Docs: PROGRESS §0 (resume card), §4 F-8-78…F-8-86, §5 Q-8-2 note and **Q-8-3 (open, user)**;
+  chapter 16 rows (211 findings); chapter 06 §6.2 dated note. `check_docs.py` 14/14.
+- Evidence: `~/franka_baseline_evidence/cbf_reactivity/state_governor_shp2_20261124/` (README with the
+  answers to the 12 questions, the recommendation options, limitations, `xdg-open` commands).
+- Recommendation for the user's decision (not applied, not recorded as a decision): keep all three
+  terms and correct D1/D2/F-3 (arm C); do not disable the governor or a single term; a directional
+  velocity term is untested.
+- Exact next action: wait for the user's decision on Q-8-3 and on committing the working tree. No
+  Gazebo, commit, push, merge or default change without approval.
+
+## C-084 — 2026-11-25 — Root-cause study "why does the CBF filter need the State Governor?": Stages 0–4 complete, corrections proposed, STOP
+
+- **Request and scope.**
+  - User request (2026-11-25, pasted): find why the CBF filter fails some constraints without the
+    governor, and whether the governor is necessary or compensates for framework defects.
+  - Approved plan: `~/.claude/plans/stateless-sniffing-riddle.md`, **Stages 0–4 only**:
+    diagnosis, offline replay, proposal, then STOP.
+  - Branch `experiment/cbf-reactivity`, HEAD `f130548`. The C-083 working tree is unchanged
+    (patch sha256 `c69dfdc7…8d9174c4`).
+  - Not done: production edits, Gazebo runs, default changes, commits, branch switches, stash
+    operations, robot.
+- **Method.**
+  - `scripts/qp_replay.py` instantiates the real `CBFSafetyFilter` in-process with live-identical
+    parameters. It replays a cell's bag open-loop and captures every QP (G, h, row family, P, q,
+    box, state box, x, slack).
+  - Fidelity (q̈_safe relative p50): T2 1e-13, T5 4e-4, T3 1e-2, T4e 8e-2.
+  - `qp_analyze.py` checks C1–C4: re-solve, zero-slack LP per family and jointly, with and without
+    slew, governor counterfactual, realised residual.
+  - `nom_latency.py`: nominal age inside the filter, run on all 270 SHP-2 cells.
+- **Results.**
+  - F-8-87: static oscillation = late nominal (≈ 95 ms, ≈ 10 Hz refresh), 11/270 cells, every arm.
+  - F-8-88: HARD resets are a consequence in Gazebo.
+  - F-8-89: unstamped nominal, receipt-time gate.
+  - F-8-90: quadratic slack priced by ρ‖a‖², the σ-floor root cause (F-4-1 generalised).
+  - F-8-91: hard slew above soft rows (F-4-3 in closed loop); 0 of 2 041 violated row-ticks
+    infeasible within the state box.
+  - F-8-92: T3 realisation error.
+  - F-8-93: velocity box Δt.
+  - F-8-94: S4e: command away from the limit at all 778 trips.
+  - F-8-95: offline corrections V0–V4.
+- **Docs.**
+  - PROGRESS §0 (resume card), §4 F-8-87…F-8-95, §5 Q-8-4 / Q-8-5 plus notes on Q-8-1 / Q-8-2.
+  - Chapter 16: 220 findings, group R13, R4 note.
+  - Dated notes in chapter 06 §6.2, 08 §3 (including the correction of §3.4's ρ ranking) and 09 §7.
+- **Evidence.** `~/franka_baseline_evidence/cbf_reactivity/sg_rootcause_20261125/`: README with the
+  root-cause table, proposals P1–P5, validation plan, preliminary §6 answers.
+- **Exact next action.** Wait for the user's approval (Q-8-5) of Stage 5 (P1–P4 as opt-in switches,
+  bit-identical defaults, tests). Stage 6 (A/B/C/D validation and C-vs-D videos) needs a separate
+  approval. The governor stays ON; Q-8-3 stays open.
+
+## C-085 — 2026-11-25 — Stage 5 (approved 2026-11-25) IN PROGRESS: derivative check done, P1 probe batch running, P1–P4 switches written (interim checkpoint)
+
+- **Approval.** The user approved Stage 5 on 2026-11-25 with explicit requirements (P1–P5, independent
+  reversible switches, shipped defaults kept, governor ON, phase governor and zone fade OFF, no
+  commit / push / merge, nothing on `humble-mattia` or the robot, STOP before the A/B/C/D campaign).
+  Evidence dir: `~/franka_baseline_evidence/cbf_reactivity/sg_stage5_20261125/` (start snapshot
+  `source/working_tree_start.patch`, sha256 `52b5691e…`; HEAD `f130548`).
+- **Done.**
+  - Preliminary derivative check (`tables/derivative_check.md`):
+    - obstacle and self-collision gradients exact (relative error ≤ 2e-7);
+    - obstacle ċ omits κ ≥ 0, so the row is conservative;
+    - self-collision ċ omits κ ≥ 0 and the closest-point sliding term ≤ 0. The coded ḧ is
+      optimistic in 17/600 random states (2.8 %), by up to 0.75 m/s² (interior closest points).
+  - P4 re-attribution (`tables/vel_attrib2.txt`): of 93 velocity-excess samples, 64 come from the
+    q-dependent cap moving during the command interval (CAPQ), 23 HOLD, 5 BOX, 0 LAT, 1 REAL.
+    Stage 4's "nominal Δt" reading is refined: `state_box_relax_s` 0.10 already protects
+    below-cap holds ≤ 100 ms.
+- **Code written (uncommitted; not yet built or run in Gazebo).**
+  - P1 `utils/stamped_nominal.py`, commander `publish_stamped_nominal`, filter
+    `nominal_source: stamped` with the publication-age gate and `/NS_1/cbf_nominal_diag`.
+  - P2/P3 `utils/cbf_qp_rows.py`:
+    - per-row slack;
+    - normalisation with a floor;
+    - `row_quadratic | row_l1 | lexicographic`, the latter in 3 stages: barrier slack, then slew,
+      then tracking;
+    - soft slew;
+    - torque-rate rows;
+    - wired as `_solve_rows`; the `family` mode plus normalisation rescales rows only.
+  - P4 `hard_accel_box(cap_lookahead_s, qdot_offset)`, `velocity_box_mode: horizon`.
+  - Yaml and spec keys (all defaults = shipped); `gz_cbf_stack` `stage5_set:=` (allow-listed) and 2
+    bag topics.
+  - Tests: `test_stage5_{stamped_nominal,row_slack_qp,velocity_horizon}.py` (43 passed against
+    source) and `franka_simulation_experiments/test/test_stage5_launch_args.py`.
+- **Running.** P1 probe batch: 20 S3 cells, arm A, with the `sitecustomize` probe in the filter
+  process. Recorded per take: DDS `source`/`received` timestamps, executor take time, thread.
+  10 done so far, 0 in late mode.
+- **Exact next action.** After the batch:
+  1. analyse the probe (`scripts/p1_probe_analyze.py`);
+  2. `colcon build` (franka_experiments, franka_simulation_experiments);
+  3. full pytest of both packages against the 35 known failures;
+  4. replays (`qp_replay_s5.py` + `replay_metrics.py`) per switch and combined;
+  5. `qp_formulation_compare.py`;
+  6. P5 `p5_realisation.py`;
+  7. minimal targeted Gazebo cells;
+  8. docs (F-8-96…), final report, STOP.
+
+## C-086 — 2026-11-26 — Stage 5 recovery after the host shutdown of 2026-11-25 18:06; resumed with approval
+
+- **Event.** Host shut down at 18:06 on 2026-11-25 (wtmp "shutdown", not "crash"); container
+  `franka_ros2` SIGKILLed at 18:06:44 (exit 137, not OOM). Read-only recovery on 2026-11-26; the
+  user then approved A (preserve data, checkpoint), B (restart, pytest, default equivalence) and
+  C (resume the targeted Gazebo batch), and the completion of Stage 5. STOP before Stage 6.
+- **State recovered (Verified).**
+  - HEAD `f130548`, branch `experiment/cbf-reactivity`, stashes untouched. Tracked working tree
+    byte-identical, file by file, to `sg_stage5_20261125/source/working_tree_build2.patch`; every
+    untracked file older than that snapshot (17:59:13). Installed `franka_experiments` /
+    `franka_simulation_experiments` (read from the stopped container) identical to the source.
+  - Every Stage 5 key defaults to the shipped behaviour; state governor ON, phase governor and zone
+    fade OFF.
+- **Work done after C-085 and not recorded until now** (evidence timestamps):
+  - P1 probe batch complete at 17:50 (20 launched, 17 valid; P10 overlapped P5 load, P11 and P18
+    start-up hangs; all kept) → F-8-102 (already in §4).
+  - Build 1 (~17:52); full pytest at 17:53 on the **pre-build-2** code: `franka_experiments`
+    1505 / 35 / 9, the same 35 failing IDs as SHP-2; `franka_simulation_experiments` 203 passed.
+  - Replay matrix v1 (superseded), build 2 (17:59), replay matrix v2 (7 cells × 7 configurations,
+    49/49), `qp_formulation_compare.py` on 7 cells (4 186 ticks).
+  - Targeted Gazebo batch G00–G17 started 18:03:52. G00 (T3, arm B) hung at start-up
+    (controller_manager unreachable, both spawners FATAL; class F-8-85) and was cut by the
+    shutdown. G01–G17 never started. 0 valid Gazebo cells.
+- **Preserved (approval A).** The container-only data (`/home/user/s5_20261125`, `s5src`,
+  `sgrc_20261125`, and the 7 SHP-2 cells used as replay inputs) copied to
+  `sg_stage5_20261125/container_raw/` (1 622 files, counts equal to the container's),
+  `SHA256SUMS.txt` sha256 `4bd3632f…883dff`. The container was not removed or recreated.
+- **Gaps found.** The 17:53 pytest predates the last edits to `cbf_qp_rows.py`,
+  `cbf_safety_filter.py` and `test_stage5_row_slack_qp.py`; the two offline tools disagree on
+  P2-alone residual violations (replay 9–28 ticks vs formulation comparison 375/4 182); README §5
+  empty.
+- **Exact next action.** Restart the existing container; verify install = source; full pytest on
+  build 2; default-path equivalence; tool reconciliation; sequential QP benchmark; rerun G00 in a
+  new run directory (the interrupted G00 is kept) and G01–G17; P1 closed-loop analysis; F-8-96
+  impact; P3 × P5; docs; STOP.
+
+## C-087 — 2026-11-26 — Stage 5 complete (recovery plan A–C executed); STOP before Stage 6
+
+- **Scope.** User approval of 2026-11-26 (A, B, C and completion of Stage 5). Every production
+  default unchanged; working tree = `sg_stage5_20261125/source/working_tree_build2.patch` (no source
+  edit in this session); nothing committed, pushed or merged; `humble-mattia` untouched; nothing on
+  the robot. Evidence: `~/franka_baseline_evidence/cbf_reactivity/sg_stage5_20261125/` (README §5
+  results and comparison table, §6 Stage 6 protocol).
+- **Gates.** Pytest on build 2 (1507 / 35 known / 9; 203) and default-path equivalence 7/7
+  bit-identical (F-8-103); offline tools reconciled (F-8-104). **Gate failure investigated:** the
+  harness arm `B_ALL` (P1 + P3 + P4) braked every tick on the T scenarios, which have no stamped
+  publisher (12 cells, zero motion; F-8-109); the slots were rerun as `B_P34` (harness change only,
+  `scripts/s5_cell.py`, v1 kept). Two analysis scripts were found to use hand capsules 3 cm larger
+  than the live model (`t3_mechanism` v1, the three F-8-96 scripts); corrected v2, v1 kept (F-8-107 (3)).
+- **Runs.** Sequential QP benchmark, 90 runs (F-8-105, F-8-106). Gazebo: G00r2, G01–G17, X01–X08,
+  Y01–Y12 (+ Y03r, Y12r): 26 valid, 12 invalid by construction, 4 start-up hangs (F-8-108). The
+  B_ALL seed extension X01–X08 was pre-registered in `logs/batch_notes.md` before any G-cell analysis
+  and turned out invalid (F-8-109); B_P34 seeds 0–2 replaced it.
+- **Results.** F-8-110 (closed-loop endpoints), F-8-111 (P3 × P5), F-8-112 (T3 mechanism), F-8-113
+  (P1 detection vs elimination), F-8-107 (F-8-96 impact and proposed fix). F-8-96 carries a dated
+  partial-supersession note. Chapters 08 and 09 have dated notes; chapter 16 has 238 findings;
+  Q-8-6, Q-8-7 opened.
+- **Preserved.** `container_raw_20261126/` (3 450 files; `SHA256SUMS.txt` sha256
+  `8dc6f730…9ea30a`, identical to the container); `SHA256SUMS_analysis_20261126.txt` (57 analysis
+  files). The C-086 copy `container_raw/` is unchanged.
+- **Environment.** Container `franka_ros2` running, idle (no ROS/Gazebo process; watchdog stopped);
+  install = build 2 = source.
+- **Exact next action.** Wait for the user: approval (or not) of Stage 6 and of the F-8-96 correction
+  (Q-8-7); commit of the Stage 5 work only on request.
+
+## C-088 — 2026-11-27 — Stage 5 extension: recovery after the host shutdown of 2026-11-26 18:27; resumed with the user's instruction
+
+- **Context.** After C-087 the user approved a **Stage 5 extension** (individual corrections CD, ARM,
+  LAT, LATD20/40, PRED; P2+P4 vs P3+P4; governor ON/OFF; benchmarks; DDS; F-8-109; tests). Evidence
+  `~/franka_baseline_evidence/cbf_reactivity/sg_stage5x_20261126/`. No checkpoint was written for it
+  before the host shut down (wtmp "shutdown" 18:27 on 2026-11-26; container `franka_ros2` exit 137).
+  On 2026-11-27 the user asked to recover, verify and complete the extension autonomously (no
+  commit, no default change, no branch, nothing on `humble-mattia` or the robot, no Stage 6).
+- **State recovered (Verified).**
+  - HEAD `f130548`, branch `experiment/cbf-reactivity`, 3 stashes untouched. Code working tree =
+    `source/working_tree_build3.patch` plus one later hunk (`gz_cbf_stack.launch.py`: `ff_armature`
+    passed as a YAML-list string, the fix for smoke cell Z00) and two later test files
+    (`test_stage5x_stamped_check.py`, `test_stage5x_launch_args.py`). Untracked files of build 3
+    byte-identical to `untracked_build3.tgz`.
+  - Container restarted (no orphan process); installed `franka_experiments` Python files and config,
+    and `franka_simulation_experiments` launch/config, byte-identical to the source (launch file
+    installed 16:57, i.e. build 3 + the launch fix).
+  - Data: `container_copy/` (made 18:25, 1 968 files with SHA-256) holds all 38 cell directories
+    (X00–X35, Z00, Z01), the default-equivalence replays and `out/cdot_validation.json`,
+    `out/inertia_check.json`. The container still holds the originals.
+- **Batch status (Verified from `cell_result.json` and logs, not from memory).** Batch 1 = 30 T3
+  cells (seeds 0–2 × 10 arms): 24 valid at first attempt; X04, X05, X07, X09, X14, X19 start-up hangs.
+  Cooled reruns X30–X34 valid; **X35 (s1 PRED) hung again although it started after the cool-down
+  (pkg 52 °C)**. The `rerun_invalid_cool.sh` round 2 never started (shutdown). Missing: one slot,
+  T3 s1 X_B_PRED. Z00 invalid (harness bug, launch-parameter type), Z01 valid smoke cell
+  (P24+CD+ARM+PRED, seed 9). Not done: metrics (`tables/m_*` absent), comparison, kink analysis,
+  benchmarks (`bench/` empty), DDS runs (`micro/` empty), pytest after the 17:03 test file, docs.
+- **Correction of the 17:50 batch note (Runtime).** The "CPU MHz separates outcome" correlate is
+  confounded by reverse causation: in the first 5 s sample (before any hang can show) failed cells
+  read 1 528–1 806 MHz, valid ones 1 336–1 934 MHz (overlapping); afterwards the load of a hung cell
+  falls to ≈ 1.2–1.4, which lowers the mean MHz. X35 hung after a full cool-down. Thermal throttling
+  is therefore **not** supported as a cause; cool-down and watchdog are kept as harness measures.
+- **Exact next action.** Watchdog on; rerun T3 s1 X_B_PRED (X36, cooled); metrics on every valid
+  cell; closest-point switching analysis; combinations; benchmarks; DDS; F-8-109 check; pytest;
+  default equivalence; docs and final report.
+
+## C-089 — 2026-11-27 — Stage 5 extension (interim): mechanism found and tested; batch 3 running
+
+- **Done since C-088 (Runtime unless marked).**
+  - X36 (T3 s1 PRED) valid: batch 1 = 30/30 slots. Metrics, switching analysis (`switch_mech.py`) and
+    exact depth attribution (`depth_decomp.py`) on every valid cell (`tables/m_*`).
+  - **Mechanism (Derived + Verified + Runtime).** The capsule gap is the minimum of five C¹ pieces;
+    switching between pieces near parallel axes makes ḣ jump, always downward (semiconcavity). In 27
+    governor-OFF cells, 363/363 fast ḣ events are downward, all on fr3_link2/fr3_hand near parallel,
+    and they cause −8.9 to −11.2 mm of the −9 to −18 mm breach (80–100 %). Not numerical (Ericson =
+    brute force), not a stale snapshot. The +12 → −56 mm/s smoke event is one of them.
+  - Individual corrections (batch 1): none removes the breach; P24 +1.3…+2.6 mm is the only
+    consistent gain; a 40 ms state age costs ≈ 5 mm; CD, ARM, LAT, LATD20, PRED ≈ 0.
+  - **New opt-in key `self_collision_pieces`** (`off` default, bit-identical; `endpoints` = HOCBF rows
+    on the endpoint pieces within the horizon; same margin, gains and horizon). 7 unit tests pass.
+    Build 4 (install = source), `source/working_tree_build4.patch`.
+  - **Batch 2** (pre-registered, T3, 18/18 valid; X40, X51 hangs rerun as X58, X59). R1 mechanism
+    **CONFIRMED** (kinks 0 vs −9.2…−10.2 mm; d_sc_min 19.5 vs 8.0–8.4 mm). R2 **margin not kept**
+    without the governor (best B_P24.PIECE 19.88 mm, 0.56–1.00 s below). R3 **P3 not necessary**. R4
+    **the governor's sc term alone keeps the margin** (24.3–25.6 mm; progress 0.18 vs 0.23 m).
+  - `run_batch_v2.sh` bug (its validity check matched batch-1 dirs, so X40/X51 were not rerun
+    automatically) fixed as v2b; the two reruns were started by hand.
+  - Both batch-2 hangs were plain B_ORIG controls: the hang/arm association noted in C-088 is weakened.
+- **Running.** Batch 3 (pre-registered `logs/batch3_prereg.md`): A_ORIG vs B_P24.PIECE on T1, T2, T4e,
+  T5, S3, seeds 0–1 (X70–X89).
+- **Exact next action.** After batch 3: score it against its rule; then, with no Gazebo running,
+  benchmarks (`s5x_bench_batch_v2.sh`), DDS matrix, F-8-109 live check, full pytest on build 4,
+  default equivalence build 2 vs 4 (`default_eq_v2.sh`); then docs (PROGRESS §0/§4/§5, ch. 08/09/16)
+  and the final report (README §4–§7); C-090; STOP.
+
+## C-090 — 2026-12-01 — Stage 5 extension closed: the 27 Nov chain recovered, container data preserved, DIAG visual A/B, build-4 gates complete
+
+- **Context (Verified from logs and file times; nothing recorded between C-089 and today).** On
+  2026-11-27 batch 3 finished (14:26). F-8-114…F-8-120 went into PROGRESS §4, ch. 16 and the ch. 08/09
+  notes (14:28). `validation_chain.sh` then ran:
+  - compute benchmark v2 (14:27–14:56, rc 0);
+  - DDS micro-matrix (14:56–15:17, rc 0);
+  - **then it hung in the F-8-109 live check.** `kill -INT` hit the `ros2 run` wrapper, the filter
+    survived, and `wait` blocked (F-8-123).
+
+  No C-090 was written. The host shut down cleanly on 2026-11-30 11:57; container `franka_ros2` exited
+  137 and was not removed.
+- **2026-12-01, at the user's request.**
+  1. **Read-only audit** of the whole CBF-reactivity / state-governor campaign (plan file of this
+     session; summary in the user report).
+  2. **Preservation (G1).** Every non-hidden `/home/user` directory of the stopped container (61; about
+     36 GB) was copied with `docker cp` to `~/franka_baseline_evidence/container_preserve_20261201/`. The
+     Stage 5x raw data went to `sg_stage5x_20261126/container_raw_20261201/`. SHA-256 of all 27 650 + 5 181
+     files is identical to hashes computed inside the restarted container. Manifests:
+     `SHA256SUMS.txt` ca3c91f3…, 887d081a…; README in each.
+  3. **Preliminary DIAG visual comparison** (not Stage 6; n = 1). A = original QP, governor ON. B = P2 +
+     P4 + PIECE, governor OFF. Static, moving and static+moving scenarios; real depth, seed 0, 100 Hz,
+     RTF 0.3, GUI. Evidence: `cbf_reactivity/viz_p24piece_20261201/` (README, videos, metrics, runs,
+     SHA256SUMS).
+     - **All three B runs are rate-invalid** (66–80 Hz); all three A runs are valid (F-8-128).
+     - H2 phase start never started in this configuration, so the legacy start was used (F-8-127).
+  4. **Build-4 gates** (`sg_stage5x_20261126/scripts/gates_build4_20261201.sh`; README §7):
+     - default path build 4 ≡ build 2 up to OSQP non-determinism (F-8-124);
+     - pytest 1524/36/9, i.e. the 35 known failures + F-8-125, a test-stub defect whose fix is proposed,
+       not applied; 209/0;
+     - F-8-109 default path PASS (F-8-123).
+  5. **Documentation.**
+     - Stage 5x README §5–§8.
+     - Stage 5 README §5.3(5) and the "Governor removal" paragraph carry dated supersession notes.
+     - Findings F-8-121…F-8-128 added (253 in ch. 16).
+     - `B_equation_index.md` regenerated (line numbers only).
+- **State.**
+  - Code unchanged: working tree = build 4 (`working_tree_build4.patch`).
+  - Every production default unchanged; nothing committed; `humble-mattia` untouched; nothing on the
+    robot; Stage 6 not started.
+  - Container `franka_ros2` running; install = build 4 = source.
+- **Exact next action.** Detailed computational profiling of P2+P4+PIECE (user request, 2026-12-01),
+  evidence `cbf_reactivity/profiling_p24piece_20261201/`. Then report the bottlenecks and propose
+  mathematically equivalent optimisations, and STOP. No Stage 6, no new avoidance mechanism, no default
+  change.
+
+## C-091 — 2026-12-01 — Computational profiling of P2 + P4 + PIECE complete; equivalent optimisations proposed; STOP
+
+- **Done (user request of 2026-12-01).** Four-layer profiling. Evidence:
+  `~/franka_baseline_evidence/cbf_reactivity/profiling_p24piece_20261201/` (README, `tables/`, `out/`, `scripts/`,
+  `logs/batch.log`, `SHA256SUMS.txt` 275 files). Container mirror: `/home/user/prof_20261201/`.
+  - L1 offline intrinsic: production class, about 60 wrapped functions, OSQP C timers, cProfile. 4 cells × 9 configurations
+    plus repeats.
+  - L1 witness: stage-A certificate frequency.
+  - L2: production node + executor + DDS bag replay, multi/single × 1.0/0.3 × 2 repeats, 32 runs.
+  - L3: tick-matched in-situ exec of the six viz runs.
+  - Batch strictly sequential; 92 runs, all rc 0.
+- **Results (Runtime unless marked).** Findings F-8-129…F-8-135 (260 in ch. 16):
+  - B's rate failure is the same ≈ 27× in-situ wall inflation as A applied to 1.4–2.0× more intrinsic work; the 33 ms budget
+    saturates (F-8-129).
+  - The multi-threaded executor waits 34–62 % of each tick and sometimes collapses; single: 0 % wait, 100 Hz (F-8-130).
+  - P2 is the whole tick increase; P4 ≈ 0; PIECE doubles the T3 rebuild through repeated Pinocchio frame queries. The DIAG
+    rebuild is per-obstacle-row Python in both arms (F-8-131).
+  - The ADMM iteration tail of stage A drives B's p99 (F-8-132).
+  - The P2 capacity never shrinks (DIAG R = 128) (F-8-133).
+  - Stage A is certifiably zero on 33–73 % of solves; its inexactness loosened stage B on 5–96 solves per cell (F-8-134).
+  - Eleven equivalent optimisations ranked (F-8-135, Inferred benefits).
+- **State.**
+  - Code, configuration and every default unchanged; nothing committed; `humble-mattia` untouched; nothing on the robot;
+    Stage 6 not started.
+  - Stage 5 README annotated (F-8-112 superseded note).
+  - `check_docs.py` 14/14 PASS. `check_state.py` REVIEW (source changed since the baseline, as before).
+  - Container `franka_ros2` running, idle.
+- **Exact next action.** Wait for the user. Candidate steps, each needing its own approval:
+  - O1 measurement (B with `executor_mode=single` in Gazebo, rate gate only);
+  - low-complexity exact optimisations O7, O8, O9, O2 as a refactoring step with an offline equivalence check;
+  - in-situ thread-CPU measurement (L4).
+
+  STOP.
+
+## C-092 — 2026-12-01 — (interim) User message of 2026-12-01 (four steps): O1 Gazebo batch running; compute_opts implemented and unit-tested
+
+- **Request (four steps).**
+  1. O1 in Gazebo, A and B.
+  2. Implement and validate O2, O3, O5, O6, O7, O8 and O9 with independent regressions; formulation, constraints and
+     tolerances preserved.
+  3. DIAG static, moving and combined with real depth, 100 Hz validity and comparable obstacle timing and phase.
+  4. Read-only audit of the tangential mechanisms in view of an adaptive circulation inequality, which is not to be
+     implemented.
+
+  No production defaults, no `humble-mattia`, no push, no Stage 6, no robot. STOP for feedback.
+- **Harness fix (F-8-127 Runtime).** In the furnished scene the H2 phase qualifier (track error < 0.02 m) never passed:
+  the error reaches 3–4 cm periodically. Fix: new launch argument `start_track_err_max` (default 0.02 = unchanged) in
+  `gz_cbf_stack.launch.py`, forwarded only in phase mode. Test `test_phase_start_tolerance_arg.py`; 73 launch-argument
+  tests pass. The O1 cells use 0.05 = the qualifier's hard-reset threshold.
+- **O1 batch.** 24 cells, 3 scenarios × A/B × multi/single × seeds 0/1, headless, RTF 0.3, phase start, real depth,
+  `cbf_timing_diag`. Evidence `~/franka_baseline_evidence/cbf_reactivity/o1_executor_20261201/` (container
+  `/home/user/o1_20261201/`). Started 12:59, running.
+- **compute_opts (opt-in, default '', uncommitted on `experiment/cbf-reactivity`).**
+  - New `utils/compute_opts.py`.
+  - o2/o3/o8 in `cbf_qp_rows.py`; o7 `tangential_bias_vec`; o6 frame cache in `kinematics.py`; o5 fast lateral search +
+    exact median.
+  - o9 publication order and log throttle in the node.
+  - YAML, spec and launch allow-list.
+  - Unit tests `test/test_compute_opts.py` 797 passed.
+  - Record: `refactoring/R3_COMPUTE_OPTIMISATIONS.md`. Not yet rebuilt into the install: the build waits for the end of
+    the batch.
+- **Step-4 audit drafted.** `TANGENTIAL_MECHANISMS_AUDIT.md`. First runtime evidence: the tangential bias is active on
+  91–99 % of logged ticks and capped at p95, mostly driven by the self-collision row `link5/hand`.
+- **Exact next action.**
+  1. When "batch done": `o1_metrics.sh` and `o1_table.py`.
+  2. Rebuild.
+  3. `reg_batch.sh` and `prof_cum.sh` (container, sequential).
+  4. Step-3 batch with `compute_opts=all`.
+
+## C-093 — 2026-12-01 — User message of 2026-12-01: steps 1–4 complete; STOP for feedback
+
+- **Step 1: O1.**
+  - Evidence `~/franka_baseline_evidence/cbf_reactivity/o1_executor_20261201/` (README, SHA256SUMS 1509 files,
+    raw cells preserved on the host).
+  - 24/24 valid at 98–100 Hz, headless; the F-8-128 rate failure was GUI load (F-8-137).
+  - Single gives fresher state and fewer deadline misses.
+  - Clearance single − multi: −5.9 mm mean, 9/12 pairs negative, moving B −17/−34 mm. Same direction as R2's
+    F-8-61, not significant, no safety event (F-8-138).
+- **Step 2: compute_opts.**
+  - Record `refactoring/R3_COMPUTE_OPTIMISATIONS.md`; evidence `compute_opts_20261201/` (SHA256SUMS 440 files).
+  - The first spec rejected `''` (F-8-136). Caught by the replay before any Gazebo use; fixed with a spec-path test.
+  - Regression (F-8-139):
+    - rows bit-identical for all;
+    - o5/o6/o9 output bit-identical;
+    - o2/o3/o7/o8/all within the class of a 1-ulp target perturbation; T3 differences sit at moved stage-A
+      max-iteration fallbacks;
+    - perturbed fallback rate OFF 1.3, o2 0.5, o3 1.0, all 0.4;
+    - OSQP `update` with identical values perturbs ≈ 1e-16, so the o8 label was corrected.
+  - Cost (F-8-140): B tick −32…−39 %, CPU ≈ shipped A; o6 ≈ 0.
+  - pytest: `franka_experiments` 2322/36/9 (the same 36 as build 4); `franka_simulation_experiments` 211/0.
+- **Step 3.**
+  - Evidence `opt_diag_20261201/` (SHA256SUMS 754 files).
+  - `compute_opts=all`, multi, A and B × 3 scenarios × 2 seeds: 12/12 valid, the same birth phase (s mod 1 = 0.42).
+  - Against O1 multi: B deadline misses 28–112 → 1–13, exec p99 41–58 → 30–39 ms; safety and tracking unchanged
+    (F-8-145).
+- **Step 4.**
+  - `TANGENTIAL_MECHANISMS_AUDIT.md` (read-only, nothing implemented); runtime evidence in
+    `tangential_audit_20261201/`.
+  - The tangential bias is SC-driven and always on (F-8-141).
+  - Go-around is ON on hardware with no simulation evidence (F-8-142).
+  - Combined-scenario stall with 0 livelock escapes (F-8-143).
+  - No mechanism is a constraint; symmetric dead zone (F-8-144).
+  - Design inputs for the circulation inequality: §9; open question Q-8-8.
+- **State.**
+  - Defaults unchanged (`compute_opts: ''`, `start_track_err_max` default 0.02).
+  - Nothing committed or pushed; `humble-mattia` untouched; nothing on the robot; Stage 6 not started.
+  - Container running and idle, no orphan processes; install = source.
+  - 270 findings in ch. 16.
+- **Exact next action.** Wait for the user's feedback (Q-8-8; commit decision; executor evidence). STOP.
+
+## C-094 — 2026-12-01 — Consolidation: test fix, default-path gate, commits, push; STOP
+
+**Request.** User message of 2026-12-01:
+1. Fix F-8-125.
+2. Run the default-path regression against build 4 and rerun the suites.
+3. If there are no new regressions, make two commits: G1–G5 code, configuration and tests, then G6 documentation.
+4. Keep every switch and default.
+5. Push `experiment/cbf-reactivity` to origin.
+6. Report hashes, tests and final status.
+
+No change to `humble-mattia`; no evidence, caches or temporary files committed. "Wei" = Shiqing Wei et al. (convex
+primitives, DiffOpt-based HOCBF), §VII-B circulation inequality: recorded in the audit §9 and Q-8-8. Not implemented.
+
+**Done.**
+- **F-8-125 fixed.** `test_stage5x_stamped_check.py` stand-in logger list renamed `infos`. The file is byte-identical
+  to the verified copy.
+- **Default-path gate (F-8-146), bit-identical to build 4.**
+  - 26/28 pairs identical; the 2 exceptions are build 4's own run-to-run outlier.
+  - Same-build repeats 7/7 identical.
+  - Evidence: `~/franka_baseline_evidence/cbf_reactivity/compute_opts_20261201/default_eq_b4/` (README; manifest
+    refreshed).
+- **pytest.** `franka_experiments` 2323 passed / 35 failed / 9 skipped: the pre-existing known set, no new failure.
+  `franka_simulation_experiments` 211/0.
+- **Commits** (user authorship only, no co-author trailer):
+  - `18a034f`: code, configuration and tests (30 files);
+  - then the docs commit (this entry).
+- **Push.** `experiment/cbf-reactivity` → `origin` (new remote branch).
+
+**State.**
+- Defaults unchanged.
+- `humble-mattia` = `origin/humble-mattia` = `34d8daa`, untouched; stashes untouched.
+- Nothing on the robot; Stage 6 and circulation not started.
+
+**Exact next action.** Wait for the user.

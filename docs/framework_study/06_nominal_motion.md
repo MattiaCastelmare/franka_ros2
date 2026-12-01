@@ -305,6 +305,26 @@ limit), a stopped joint scores lower than a joint moving at −1e-6 rad/s:
 
 The docstring says a parked joint keeps full margin; the existing test covers the lower side only.
 
+> **Branch `experiment/cbf-reactivity`, 2026-11-25 (after the baseline; SHP-2 study, F-8-78…F-8-86,
+> Q-8-3, no decision recorded).** A Gazebo ablation (270 cells) found that each term keeps its own
+> quantity inside its margin where the rows and the box alone do not (σ floor, d_sc margin, the
+> velocity box cap on the measured velocity), at a reactivity cost in fast joint moves and near a
+> position reference. It also confirmed three defects: D1, the resume ramp after a directional event
+> is scalar (F-8-79); D2, the velocity term is ignored in directional mode (F-8-80); F-3, F-3-15 holds
+> at both references and the velocity term acts as a position-proximity term (F-8-81). The working
+> tree (uncommitted) adds opt-in switches for a correction (`state_governor_mode_fix`,
+> `governor_qdot_deadband`), per-term switches and a diagnostic topic; every default reproduces the
+> text above. The baseline text above is unchanged.
+>
+> **Same branch, 2026-11-25 (root-cause study, F-8-87…F-8-95, Q-8-4, Q-8-5; nothing implemented).**
+> The static-obstacle oscillation previously attributed to "governor OFF" is not caused by the
+> governor. The filter sometimes uses a nominal that is ≈ 95 ms old and refreshed every ≈ 80–100 ms
+> (F-8-87). This happened in 11/270 SHP-2 cells, in every arm, and closes the commander's saturated
+> Cartesian PD into a limit cycle. In Gazebo the commander's HARD reset (§4) does not feed back into
+> q̈_nom: `rt_torque_controller` ignores `q_des_state`, so the reset is a symptom of tracking error
+> (F-8-88). Where the governor reduced σ / d_sc violations, it did so by shrinking the nominal's push
+> into soft rows, not by restoring feasibility (F-8-90, F-8-91). The baseline text above is unchanged.
+
 ### 6.3 Tangential bias (`cbf_qp_assembly.tangential_bias`, Verified)
 
 For each obstacle or self-collision row with h̄ < 0.30 m, take â = a/‖a‖. Then:

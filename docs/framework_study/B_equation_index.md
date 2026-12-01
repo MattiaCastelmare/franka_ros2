@@ -91,8 +91,8 @@
 | (8.6) | 159 | ū_env(q) = min(L, max(0, −v_off + √(s·(q_ref,up − q)))),  l̲_env symmetric | `fr3_velocity_envelope` | 09 |
 | (8.12) | 260 | λ = (b − aᵀq̈_n)/(‖a‖² + 1/ρ),  s = (b − aᵀq̈_n)/(1 + ρ‖a‖²) > 0. | `obstacle_slack_max`, `ssb_slack_max` | — |
 | (8.13) | 291 | (1 + ρ_obs‖a‖²) s_obs − ρ_cap‖a‖² s_cap = b_obs − aᵀq̈_n,   s_obs + s_cap = b_obs − b_cap, | `check_slack_and_priority.py`, `obstacle_slack_max`, `ssb_slack_max` | — |
-| (8.14) | 310 | λ_hard = (b − aᵀq̈_n)/‖a‖²  (unconstrained case), | `obstacle_slack_max`, `ssb_slack_max`, `max_qddot_delta` | 16 |
-| (8.16) | 385 | q̈ = clip(−k_brake·q̇, lo, hi),  (lo, hi) = state box ∩ slew window (`_brake_box`, | `_brake_box`, `brake_slew_limited`, `check_box_and_brake.py`, `max_qddot_delta`, `position_brake_eta` | 16 |
+| (8.14) | 356 | λ_hard = (b − aᵀq̈_n)/‖a‖²  (unconstrained case), | `obstacle_slack_max`, `ssb_slack_max`, `max_qddot_delta` | 16 |
+| (8.16) | 431 | q̈ = clip(−k_brake·q̇, lo, hi),  (lo, hi) = state box ∩ slew window (`_brake_box`, | `_brake_box`, `brake_slew_limited`, `check_box_and_brake.py`, `max_qddot_delta`, `position_brake_eta` | 16 |
 ## [09_torque_realization.md](09_torque_realization.md)
 
 | Eq. | Line | Statement (from the chapter) | Code (chapter pointers) | Also cited in |
