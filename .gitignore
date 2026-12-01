@@ -34,3 +34,7 @@ franka_experiments/models/
 # Claude Code local settings
 .claude/
 .build_logs/
+
+# FR3 twin (tools/fr3_twin): outputs and prepared inputs, not in git
+risultati/
+replay/

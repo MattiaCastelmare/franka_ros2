@@ -33,7 +33,6 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/HandoverDistance.msg"
   "msg/GraspPose.msg"
   "msg/HandoverObserver.msg"
-  "msg/ProximityState.msg"
   "msg/HandObjectState.msg"
   "srv/SetCartesianStiffness.srv"
   "srv/SetTCPFrame.srv"
