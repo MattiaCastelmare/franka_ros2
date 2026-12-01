@@ -1,0 +1,1 @@
+-p min_manipulability:=0.02 -p manip_thr:=0.02 -p ik_opt_iters:=30 -p posture_guide:=false -p pregrasp_m:=0.18 -p pregrasp_short_m:=[0.15,0.12,0.08] -p empty_width_m:=0.002

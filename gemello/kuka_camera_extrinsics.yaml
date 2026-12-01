@@ -1,0 +1,12 @@
+# Calibrazione hand-eye del 2026-11-12 (handeye_calibration)
+parent_frame: base_link
+child_frame: camera_color_optical_frame
+translation:
+  x: -0.680378
+  y: 1.985702
+  z: 0.566831
+rotation:
+  x: -0.174794
+  y: 0.736217
+  z: -0.629362
+  w: 0.177018
