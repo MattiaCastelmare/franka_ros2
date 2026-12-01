@@ -289,6 +289,7 @@ every recorded run evidence about another revision).
 | F-8-130 | MultiThreadedExecutor: 34–62 % of tick wall is waiting, CPU ×1.1–1.7, 2/8 runs at 1.0× collapse to 21–28 Hz (both arms); single executor 0 % wait, 99.3–100 Hz | profiling L2, 32 runs (Runtime) | S2 | P1 | high | yes | sim+hw | test `executor_mode=single` for B (O1); no default change | F-8-61, F-8-129 |
 | F-8-137 | O1 headless DIAG (24 cells): both executors × A/B pass the 100 Hz gate (98.2–100); F-8-128's B rate failure was GUI load. Single vs multi: snapshot age p95 10 vs 20 ms, exec p99 7–28 vs 41–58 ms, > 1.5T gaps 0–14 vs 1–112 | `o1_executor_20261201` (Runtime) | S3 | P1 | high | yes | sim | run B evidence headless; executor choice still open | F-8-128, F-8-130, F-8-61 |
 | F-8-145 | Step 3 DIAG real depth, compute_opts=all, multi: 12/12 valid (99.6–100 Hz), same birth phase; vs O1 multi: B > 1.5T gaps −28…−76, exec p99 −8…−21 ms, tracking and safety unchanged (no violation, min gap 120 mm); moving B clearance −4/−19 mm within spread; combined-scenario stall unchanged | `opt_diag_20261201` (Runtime) | S4 | P2 | medium | yes | sim | more seeds before any default; hardware untested | F-8-137, F-8-138, F-8-143 |
+| F-8-147 | Visual A vs B, combined scenario, compute_opts=all, multi: both valid (100.00 / 99.89 Hz), no violation (gap 138 / 139 mm, d_sc 76 / 70 mm), both stall at the static ball (0.04 / 0.03 laps); periodic Gazebo state log loses one-time placements (static ball drawn as truth marker) | `viz_opt_ab_20261201` (Runtime) | S4 | P2 | medium | yes | sim | n = 1; stall = F-8-143 | F-8-143, F-8-145 |
 
 ### B.9 Configuration inconsistencies
 
@@ -359,7 +360,7 @@ every recorded run evidence about another revision).
 | F-8-71 | The fake-hardware param capture (`sim_reference_contract/fake_hw/params/NS_1__pentagon_qddot_commander.yaml`, `ac528f1`) still shows `governor_enabled: true`; not compared by `graph_contract.py`; kept as a dated record | static | S4 | P3 | high | static | no | note on recapture | F-8-69 |
 | F-8-77 | SHP-1 side observations: filter comment says the fade starts at `zone_r_priority`·d_safe (it starts at 0.06 m = (r_prio + blend/2)·d_safe); band 1.5–6 cm ≈ depth calibration spread; resume ramp on the nominal Δt; start-up hangs in 4 of ≈ 57 launches (F-8-20 family, Inferred) | `SHP1_ANALYSIS.md` §8 (code), batch logs | S4 | P3 | high | static | — | correct the comment if the fade is kept | F-8-20, F-8-72 |
 
-Total: 271 findings (B.6 repeats F-4-9 only as a pointer). `tools/stage7_verification/check_docs.py`
+Total: 272 findings (B.6 repeats F-4-9 only as a pointer). `tools/stage7_verification/check_docs.py`
 asserts that every ID of PROGRESS §4 has exactly one row here.
 
 ---

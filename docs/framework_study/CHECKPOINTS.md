@@ -3136,3 +3136,25 @@ primitives, DiffOpt-based HOCBF), §VII-B circulation inequality: recorded in th
 - Nothing on the robot; Stage 6 and circulation not started.
 
 **Exact next action.** Wait for the user.
+
+## C-095 — 2026-12-01 — Visual A vs B, combined scenario, rendered after the headless runs; STOP
+
+- **Request.** User message of 2026-12-01: a visual simulation of the static + moving obstacle scenario in DIAG with
+  real depth. A = default CBF with the governor ON; B = P2 + P4 + PIECE with the governor OFF. Both with the phase
+  governor and zone fade OFF, compute_opts=all, multi executor, 100 Hz, the same seed, timing and phase, ≥ 30 s,
+  sequential runs. A synchronised side-by-side MP4 at 1x, rendered after the headless runs. No source, default or git
+  change; no circulation; no robot.
+- **Done.**
+  - Two headless cells (O1/step-3 harness, unchanged) with Gazebo state recording added through a PATH wrapper
+    (`ign`); both valid.
+  - Rendering: log playback + GUI, a fixed camera, a 30 fps capture anchored at the moving ball's appearance (episode
+    start), 900 frames per arm.
+  - The static ball is drawn as a truth marker (F-8-147 note).
+  - Video: `~/franka_baseline_evidence/cbf_reactivity/viz_opt_ab_20261201/videos/static_moving_A_vs_B_sync_1x.mp4`.
+  - README and SHA256SUMS (184 files).
+- **Findings.** F-8-147; 272 in ch. 16.
+- **State.**
+  - Code unchanged at `19c2e57`; these documentation edits are not committed.
+  - `humble-mattia` untouched; nothing on the robot.
+  - Container idle, with no Gazebo or playback processes.
+- **Exact next action.** Wait for the user.
