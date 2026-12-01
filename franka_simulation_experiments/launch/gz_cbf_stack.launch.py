@@ -64,6 +64,10 @@ _ARGS = {
     'episode_start': ('legacy', 'legacy | phase (H2 phase-aligned obstacle birth)'),
     'start_phase': ('0.0', '[cycles] episode_start:=phase only: curve phase of the birth'),
     'start_timeout_s': ('90.0', '[s sim] episode_start:=phase only: fail the run (no birth) after'),
+    # 2026-12-01 (F-8-127): the qualifier's tracking tolerance. Default = the supervisor's own 0.02 m
+    # (unchanged). In the furnished DIAG scene the filter's reaction to furniture lifts the tracking error
+    # to 3-4 cm once per 6 s cycle, so a clean 2 cm cycle never occurs and the episode never starts.
+    'start_track_err_max': ('0.02', '[m] episode_start:=phase only: qualifier tracking tolerance'),
     # EXPERIMENT (experiment/cbf-reactivity, reversible): pentagon_qddot_commander's obstacle-
     # driven phase governor (governor_enabled). false = the node's own default (off since
     # 2026-11-24, A/B/C campaign governor_abc_20261123); true = enable it (configs A / B).
@@ -78,8 +82,30 @@ _ARGS = {
     # The SHP-1 campaign's name for the same switch. Refused (not silently ignored) so an old
     # command line cannot run with a different fade setting than it asks for.
     'zone_task_fade': ('', 'RENAMED to zone_task_fade_enabled; any value is an error'),
+    # EXPERIMENT (experiment/cbf-reactivity, SHP-2 study, reversible): cbf_safety_filter's STATE
+    # governor. Empty = fr3_control.yaml (state_governor_enabled: true, all three terms on); no
+    # SetParameter is emitted, so the run is the shipped configuration. A condition that sets one of
+    # these keys itself is refused (its node-specific value would silently win over the global one).
+    'state_governor': ('', 'cbf_safety_filter state_governor_enabled: empty = yaml (true); '
+                           'true | false'),
+    'state_governor_terms': ('', 'SHP-2 per-term ablation: empty = yaml (vel,sing,sc all on); else '
+                                 'the comma list of terms kept ON (subset of vel,sing,sc) or none'),
+    'state_governor_fix': ('', 'SHP-2 config C (experimental): true = state_governor_mode_fix '
+                               '(D1, D2) and governor_qdot_deadband 0.02 (F-3-15); empty = yaml'),
+    'state_governor_diag': ('false', 'cbf_safety_filter state_governor_diag: true = publish '
+                                     '/NS_1/state_governor_diag (shadow governor when it is off)'),
     'governor_feedforward': ('original', 'pentagon_qddot_commander governor_feedforward: original '
                                          '= shipped (F-3-3); consistent = chain rule on sigma'),
+    # EXPERIMENT (experiment/cbf-reactivity, Stage 5, reversible): the P1-P4 switches, as
+    # "key=value;key=value". Only the keys in _STAGE5_KEYS are accepted (a misspelt key is an error,
+    # never a silently dead override). Empty = nothing emitted, the yaml values stand.
+    'stage5_set': ('', 'Stage 5 switches "key=value;..." (P1 stamped nominal, P2 slack / '
+                       'normalisation, P3 slew priority, P4 velocity horizon); empty = yaml'),
+    # EXPERIMENT (experiment/cbf-reactivity, Stage 5 extension, SIMULATION-ONLY, reversible):
+    # qddot_to_torque's feedforward gets the plant's own rotor disks (F-8-100). false = nothing
+    # emitted, ff_armature stays all zeros (the model the real robot uses).
+    'ff_armature_comp': ('false', 'SIM-ONLY: true = qddot_to_torque ff_armature = the Gazebo '
+                                  "plant's gz_robot_description.ARMATURE; false = shipped"),
 }
 
 _ONE_THREAD = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
@@ -90,7 +116,13 @@ BAG_TOPICS = ['/NS_1/franka/joint_states', '/NS_1/joint_states', '/NS_1/qddot_no
               '/NS_1/ee_desired', '/cbf/per_link_distances', '/tf', '/tf_static', '/clock',
               '/sim/truth/obstacles', '/sim/truth/cp_gaps', '/sim/truth/obstacle_poses',
               '/sim/truth/obstacle_poses_vel', '/sim/reflex', '/sim/episode',
-              '/sim/episode_start']
+              '/sim/episode_start',
+              # SHP-2 diagnostics; published only with state_governor_diag:=true
+              '/NS_1/state_governor_diag',
+              # Stage 5 P1; published only with stage5_set:=publish_stamped_nominal=true / nominal_source=stamped
+              '/NS_1/qddot_nom_stamped', '/NS_1/cbf_nominal_diag',
+              # Stage 5 extension; published only with stage5_set:=cbf_timing_diag=true
+              '/NS_1/cbf_timing_diag']
 
 
 def _simexp():
@@ -126,6 +158,78 @@ def _parse_set(s: str) -> dict:
     return out
 
 
+_GOV_TERMS = ('vel', 'sing', 'sc')
+
+#: stage5_set:= accepts exactly these parameters (cbf_safety_filter, except publish_stamped_nominal:
+#: pentagon_qddot_commander). Each is declared by its node and defaults to the shipped behaviour.
+_STAGE5_KEYS = (
+    # P1
+    'publish_stamped_nominal', 'nominal_source', 'nom_max_age_s', 'nom_future_tol_s',
+    'nominal_period_s', 'nominal_qos_reliability', 'nominal_pub_qos_depth',
+    # P2
+    'cbf_row_normalize', 'cbf_row_norm_floor', 'cbf_slack_mode', 'cbf_row_slack_l1',
+    'cbf_lex_delta',
+    # P3
+    'slew_priority', 'slew_soft_rho', 'torque_rate_rows', 'torque_rate_max', 'torque_rate_fraction',
+    # P4
+    'velocity_box_mode', 'velocity_box_horizon_s', 'velocity_box_latency_s',
+    # Stage 5 extension: self-collision ċ (F-8-96), self-collision state timing, diagnostics
+    'self_collision_cdot', 'sc_rows_refresh', 'sc_state_delay_s', 'sc_predict_s',
+    'cbf_timing_diag', 'nominal_stamped_check_s',
+    # Stage 5 extension (2026-11-27): endpoint-piece self-collision rows
+    'self_collision_pieces',
+    # 2026-12-01: opt-in computational optimisations (utils/compute_opts.py)
+    'compute_opts',
+)
+
+
+def _stage5_params(p: dict) -> dict:
+    """stage5_set:= as {parameter: value}; {} when empty (the yaml values stand)."""
+    out = _parse_set(p['stage5_set']) if p['stage5_set'].strip() else {}
+    bad = sorted(k for k in out if k not in _STAGE5_KEYS)
+    if bad:
+        raise RuntimeError(f'stage5_set: unknown key(s) {bad}; accepted: {", ".join(_STAGE5_KEYS)}')
+    if out.get('nominal_source') == 'stamped' and out.get('publish_stamped_nominal') is not True:
+        raise RuntimeError('stage5_set: nominal_source=stamped needs publish_stamped_nominal=true '
+                           '(otherwise nothing publishes the stamped topic and the filter brakes)')
+    return out
+
+
+def _state_governor_params(p: dict, cond: dict) -> dict:
+    """The SHP-2 overrides as {cbf_safety_filter parameter: value}; {} = the yaml as shipped."""
+    out = {}
+    sg = p['state_governor'].strip().lower()
+    if sg:
+        if sg not in ('true', 'false'):
+            raise RuntimeError(f'state_governor:={sg}: expected true or false (or empty)')
+        out['state_governor_enabled'] = sg == 'true'
+    terms = p['state_governor_terms'].strip().lower()
+    if terms:
+        on = set() if terms == 'none' else {t.strip() for t in terms.split(',') if t.strip()}
+        bad = on - set(_GOV_TERMS)
+        if bad:
+            raise RuntimeError(f'state_governor_terms:={terms}: unknown {sorted(bad)}; '
+                               f'expected a subset of {",".join(_GOV_TERMS)} or none')
+        for t in _GOV_TERMS:
+            out[f'governor_{t}_enabled'] = t in on
+    fx = p['state_governor_fix'].strip().lower()
+    if fx:
+        if fx not in ('true', 'false'):
+            raise RuntimeError(f'state_governor_fix:={fx}: expected true or false (or empty)')
+        out['state_governor_mode_fix'] = fx == 'true'
+        out['governor_qdot_deadband'] = 0.02 if fx == 'true' else 0.0
+    diag = p['state_governor_diag'].strip().lower()
+    if diag not in ('true', 'false'):
+        raise RuntimeError(f'state_governor_diag:={diag}: expected true or false')
+    if diag == 'true':
+        out['state_governor_diag'] = True
+    clash = [k for k in out if k in json.dumps(cond.get('stack_args', {}), default=str)]
+    if clash:
+        raise RuntimeError(f'condition {p["condition"]!r} sets {clash} itself; its node-specific '
+                           'value would override state_governor*:= silently')
+    return out
+
+
 def _launch(context):
     p = {k: LaunchConfiguration(k).perform(context) for k in _ARGS}
     cond_mod, sc = _simexp()
@@ -137,6 +241,11 @@ def _launch(context):
     motion = (p['motion'].strip().lower() or (scen['motion'] if scen else 'pentagon'))
     if motion not in ('pentagon', 'scenario', 'rl'):
         raise RuntimeError(f'motion:={motion}: expected pentagon, scenario or rl')
+    if _stage5_params(p).get('nominal_source') == 'stamped' and motion != 'pentagon':
+        # F-8-109: only pentagon_qddot_commander publishes the stamped nominal; with any
+        # other commander the filter would brake on every tick (Stage 5 cells G09-G12).
+        raise RuntimeError(f'stage5_set: nominal_source=stamped needs motion:=pentagon '
+                           f'(motion:={motion} has no stamped nominal publisher)')
     if motion == 'scenario' and scen is None:
         raise RuntimeError('motion:=scenario needs scenario:=<name>')
     scene = p['scene'] or (scen['scene'] if scen else 'rig')
@@ -159,6 +268,14 @@ def _launch(context):
     if zone_task_fade not in ('true', 'false'):
         raise RuntimeError(f'zone_task_fade_enabled:={zone_task_fade}: expected true or false')
     zone_task_fade = zone_task_fade == 'true'
+    gov_params = _state_governor_params(p, cond)
+    s5_params = _stage5_params(p)
+    ffa = p['ff_armature_comp'].strip().lower()
+    if ffa not in ('true', 'false'):
+        raise RuntimeError(f'ff_armature_comp:={ffa}: expected true or false')
+    # The plant's own armature (gz_fr3_plant builds the Gazebo URDF with this default).
+    ff_armature = ([float(v) for v in sc.franka_simulation_utils()[1].ARMATURE]
+                   if ffa == 'true' else None)
     duration = (float(p['duration_s']) if p['duration_s'] != ''
                 else (scen['T'] if scen else 0.0))
     perception_mode = p['perception'].strip().lower()
@@ -197,12 +314,16 @@ def _launch(context):
         'motion': motion, 'scenario': p['scenario'], 'seed': seed, 'duration_s': duration,
         'phase_governor': phase_governor, 'governor_feedforward': governor_ff,
         'zone_task_fade': zone_task_fade,
+        'state_governor': gov_params,
+        'stage5': s5_params,
+        'ff_armature': ff_armature,
         'scenario_resolved': scen, 'perception': perception, 'perception_mode': perception_mode,
         'emulated_fps': float(p['emulated_fps']) if perception_mode == 'emulated' else None,
         'filter_cpu': p['filter_cpu'] or None,
         'scene': scene,
         **({'episode_start': {'mode': 'phase', 'start_phase': float(p['start_phase']),
-                              'start_timeout_s': float(p['start_timeout_s'])}}
+                              'start_timeout_s': float(p['start_timeout_s']),
+                              'start_track_err_max': float(p['start_track_err_max'])}}
            if episode_start == 'phase' else {}),
         'condition': cond['toggles'],
         'condition_description': cond['description'],
@@ -243,6 +364,16 @@ def _launch(context):
         SetParameter(name='governor_feedforward', value=governor_ff),
         # Only cbf_safety_filter declares zone_task_fade_enabled; every other node ignores it.
         SetParameter(name='zone_task_fade_enabled', value=zone_task_fade),
+        # SHP-2: only what was asked for; empty arguments emit nothing (yaml values stand).
+        *[SetParameter(name=k, value=v) for k, v in gov_params.items()],
+        # Stage 5: only what stage5_set:= asked for; empty emits nothing.
+        *[SetParameter(name=k, value=v) for k, v in s5_params.items()],
+        # Stage 5 extension, SIM-ONLY: qddot_to_torque (and, with torque_rate_rows, the
+        # filter's torque-rate model) get the plant's rotor disks. Empty = nothing emitted.
+        # As a YAML list STRING: launch_ros renders a Python list as '(a, b, ...)', which rcl
+        # then types as a string (Stage 5 extension smoke cell Z00 died on exactly that).
+        *([SetParameter(name='ff_armature', value='[' + ', '.join(repr(v) for v in ff_armature)
+                        + ']')] if ff_armature else []),
         # experiment_logger's default-off truth columns (only the logger
         # declares these; every other node ignores an undeclared override)
         *([SetParameter(name='truth_topic', value='/sim/truth/cp_gaps'),
@@ -273,7 +404,8 @@ def _launch(context):
                                                            else 0.0),
                                    **({'start_mode': 'phase',
                                        'start_phase': float(p['start_phase']),
-                                       'start_timeout_s': float(p['start_timeout_s'])}
+                                       'start_timeout_s': float(p['start_timeout_s']),
+                                       'start_track_err_max': float(p['start_track_err_max'])}
                                       if episode_start == 'phase' else {})}])
     if motion == 'scenario':
         actions.append(TimerAction(period=3.0, actions=[Node(

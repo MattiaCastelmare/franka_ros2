@@ -627,3 +627,50 @@ tests:
       - {p0: [1.00, -0.80, 0.60], radius: 0.05, law: linear, v0: [0.0, 0.30, 0.05]}
       - {p0: [1.20, 0.80, 1.20], radius: 0.05, law: ballistic, v0: [-0.20, -0.10, 1.50]}
       - {p0: [0.40, 1.10, 0.60], radius: 0.05, law: pursuit, speed: 0.10}
+  # ── SHP-2 state-governor study (experiment/cbf-reactivity, 2026-11-24) ────
+  # Targeted scenarios, one per governor term, designed with
+  # ~/franka_baseline_evidence/cbf_reactivity/state_governor_shp2_20261124/scripts/design_paths.py
+  # (open-loop path of the nominal through an approximate hard box) and pose_probe.py (sigma_min and
+  # the self-collision gap evaluated by the real cbf_safety_filter along that path). They change no
+  # limit, margin or constraint: each only asks the arm to GO somewhere the term guards. Experimental;
+  # remove with the study if it is not kept.
+  shp2_t1_velocity:                      # joint 1 swing 0 -> 1.8 rad: q̇1 reaches the velocity band
+    # Unfiltered peak q̇1 1.83 rad/s (hard-box cap 0.7 x 2.62); governor band starts at
+    # 0.65 x 2.62 - 0.30 = 1.40 rad/s. sigma_min 0.18, d_sc 0.113 throughout: velocity term only.
+    T: 5.0
+    nominal: {law: joint_pd, goal_q: [1.8, -0.70, 0.0, -2.35, 0.0, 1.57, 0.70]}
+    scene: diag                          # the DIAG lab, as every SHP-2 cell (perception emulated)
+    obstacles: []
+  shp2_t2_singularity:                   # flange straight UP at 0.12 m/s
+    # The arm stretches toward vertical: sigma_min 0.126 at t 3 s -> 0.074 at 4.25 s -> 0.015 at
+    # 4.75 s if unfiltered (elbow toward q4 -0.47, q2 ~ 0). The singularity row and the sigma term
+    # engage; the velocity term may too (j2/j4/j6 accelerate near the singularity). Upward, not
+    # forward: the forward reach (first pilot P2, cart_ref +x) stalls at the singularity and then
+    # drops the hand onto the DIAG robot table (z 0.10 m, j6 torque trips) - a scene contact that
+    # emulated perception does not see and that would confound the comparison.
+    T: 7.0
+    nominal: {law: cartesian, cart_ref: [0.0, 0.0, 0.12]}
+    scene: diag                          # the DIAG lab, as every SHP-2 cell (perception emulated)
+    obstacles: []
+  shp2_t3_self_collision:                # flange back and down toward the base at 0.10 m/s
+    # d_sc 0.113 -> 0.057 at t 1.75 s -> < 0 by 2.5 s if unfiltered (forearm folding, q4 -> -3.0).
+    # sigma_min stays >= 0.139: self-collision term (and velocity / position near j4's lower ref).
+    T: 7.0
+    nominal: {law: cartesian, cart_ref: [-0.06, 0.0, -0.08]}
+    scene: diag                          # the DIAG lab, as every SHP-2 cell (perception emulated)
+    obstacles: []
+  shp2_t4_combined:                      # T2's upward reach with a ball beside the reach line
+    # Ball 0.35 m above the flange and 0.12 m to its left: the barrier pushes the arm sideways while
+    # the task stretches it toward the singularity (avoidance + state term). Upward for T2's reason.
+    T: 7.0
+    nominal: {law: cartesian, cart_ref: [0.0, 0.0, 0.12]}
+    scene: diag                          # the DIAG lab, as every SHP-2 cell (perception emulated)
+    obstacles: [{offset: [0.0, 0.12, 0.35], radius: 0.05, law: static}]
+  shp2_t5_joint_limit:                   # park joint 6 just below its upper velocity reference
+    # q_ref,up(j6) = 4.5205; at q6 = 4.50 the 0.65 envelope leaves 0.081 rad/s upward, so a
+    # STATIONARY joint 6 gets w_v ~ 0.18 when its measured q̇ is >= 0 and 1.0 when it is < 0
+    # (F-3-15 and its sign-noise counterpart). Joint 1 moves 0 -> 0.9 at the same time.
+    T: 8.0
+    nominal: {law: joint_pd, goal_q: [0.9, -0.70, 0.0, -2.35, 0.0, 4.50, 0.70]}
+    scene: diag                          # the DIAG lab, as every SHP-2 cell (perception emulated)
+    obstacles: []

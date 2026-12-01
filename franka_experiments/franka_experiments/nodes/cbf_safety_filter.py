@@ -40,6 +40,7 @@ import gc
 import os
 import threading
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import osqp
@@ -50,7 +51,8 @@ from franka_msgs.msg import MultiLinkDistance
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor, SingleThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_check_compatible
+from rclpy.qos_event import SubscriptionEventCallbacks
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
 
@@ -68,6 +70,8 @@ from franka_experiments.utils.cbf_diagnostics import (
     family_violations,
 )
 from franka_experiments.utils.cbf_zones import ladder_from_params, ZONE_NAMES
+from franka_experiments.utils.stamped_nominal import NominalAgeStats, nominal_age_gate
+from franka_experiments.utils.cbf_qp_rows import RowSlackQP, decompose_rows
 from franka_experiments.utils.go_around import GoAroundState, go_around_step
 from franka_experiments.utils.cbf_qp_assembly import (
     LEVEL_NAMES,
@@ -83,6 +87,7 @@ from franka_experiments.utils.cbf_qp_assembly import (
     build_qp_objective,
     pad_rows_to_block,
     tangential_bias,
+    tangential_bias_vec,
 )
 from franka_experiments.utils.state_governor import directional_fade, governor_from_params
 from franka_experiments.utils.livelock import LivelockDetector, ProgressWindow
@@ -107,6 +112,12 @@ from franka_experiments.utils.cbf_state_rows import (
     Shadow,
     build_optional_row_builders,
     row_slack_slots,
+)
+from franka_experiments.utils.compute_opts import parse_compute_opts
+from franka_experiments.utils.sc_tick_refresh import (
+    JointStateHistory,
+    ScTickRefresher,
+    predict_state,
 )
 from franka_experiments.utils.config import (
     load_cbf_config,
@@ -238,6 +249,40 @@ class CBFSafetyFilter(Node):
             qdot_max=self._qdot_max,
             control_point_jacobian=kin.control_point_jacobian, **opt)
 
+        # ── 3a. Stage 5 extension (opt-in): self-collision state timing ──
+        # sc_rows_refresh 'tick' re-evaluates the snapshot's self-collision
+        # pairs at every QP tick (utils/sc_tick_refresh.py); 'snapshot'
+        # (default) leaves them as the cbf_update_rate_hz rebuild made them.
+        self._sc_tick = None
+        self._js_hist = None
+        self._js_hdr_stamp = float('nan')
+        self._diag_sc_age = float('nan')
+        if P.sc_rows_refresh == 'tick':
+            if P.sc_state_delay_s > 0.0 and P.sc_predict_s > 0.0:
+                raise ValueError('sc_state_delay_s and sc_predict_s are exclusive')
+            if opt.get('sc_rows') is None:
+                self.get_logger().error(
+                    'sc_rows_refresh: tick, but there are no self-collision rows '
+                    '(self_collision_rows_enabled false?) -> nothing to refresh')
+            else:
+                self._sc_tick = ScTickRefresher(opt['sc_rows'], opt['sc_kin'].model,
+                                                opt['sc_qi'], opt['sc_vi'], nv=NV)
+                if P.sc_state_delay_s > 0.0:
+                    self._js_hist = JointStateHistory()
+                self.get_logger().warn(
+                    f'EXPERIMENT sc_rows_refresh=tick, delay {P.sc_state_delay_s:g} s, '
+                    f'predict {P.sc_predict_s:g} s, cdot {opt["sc_rows"].cdot_mode}')
+        elif P.sc_state_delay_s > 0.0 or P.sc_predict_s > 0.0:
+            raise ValueError('sc_state_delay_s / sc_predict_s need sc_rows_refresh: tick')
+        if opt.get('sc_rows') is not None and opt['sc_rows'].cdot_mode != 'coded':
+            self.get_logger().warn(
+                f'EXPERIMENT self_collision_cdot={opt["sc_rows"].cdot_mode} (F-8-96)')
+        if opt.get('sc_rows') is not None and getattr(opt['sc_rows'], '_pieces', 'off') != 'off':
+            self.get_logger().warn(
+                f'EXPERIMENT self_collision_pieces={opt["sc_rows"]._pieces} '
+                '(endpoint-piece rows, Stage 5 extension)')
+        self._sc_builder = opt.get('sc_rows')
+
         # ── 4. QP, preallocated once ────────────────────────────────────
         # Slack penalty is QUADRATIC (½ρs²) and one slack per FAMILY. Quadratic
         # is C¹ at s=0 and prices small violations softly; per-family because a
@@ -269,9 +314,7 @@ class CBFSafetyFilter(Node):
         self._n_slot = row_slack_slots(P)
         self._n_slack = N_SLACK + self._n_slot
         self._nx = NX + self._n_slot
-        self._P_csc, self._qvec = build_qp_objective(
-            NV, N_SLACK,
-            {G_OBS:  P.rho_slack,
+        rho_family = {G_OBS:  P.rho_slack,
              G_SC:   P.rho_slack_self_collision,
              G_QLIM: P.rho_slack_joint_limit,
              G_SING: P.rho_slack_singularity,
@@ -280,9 +323,60 @@ class CBFSafetyFilter(Node):
              # Self-Shadow Barrier. Below rho_slack on purpose: when a shadow
              # row and an obstacle row disagree, the row backed by a
              # measurement the pipeline BELIEVED must win. See fr3_control.yaml.
-             G_SSB:  P.rho_slack_ssb},
+             G_SSB:  P.rho_slack_ssb}
+        self._P_csc, self._qvec = build_qp_objective(
+            NV, N_SLACK, rho_family,
             n_slot=self._n_slot, rho_l1=P.rho_slack_l1,
             eps=P.obstacle_row_slack_eps)
+        # ── Stage 5 P2/P3 (experiment/cbf-reactivity, opt-in) ────────────
+        # cbf_slack_mode != family routes STEP 5 through utils/cbf_qp_rows.py
+        # (per-row slack, optional normalisation, lexicographic barrier
+        # priority, soft slew, torque-rate rows) built from the SAME G, h_qp.
+        # 'family' + cbf_row_normalize only rescales the rows handed to the
+        # historical solve. Everything at its default = the historical QP.
+        # compute_opts (2026-12-01, utils/compute_opts.py): opt-in computational optimisations;
+        # the empty default runs every historical path unchanged.
+        self._copts = parse_compute_opts(P.compute_opts)
+        self._last_slow_log = -1e9
+        if self._copts:
+            self.get_logger().info(f'EXPERIMENT compute_opts={",".join(sorted(self._copts))}')
+        self._qp2 = None
+        self._norm_family = False
+        self._mass_fn = None
+        if P.cbf_slack_mode != 'family':
+            if self._n_slot:
+                raise ValueError('cbf_slack_mode != family cannot be combined with '
+                                 'obstacle_slack_mode: row_l1 (two per-row slack layouts)')
+            self._qp2 = RowSlackQP(
+                NV, [float(rho_family[g]) for g in range(N_SLACK)],
+                mode=P.cbf_slack_mode, normalize=P.cbf_row_normalize,
+                floor=P.cbf_row_norm_floor, l1=P.cbf_row_slack_l1, delta=P.cbf_lex_delta,
+                slew_soft=P.slew_priority == 'soft', rho_slew=P.slew_soft_rho,
+                tau_rows=P.torque_rate_rows, max_iter=P.osqp_max_iter,
+                accept_inaccurate=P.accept_inaccurate_qp,
+                certificate_skip='o2' in self._copts,
+                capacity_policy='bucket' if 'o3' in self._copts else 'grow',
+                skip_unchanged='o8' in self._copts)
+            if P.torque_rate_rows:
+                # Stage 5 extension: in Gazebo with ff_armature_comp the torque
+                # node's M carries the plant's rotor disks; the torque-rate rows
+                # must bound the torque step THAT model commands. The parameter
+                # is only ever set by the Gazebo launch (zeros = as before).
+                ff_arm = [float(v) for v in self.declare_parameter(
+                    'ff_armature', [0.0] * NV).value]
+                self._mass_fn = _arm_mass_matrix_fn(
+                    ff_arm if any(v != 0.0 for v in ff_arm) else None)
+            self.get_logger().info(
+                f'Stage 5 QP: slack {P.cbf_slack_mode}, normalise {P.cbf_row_normalize} '
+                f'(floor {P.cbf_row_norm_floor:g}), slew {P.slew_priority}'
+                f'{f" (rho {P.slew_soft_rho:g})" if P.slew_priority == "soft" else ""}, '
+                f'torque-rate rows {P.torque_rate_rows}'
+                f'{f" ({P.torque_rate_max * P.torque_rate_fraction:g} N*m/s)" if P.torque_rate_rows else ""}')
+        else:
+            if P.slew_priority != 'hard' or P.torque_rate_rows:
+                raise ValueError('slew_priority: soft and torque_rate_rows need cbf_slack_mode '
+                                 'row_quadratic, row_l1 or lexicographic')
+            self._norm_family = bool(P.cbf_row_normalize)
         if self._n_slot:
             self.get_logger().info(
                 f'obstacle slack: row_l1, {self._n_slot} slots, '
@@ -360,6 +454,16 @@ class CBFSafetyFilter(Node):
         self._gov = governor_from_params(P, self.get_logger())
         self._gov_held = False      # edge detector for the suspension log line
         self._diag_gov = None       # last GovernorState, for CBFDIAG
+        # SHP-2 diagnostics (state_governor_diag, default false): a SHADOW
+        # governor when the real one is off, computed and published, never
+        # applied. Both None on the shipped path.
+        self._gov_shadow = (governor_from_params(P, self.get_logger(), shadow=True)
+                            if (P.state_governor_diag and self._gov is None) else None)
+        self._gov_diag_pub = None   # created with the other publishers
+        self._gd = None             # this tick's diagnostic row, or None
+        # SHP-2 config C (state_governor_mode_fix): family ('sing' / 'sc') of the directional
+        # event the weight is still ramping back from, or None. Unused when the fix is off.
+        self._gov_dir_family = None
 
         # ── 5. Shared state (lock-free: one immutable snapshot per producer,
         #       published by a single atomic attribute assignment) ────────
@@ -433,9 +537,51 @@ class CBFSafetyFilter(Node):
         self.create_subscription(
             JointState, js_topic, self._on_joint_state,
             QoSProfile(depth=1), callback_group=grp_io)
-        self.create_subscription(
-            Float64MultiArray, topics['qddot_nom'], self._on_qddot_nom,
-            QoSProfile(depth=1), callback_group=grp_io)
+        # Stage 5 P1: nominal_source 'stamped' takes the commander's
+        # Float64StampedArray copy INSTEAD of the legacy topic (one source, never
+        # two), with the same QoS and callback group, so the executor structure
+        # is unchanged. 'unstamped' (default) is the historical subscription.
+        self._nom_stamped = P.nominal_source == 'stamped'
+        self._nom_pub_stamp = (None, None)   # ((NomSnap, pub), previous pair); Stage 5 P1
+        self._nom_stats = NominalAgeStats(nominal_period=float(P.nominal_period_s))
+        self._nom_diag_pub = None
+        # Stage 5 P1 (root cause, C-085): the late-nominal mode is a stall of the
+        # RELIABLE commander→filter delivery (DDS received − source 230–290 ms
+        # wall, executor wait p50 1.5 ms; the bag recorder got the same writer on
+        # time). 'best_effort' (opt-in) makes this reader drop instead of waiting
+        # for in-order delivery; 'reliable' (default) = the historical QoS.
+        nom_qos = QoSProfile(depth=1)
+        if P.nominal_qos_reliability == 'best_effort':
+            nom_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+        if self._nom_stamped:
+            from franka_msgs.msg import Float64StampedArray
+            # F-8-109: an incompatible publisher is reported at match time
+            # (incompatible-QoS event), a missing one by _check_stamped_nominal.
+            self._nom_stamped_topic = topics.get('qddot_nom_stamped',
+                                                 '/NS_1/qddot_nom_stamped')
+            self._nom_stamped_qos = nom_qos
+            self.create_subscription(
+                Float64StampedArray, self._nom_stamped_topic,
+                self._on_qddot_nom_stamped, nom_qos, callback_group=grp_io,
+                event_callbacks=SubscriptionEventCallbacks(
+                    incompatible_qos=self._on_nom_incompatible_qos))
+            self._nom_check_ok = False
+            self._nom_check_timer = None
+            if P.nominal_stamped_check_s > 0.0:
+                self._nom_check_timer = self.create_timer(
+                    float(P.nominal_stamped_check_s), self._check_stamped_nominal,
+                    callback_group=grp_io)
+            self._nom_diag_pub = self.create_publisher(
+                Float64MultiArray,
+                topics.get('cbf_nominal_diag', '/NS_1/cbf_nominal_diag'), 10)
+            self._nom_diag_msg = Float64MultiArray()
+            self.get_logger().info(
+                f'nominal: STAMPED (P1), max age {P.nom_max_age_s:g} s, future tol '
+                f'{P.nom_future_tol_s:g} s, receipt timeout {P.nom_timeout:g} s')
+        else:
+            self.create_subscription(
+                Float64MultiArray, topics['qddot_nom'], self._on_qddot_nom,
+                nom_qos, callback_group=grp_io)
         self.create_subscription(
             MultiLinkDistance, topics['per_link_distances'], self._on_distances,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
@@ -471,6 +617,19 @@ class CBFSafetyFilter(Node):
         # n_active_constraints=0 during normal "no obstacle nearby" operation.
         self._status_pub = self.create_publisher(
             Float64MultiArray, topics.get('cbf_status', '/NS_1/cbf_status'), 10)
+        self._timing_pub = None
+        if P.cbf_timing_diag:
+            self._timing_pub = self.create_publisher(
+                Float64MultiArray,
+                topics.get('cbf_timing_diag', '/NS_1/cbf_timing_diag'), 10)
+            self._timing_msg = Float64MultiArray()
+            self._diag_tick_con = None
+            self._diag_tick_pub = None
+            self._diag_tick_now = float('nan')
+        if P.state_governor_diag:
+            self._gov_diag_pub = self.create_publisher(
+                Float64MultiArray,
+                topics.get('state_governor_diag', '/NS_1/state_governor_diag'), 10)
         self._status_msg = Float64MultiArray()
         # The eleven historical fields, then the rest of the schema at "not
         # measured". _publish_status builds the row POSITIONALLY, and this is
@@ -525,7 +684,8 @@ class CBFSafetyFilter(Node):
                                    'TEMPORARY diagnostic mode, not for normal use.')
         self.create_timer(1.0 / P.cbf_update_rate_hz, self._update_constraints,
                           callback_group=grp_perc)
-        self.create_timer(1.0 / P.qp_rate_hz, self._qp_tick,
+        self.create_timer(1.0 / P.qp_rate_hz,
+                          self._qp_tick_timed if P.cbf_timing_diag else self._qp_tick,
                           callback_group=grp_ctrl)
         self.get_logger().info(
             f'CBF filter  QP={P.qp_rate_hz:.0f} Hz  rows={P.cbf_update_rate_hz:.0f} Hz  '
@@ -754,6 +914,11 @@ class CBFSafetyFilter(Node):
         else:
             self._js_frozen_since = None
         self._js = JointSnap(q, qdot, self._now())
+        # Stage 5 extension: sensor stamp (transport diagnostic) and the
+        # controlled-delay history (sc_state_delay_s > 0 only).
+        self._js_hdr_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if self._js_hist is not None:
+            self._js_hist.push(self._js.stamp, q, qdot)
 
         # ── DIAGNOSTIC ONLY — realized q̈ estimate (see __init__; NOT control) ─
         # Finite difference of MEASURED q̇ → q̈_real, EMA-smoothed. Δt uses the
@@ -775,6 +940,57 @@ class CBFSafetyFilter(Node):
         data = np.asarray(msg.data, dtype=np.float64)
         if data.shape == (NV,):
             self._nom = NomSnap(data, self._now())
+
+    def _on_qddot_nom_stamped(self, msg) -> None:
+        """Stage 5 P1: the stamped nominal. NomSnap keeps the RECEIPT stamp (so
+        nom_timeout means what it always meant); the publication stamp is kept
+        beside it for the age gate in STEP 2, as the newest two (NomSnap, stamp)
+        pairs, swapped in with one assignment BEFORE _nom. The QP tick (another
+        thread under the multi-threaded executor) reads _nom first and then the
+        pairs, so the NomSnap it holds is one of the two unless two callbacks
+        ran inside that window; then the gate says 'none' and the tick brakes
+        (conservative, never a wrong stamp)."""
+        data = np.asarray(msg.data, dtype=np.float64)
+        if data.shape != (NV,):
+            return
+        pub = float(msg.header.stamp.sec) + 1e-9 * float(msg.header.stamp.nanosec)
+        self._nom_stats.on_sample(pub)
+        snap = NomSnap(data, self._now())
+        self._nom_pub_stamp = ((snap, pub), self._nom_pub_stamp[0])
+        self._nom = snap
+
+    def _stamped_nominal_gate(self, now: float, nom) -> bool:
+        """Stage 5 P1 STEP 2 gate on the publication age; publishes the diagnostic.
+
+        The publication stamp is the one paired with the very NomSnap this tick
+        read (newest two pairs searched); without one the nominal has no
+        stamp of its own and is treated as 'none' (rejected).
+        """
+        P = self.P
+        pub = None
+        if nom is not None:
+            for pair in self._nom_pub_stamp:
+                if pair is not None and pair[0] is nom:
+                    pub = pair[1]
+                    break
+        fresh, why, age = nominal_age_gate(
+            now, pub, None if nom is None else nom.stamp, max_age=float(P.nom_max_age_s),
+            nom_timeout=float(P.nom_timeout), future_tol=float(P.nom_future_tol_s))
+        st = self._nom_stats
+        st.on_tick(fresh, why)
+        if not fresh:
+            self.get_logger().warn(
+                f'stamped qddot_nom rejected ({why}, age {age * 1e3:.1f} ms) → braking',
+                throttle_duration_sec=2.0)
+        if self._nom_diag_pub is not None:
+            c = st.counts
+            self._nom_diag_msg.data = [
+                float(now), float(age), float(now - nom.stamp) if nom is not None else float('inf'),
+                float(st.interval), 1.0 if fresh else 0.0, float(c['stale']), float(c['future']),
+                float(c['receipt_timeout']), float(c['none']), float(st.n_ticks),
+                float(st.n_taken), float(st.n_skipped)]
+            self._nom_diag_pub.publish(self._nom_diag_msg)
+        return fresh
 
     def _track_input_rate(self, t_cap: float) -> None:
         """Measure the distance stream and re-derive the evidence gates.
@@ -1109,6 +1325,8 @@ class CBFSafetyFilter(Node):
         # ── STEP 2: the nominal command we are filtering ────────────────
         nom = self._nom
         fresh_nom = nom is not None and now - nom.stamp < P.nom_timeout
+        if self._nom_stamped:
+            fresh_nom = self._stamped_nominal_gate(now, nom)
         if not fresh_nom:
             self.get_logger().warn('qddot_nom stale → braking',
                                    throttle_duration_sec=2.0)
@@ -1142,6 +1360,12 @@ class CBFSafetyFilter(Node):
             qddot_nom = -P.k_brake * qdot
             fault = 1.0
         elif con is not None and now - con.t_dist < P.distance_timeout:
+            if self._sc_tick is not None:
+                con = self._sc_refresh(con, js, now)
+            else:
+                self._diag_sc_age = now - float(getattr(con, 'state_stamp', float('nan')))
+            if self._timing_pub is not None:
+                self._diag_tick_con = con
             n_c, G = con.A.shape[0], con.G
             n_active = int(np.count_nonzero(con.h_bar < 0.0))
             self._smooth_qdot(qdot)
@@ -1229,7 +1453,9 @@ class CBFSafetyFilter(Node):
         # those are avoidance, not task, and attenuating avoidance is backwards.
         # Note what this does NOT do: it does not touch the rows, the slack
         # prices, or /cbf_status. See utils/state_governor.py.
-        if self._gov is not None:
+        self._gd = None
+        gov_src = self._gov if self._gov is not None else self._gov_shadow
+        if gov_src is not None:
             # sigma and d_sc come from the 50 Hz rebuild; the velocity margin is
             # computed here from THIS tick's state. Gated on n_c > 0, the same
             # test the ladder uses for d_zone and for the same reason: on every
@@ -1243,31 +1469,62 @@ class CBFSafetyFilter(Node):
             # braking command is the identity. The gate is about the ramp state
             # and the diagnostic, not about the command.
             snap = con if n_c > 0 and con is not None else None
-            gov = self._gov.weight(
+            applied = self._gov is not None
+            sigma_in = (getattr(self._rows, 'diag_sigma', None)
+                        if snap is not None else None)
+            d_sc_in = (snap.d_sc_min if snap is not None else None)
+            gov = gov_src.weight(
                 q=js.q, qdot=qdot,
-                sigma=(getattr(self._rows, 'diag_sigma', None)
-                       if snap is not None else None),
-                d_sc=(snap.d_sc_min if snap is not None else None),
+                sigma=sigma_in,
+                d_sc=d_sc_in,
                 dt=self._dt_qp)
-            self._diag_gov = gov
+            if applied:
+                self._diag_gov = gov
+            nom_before = qddot_nom
+            nom_gov = qddot_nom
+            mode, rows_dir = 0, None
+            fix = P.state_governor_mode_fix
             if gov.w < 1.0:
-                rows_dir = None
-                if (P.state_governor_directional and snap is not None
-                        and gov.binding in ('sing', 'sc')):
-                    grp = G_SING if gov.binding == 'sing' else G_SC
+                fam = None
+                if P.state_governor_directional and snap is not None:
+                    if gov.binding in ('sing', 'sc'):
+                        fam = gov.binding
+                    elif fix and gov.binding == '-' and self._gov_dir_family is not None:
+                        fam = self._gov_dir_family      # config C, D1: ramp of a directional event
+                if fam is not None:
+                    grp = G_SING if fam == 'sing' else G_SC
                     idx = np.flatnonzero(snap.group == grp)
                     if idx.size:
                         rows_dir = snap.A[idx]
-                if rows_dir is not None:
+                if fix and rows_dir is None and fam is not None and gov.binding == '-':
+                    # config C, D1: ramping back from a directional event whose rows are gone
+                    # (margin clear): the task was never faded as a whole, so nothing to restore.
+                    mode = 3
+                elif rows_dir is not None:
                     # Directional fade: only the part of the nominal that drives the binding margin DOWN
                     # (a . q_ddot < 0 on that family's rows) is removed, and only the part of the velocity
                     # heading that way is braked. The rest of the task keeps running, so a pose the task
                     # itself would leave (joint 6 folded against link 5, sigma_min low) is left instead of
                     # held by the very fade that is meant to protect it.
-                    qddot_nom = directional_fade(qddot_nom, qdot, rows_dir, 1.0 - gov.w, P.k_brake)
+                    nom_gov = directional_fade(qddot_nom, qdot, rows_dir, 1.0 - gov.w, P.k_brake)
+                    mode = 2
+                    if fix and gov.weights[0] < 1.0:
+                        # config C, D2: the velocity term keeps its own scalar fade
+                        w_v = gov.weights[0]
+                        nom_gov = w_v * nom_gov + (1.0 - w_v) * (-P.k_brake * qdot)
                 else:
-                    qddot_nom = (gov.w * qddot_nom
-                                 + (1.0 - gov.w) * (-P.k_brake * qdot))
+                    nom_gov = (gov.w * qddot_nom
+                               + (1.0 - gov.w) * (-P.k_brake * qdot))
+                    mode = 1
+            if gov.w >= 1.0:
+                self._gov_dir_family = None
+            elif mode == 2 and gov.binding in ('sing', 'sc'):
+                self._gov_dir_family = gov.binding
+            elif mode == 1 and gov.binding == 'vel':
+                self._gov_dir_family = None
+            if applied and gov.w < 1.0:
+                qddot_nom = nom_gov
+                if mode == 1:
                     w_task *= gov.w
                 if gov.w <= 0.0 and not self._gov_held:
                     self.get_logger().warn(
@@ -1278,9 +1535,17 @@ class CBFSafetyFilter(Node):
                         f'rows keep full authority '
                         f'(resumes over {P.governor_resume_s:.1f} s)')
                     self._gov_held = True
-            if gov.w >= 1.0 and self._gov_held:
+            if applied and gov.w >= 1.0 and self._gov_held:
                 self.get_logger().info('GOVERNOR hold released → trajectory resumed')
                 self._gov_held = False
+            if self._gov_diag_pub is not None:
+                try:
+                    self._gd = self._gov_diag_row(
+                        now, applied, gov, mode, snap, rows_dir, sigma_in, d_sc_in,
+                        js.q, qdot, nom_before, nom_gov, n_c)
+                except Exception as exc:    # noqa: BLE001 — diagnostics never stop the loop
+                    self.get_logger().warn(f'state_governor_diag failed: {exc}',
+                                           throttle_duration_sec=5.0)
         self._diag_w_task = w_task
 
         # ── STEP 3b: steer around, not just away from, a close obstacle ─
@@ -1307,7 +1572,7 @@ class CBFSafetyFilter(Node):
         a_tan = self._a_tan
         if n_c > 0:
             tan_diag: dict = {}
-            raw_bias = tangential_bias(
+            raw_bias = (tangential_bias_vec if 'o7' in self._copts else tangential_bias)(
                 qddot_nom, self._qdot_cbf, con, gain=P.cbf_tangential_gain,
                 engage_margin=P.cbf_tangential_engage_margin,
                 max_bias=P.cbf_tangential_max_bias, diag=tan_diag)
@@ -1442,14 +1707,26 @@ class CBFSafetyFilter(Node):
         # joint able to stop. Then the slew box, so the arm can track what comes
         # out. Both mutate _box_lb/_box_ub in place, before the bounds are read.
         self._qvec[:NV] = -qddot_nom
+        # Stage 5 P4 (velocity_box_mode: horizon, opt-in): the box is built for
+        # the velocity at which THIS command takes effect (q̇ + q̈_prev·τ, τ =
+        # joint-state age + velocity_box_latency_s), its caps evaluated over a
+        # hold of velocity_box_horizon_s, and the below-cap approach horizon at
+        # least that long. 'nominal' (default) passes the historical arguments.
+        if P.velocity_box_mode == 'horizon':
+            tau = max(now - float(js.stamp), 0.0) + float(P.velocity_box_latency_s)
+            p4 = dict(cap_lookahead_s=float(P.velocity_box_horizon_s),
+                      qdot_offset=self._qddot_prev * tau)
+            relax = max(float(P.state_box_relax_s or 0.0), float(P.velocity_box_horizon_s))
+        else:
+            p4, relax = {}, P.state_box_relax_s
         self._diag_vel_ratio, self._diag_vel_bite = position_velocity_accel_box(
             js.q, qdot, acc_lb=self._lb, acc_ub=self._ub,
             qdot_max=self._qdot_max, v_margin=P.velocity_box_margin,
             q_min=self._q_min, q_max=self._q_max,
             q_margin=P.position_margin_rad, brake_eta=P.position_brake_eta,
-            dt=self._dt_qp, relax_dt=P.state_box_relax_s,
+            dt=self._dt_qp, relax_dt=relax,
             out_lb=self._box_lb[:NV], out_ub=self._box_ub[:NV],
-            clip_to_limits=P.accel_box_clip_to_limits, brake_acc=self._brake_acc)
+            clip_to_limits=P.accel_box_clip_to_limits, brake_acc=self._brake_acc, **p4)
         # Snapshot the state box BEFORE the slew limit tightens it in place:
         # this is what the brake fallback in _solve clips into.
         np.copyto(self._state_lb, self._box_lb[:NV])
@@ -1476,11 +1753,33 @@ class CBFSafetyFilter(Node):
                 + format_velocity_summary(qdot, self._diag_vel_ratio,
                                           self._diag_vel_bite))
 
+        o9 = 'o9' in self._copts
+        if self._gd is not None and not o9:
+            try:
+                self._publish_gov_diag(self._gd, qddot_nom, G, h_qp, n_c)
+            except Exception as exc:        # noqa: BLE001 — diagnostics never stop the loop
+                self.get_logger().warn(f'state_governor_diag publish failed: {exc}',
+                                       throttle_duration_sec=5.0)
+
         # ── STEP 5: solve ───────────────────────────────────────────────
         qddot_safe, slack, solve_ms, res, level = self._solve(G, h_qp, n_c, qdot)
         self._diag_solve_ms = solve_ms
         if level != OSQP_LEVEL_FULL:
             fault = 1.0                     # the barrier was off for this tick
+        if o9:
+            # compute_opts o9: the command leaves first; every diagnostic below reads the same
+            # values it read before (none of them depends on the publication).
+            if P.slew_box_enabled:
+                np.subtract(qddot_safe, self._qddot_prev, out=self._diag_slew_step)
+                np.greater(np.abs(self._diag_slew_step), delta_eff - 1e-6,
+                           out=self._diag_slew_bite)
+            self._publish(qddot_safe)
+            if self._gd is not None:
+                try:
+                    self._publish_gov_diag(self._gd, qddot_nom, G, h_qp, n_c)
+                except Exception as exc:        # noqa: BLE001
+                    self.get_logger().warn(f'state_governor_diag publish failed: {exc}',
+                                           throttle_duration_sec=5.0)
 
         # ── OPEN_ISSUES S4: the per-family residuals of the EMITTED command ──
         # Not of the solver's iterate: qddot_safe is what leaves this node, and
@@ -1501,13 +1800,14 @@ class CBFSafetyFilter(Node):
                     throttle_duration_sec=5.0)
 
         # ── STEP 6: publish, then report ────────────────────────────────
-        if P.slew_box_enabled:
+        if P.slew_box_enabled and not o9:
             np.subtract(qddot_safe, self._qddot_prev, out=self._diag_slew_step)
             np.greater(np.abs(self._diag_slew_step), delta_eff - 1e-6,
                        out=self._diag_slew_bite)
         if self._brake_authority_fault(qddot_safe, n_active):
             fault = 1.0
-        self._publish(qddot_safe)
+        if not o9:
+            self._publish(qddot_safe)
         self._publish_status(n_c, slack, fault, n_active,
                              con.d_obs_min if con is not None else float('inf'),
                              qdot=qdot, con=con)
@@ -1515,6 +1815,80 @@ class CBFSafetyFilter(Node):
                      qddot_nom, slack, solve_ms, res)
 
     # ── QP tick helpers ──────────────────────────────────────────────────
+
+    #: Layout of state_governor_diag (SHP-2 study). One row per QP tick on which
+    #: the governor (or its shadow) ran. Index: name.
+    GOV_DIAG_FIELDS = (
+        ('t', 'applied', 'w', 'target', 'w_v', 'w_s', 'w_c', 'raw_w_v', 'raw_w_s', 'raw_w_c',
+         'm_v', 'm_s', 'm_c', 'binding', 'mode', 'n_dir_rows', 'sigma_in', 'd_sc_in',
+         'snap_valid', 'vel_joint', 'vel_joint_qdot', 'dir_min_aqd', 'dir_min_anom', 'w_task',
+         'viol_rows_without', 'viol_box_without', 'viol_rows_with', 'viol_box_with', 'n_c')
+        + tuple(f'nom_before_{k}' for k in range(7))
+        + tuple(f'nom_gov_{k}' for k in range(7))
+        + tuple(f'qp_target_{k}' for k in range(7)))
+
+    def _gov_diag_row(self, now, applied, gov, mode, snap, rows_dir, sigma_in, d_sc_in,
+                      q, qdot, nom_before, nom_gov, n_c):
+        """First part of the diagnostic row, at STEP 3a+ (see GOV_DIAG_FIELDS).
+
+        binding: -1 none, 0 vel, 1 sing, 2 sc. mode: 0 no fade, 1 scalar, 2 directional, 3 config-C
+        ramp with no rows left (no fade) (in a shadow
+        row: the mode the governor WOULD apply). dir_min_*: over the binding family's rows of the
+        snapshot (sing / sc only), min of a.q̇/|a| and a.q̈_nom/|a| — < 0 heads the margin down.
+        """
+        b = {'vel': 0, 'sing': 1, 'sc': 2}.get(gov.binding, -1)
+        vm = (self._gov or self._gov_shadow).velocity_margins(q, qdot)
+        jv = int(np.argmin(vm))
+        aqd = anom = float('nan')
+        rows = None
+        if snap is not None and gov.binding in ('sing', 'sc'):
+            idx = np.flatnonzero(snap.group == (G_SING if gov.binding == 'sing' else G_SC))
+            rows = snap.A[idx] if idx.size else None
+        if rows is not None:
+            nr = np.linalg.norm(rows, axis=1)
+            ok = nr > 1e-9
+            if ok.any():
+                aqd = float(np.min(rows[ok] @ qdot / nr[ok]))
+                anom = float(np.min(rows[ok] @ nom_before / nr[ok]))
+        nan = float('nan')
+        return dict(
+            head=[now, 1.0 if applied else 0.0, gov.w, gov.target, *gov.weights,
+                  *gov.raw_weights, *gov.margins, b, mode,
+                  0 if rows_dir is None else len(rows_dir),
+                  nan if sigma_in is None else float(sigma_in),
+                  nan if d_sc_in is None else float(d_sc_in),
+                  1.0 if snap is not None else 0.0, jv, float(qdot[jv]), aqd, anom],
+            applied=applied, delta=np.asarray(nom_gov, float) - np.asarray(nom_before, float),
+            nom_before=np.array(nom_before, float), nom_gov=np.array(nom_gov, float), n_c=n_c)
+
+    def _publish_gov_diag(self, gd, target, G, h_qp, n_c):
+        """Finish and publish the row: COUNTERFACTUAL feasibility of the QP target with and without
+        the governor's change, against this tick's rows at zero slack and the hard + slew box.
+
+        Approximate by construction: the evasion biases added after STEP 3a+ are evaluated once, on
+        the nominal actually used, and the governor's change is added or removed around them.
+        """
+        target = np.asarray(target, float)
+        if gd['applied']:
+            x_with, x_without = target, target - gd['delta']
+        else:
+            x_with, x_without = target + gd['delta'], target
+
+        def viol(x):
+            vr = 0.0
+            if G is not None and h_qp is not None and n_c:
+                vr = max(0.0, float(np.max(G[:n_c, :NV] @ x - h_qp[:n_c])))
+            vb = max(0.0, float(np.max(self._box_lb[:NV] - x)),
+                     float(np.max(x - self._box_ub[:NV])))
+            return vr, vb
+
+        vr0, vb0 = viol(x_without)
+        vr1, vb1 = viol(x_with)
+        msg = Float64MultiArray()
+        msg.data = [float(v) for v in (
+            gd['head'] + [self._diag_w_task, vr0, vb0, vr1, vb1, float(n_c)]
+            + list(gd['nom_before']) + list(gd['nom_gov']) + list(target))]
+        self._gov_diag_pub.publish(msg)
 
     def _slew_delta(self, now: float) -> float:
         """Per-tick acceleration step that holds the JERK bound constant.
@@ -1674,6 +2048,17 @@ class CBFSafetyFilter(Node):
         spike in a 100 Hz Python node. The caller's ``n_c`` is still the real
         one — padding is invisible to every diagnostic.
         """
+        if getattr(self, '_qp2', None) is not None:
+            return self._solve_rows(G, h_qp, n_c, qdot)
+        if getattr(self, '_norm_family', False) and G is not None and n_c:
+            # Stage 5 P2, family layout: divide each row's q̈ part and RHS by
+            # max(‖a_i‖, floor). The feasible set of the HARD rows is unchanged;
+            # the family slack is then priced per unit of q̈-space distance. The
+            # caller's G and h_qp (diagnostics) are not touched.
+            nrm = np.linalg.norm(G[:, :NV], axis=1)
+            sc = 1.0 / np.maximum(nrm, self.P.cbf_row_norm_floor)
+            G = G.copy(); G[:, :NV] *= sc[:, None]
+            h_qp = h_qp * sc
         G, h_qp = pad_rows_to_block(G, h_qp, self.P.qp_row_block)
         n_rows = 0 if G is None else G.shape[0]
         # Slack layout (family / row_l1). getattr: lightweight test stubs of this
@@ -1770,11 +2155,90 @@ class CBFSafetyFilter(Node):
                                               float(np.max(x[NX:])))
         return x[:NV], float(self._diag_slack.max()), solve_ms, res, level
 
+    def _solve_rows(self, G, h_qp, n_c, qdot):
+        """Stage 5 P2/P3 STEP 5 (cbf_slack_mode != family). Same contract as _solve.
+
+        The rows are the node's own (G, h_qp), decomposed back into
+        aᵢᵀq̈ + mᵢ s ≥ bᵢ. The hard q̈ box is the STATE box when the slew is soft
+        (the slew becomes soft rows inside the QP), else the node's state ∩ slew
+        box exactly as STEP 4 built it. A failed solve brakes into the state
+        box exactly as the historical path does. Diagnostics: the family slack
+        reported is the largest per-row relief (bᵢ − aᵢᵀq̈ allowed) of that
+        family, in the row's own units, so /cbf_status keeps its meaning; the
+        relaxed residuals derived from it are therefore an upper bound on the
+        relief any single row received.
+        """
+        P = self.P
+        qp2 = self._qp2
+        if G is not None and n_c:
+            A, b, m, grp = decompose_rows(G[:n_c], h_qp[:n_c], NV, N_SLACK)
+        else:
+            A = b = m = grp = None
+            n_c = 0
+        if qp2.soft:
+            lb, ub = self._state_lb, self._state_ub
+        else:
+            lb, ub = self._box_lb[:NV], self._box_ub[:NV]
+        slew = float(self._diag_slew_delta_eff) if P.slew_box_enabled else float('inf')
+        M = None
+        tau_lim = 0.0
+        if self._mass_fn is not None and self._js is not None:
+            M = self._mass_fn(self._js.q)
+            tau_lim = P.torque_rate_max * P.torque_rate_fraction * self._dt_qp
+        self._diag_slack[:] = 0.0
+        why, res = '', None
+        try:
+            res = qp2.solve(A, b, m, grp, -self._qvec[:NV], lb, ub, prev=self._qddot_prev,
+                            slew_delta=slew, M=M, tau_lim=tau_lim)
+            x = res.x
+            why = res.status
+        except Exception as exc:                       # noqa: BLE001 — see _solve
+            x, why = None, f'{type(exc).__name__}: {exc}'
+            qp2.reset()
+        solve_ms = res.ms if res is not None else 0.0
+        self._qp2_last = res
+        level = OSQP_LEVEL_FULL
+        if x is not None and why.startswith('B_fallback'):
+            self._qp2_b_fallback = getattr(self, '_qp2_b_fallback', 0) + 1
+            self.get_logger().warn(
+                f'lexicographic stage B not solved ({why}): stage A/S iterate used '
+                f'[count={self._qp2_b_fallback}]', throttle_duration_sec=0.5)
+        if x is None:
+            self._qp_fail_count += 1
+            lo, hi = CBFSafetyFilter._brake_box(self)
+            x = braking_command(qdot, lo, hi, k_brake=P.k_brake)
+            level = OSQP_LEVEL_BRAKE
+            self.get_logger().error(
+                f'QP not solved ({why}) → fallback level {level} ({LEVEL_NAMES[level]}) '
+                f'[qp_fail_count={self._qp_fail_count} levels={self._fallback_count}]',
+                throttle_duration_sec=0.5)
+        self._fallback_count[level] += 1
+        self._last_level = level
+        full = self._diag_slack_full
+        full[:] = 0.0
+        if n_c and level == OSQP_LEVEL_FULL:
+            for g in range(N_SLACK):
+                k = grp == g
+                if np.any(k):
+                    # relief in the row's units over m: the family-column value that would give
+                    # the same relief, so family_violations' relaxed residual stays comparable
+                    self._diag_slack[g] = float(np.max(res.s_row[k] / np.where(m[k] > 0, m[k], 1.0)))
+            full[:N_SLACK] = self._diag_slack
+        info = SimpleNamespace(iter=res.n_solves if res is not None else 0, status=why)
+        return x, float(self._diag_slack.max()), solve_ms, SimpleNamespace(info=info), level
+
     def _report(self, now, con, h_qp, n_c, n_active, qdot, qddot_safe,
                 qddot_nom, slack, solve_ms, res) -> None:
         """Solve-time line every 100 ticks, CBFDIAG line on its own throttle."""
         self._tick_count += 1
-        if self._tick_count % 100 == 0 or solve_ms > 5.0:
+        slow = solve_ms > 5.0
+        if slow and 'o9' in self._copts:
+            # compute_opts o9: at most one slow-solve line per second (node clock); the count
+            # every 100 ticks is unchanged
+            slow = (now - self._last_slow_log) >= 1.0
+            if slow:
+                self._last_slow_log = now
+        if self._tick_count % 100 == 0 or slow:
             # res is None when the solver itself raised (see _solve): there is
             # no iterate to describe, and this line must not be what takes the
             # node down on top of it.
@@ -1922,6 +2386,116 @@ class CBFSafetyFilter(Node):
             return True
         return False
 
+    # ── Stage 5 extension: self-collision state timing (opt-in) ───────────
+
+    def _sc_refresh(self, con, js, now):
+        """The snapshot with its self-collision rows re-evaluated at the state
+        sc_rows_refresh/sc_state_delay_s/sc_predict_s select; sets the age
+        diagnostic (negative = a predicted state ahead of now)."""
+        P = self.P
+        q, qdot, t_state = js.q, js.qdot, js.stamp
+        if self._js_hist is not None:
+            old = self._js_hist.at_or_before(js.stamp - P.sc_state_delay_s)
+            if old is None:                  # history too short: keep the snapshot
+                self._diag_sc_age = now - float(getattr(con, 'state_stamp', float('nan')))
+                return con
+            t_state, q, qdot = old
+        elif P.sc_predict_s > 0.0:
+            tau = (now - js.stamp) + P.sc_predict_s
+            q, qdot = predict_state(js.q, js.qdot, self._qddot_prev, tau)
+            t_state = now + P.sc_predict_s
+        self._diag_sc_age = now - t_state
+        return self._sc_tick.refresh(con, q, qdot)
+
+    def _qp_tick_timed(self) -> None:
+        """_qp_tick plus one /NS_1/cbf_timing_diag row (cbf_timing_diag: true)."""
+        t0w, t0 = time.time(), time.perf_counter()
+        self._diag_tick_con = None
+        self._diag_tick_pub = None
+        self._diag_tick_now = self._now()
+        self._qp_tick()
+        self._publish_timing_diag(t0w, (time.perf_counter() - t0) * 1e3)
+
+    def _publish_timing_diag(self, t_wall: float, exec_ms: float) -> None:
+        """Layout (all ages in node-clock seconds, i.e. SIM seconds in Gazebo):
+        [0] tick start (node clock)  [1] tick start (wall, time.time)
+        [2] joint-state age at the tick (now − receipt)
+        [3] joint-state transport (receipt − header stamp)
+        [4] snapshot age (now − built_stamp)  [5] snapshot state age (now − state_stamp)
+        [6] age of the state the self-collision rows used (negative = predicted)
+        [7] last solve [ms wall]  [8] tick execution [ms wall]
+        [9] sc refresh [ms wall] (NaN without refresh)  [10] self-collision rows
+        [11] fallback level  [12] published (1/0)  [13..19] the published q̈_safe
+        (NaN when nothing was published), [20] cdot correction min (last build)"""
+        nan = float('nan')
+        now = self._diag_tick_now
+        js, con = self._js, self._diag_tick_con
+        pub = self._diag_tick_pub
+        n_sc = nan
+        if con is not None:
+            n_sc = float(np.count_nonzero(con.group == G_SC))
+        self._timing_msg.data = [
+            now, t_wall,
+            now - js.stamp if js is not None else nan,
+            (js.stamp - self._js_hdr_stamp) if js is not None else nan,
+            now - float(getattr(con, 'built_stamp', nan)) if con is not None else nan,
+            now - float(getattr(con, 'state_stamp', nan)) if con is not None else nan,
+            float(self._diag_sc_age) if con is not None else nan,
+            float(getattr(self, '_diag_solve_ms', nan)),
+            exec_ms,
+            float(self._sc_tick.last_wall_ms) if (self._sc_tick is not None
+                                                 and con is not None) else nan,
+            n_sc,
+            float(getattr(self, '_last_level', nan)),
+            1.0 if pub is not None else 0.0,
+            *([float(v) for v in pub] if pub is not None else [nan] * NV),
+            float(getattr(self._sc_builder, 'last_cdot_corr_min', nan))
+            if self._sc_builder is not None else nan,
+        ]
+        self._timing_pub.publish(self._timing_msg)
+
+    # ── F-8-109: is anything publishing the stamped nominal we subscribed to? ──
+
+    def _on_nom_incompatible_qos(self, info) -> None:
+        self.get_logger().error(
+            f'nominal_source=stamped: a publisher of {self._nom_stamped_topic} offers '
+            f'QoS incompatible with this reader (last policy kind '
+            f'{getattr(info, "last_policy_kind", "?")}, total {info.total_count}); '
+            'its samples are never delivered and every tick brakes')
+
+    def _check_stamped_nominal(self) -> None:
+        """ERROR (repeated every nominal_stamped_check_s until fixed; the timer is
+        periodic and cancelled once satisfied) when the stamped nominal has no
+        publisher, a publisher of another type, or only QoS-incompatible ones."""
+        topic = self._nom_stamped_topic
+        infos = self.get_publishers_info_by_topic(topic)
+        problems = []
+        ok = 0
+        for inf in infos:
+            if inf.topic_type != 'franka_msgs/msg/Float64StampedArray':
+                problems.append(f'{inf.node_name}: type {inf.topic_type}')
+                continue
+            comp = qos_check_compatible(inf.qos_profile, self._nom_stamped_qos)
+            if comp[0].name == 'ERROR':
+                problems.append(f'{inf.node_name}: incompatible QoS ({comp[1]})')
+            else:
+                ok += 1
+        if ok:
+            if not self._nom_check_ok:
+                self.get_logger().info(
+                    f'nominal_source=stamped: {ok} compatible publisher(s) on {topic}'
+                    + (f'; ignored: {problems}' if problems else ''))
+            self._nom_check_ok = True
+            if self._nom_check_timer is not None:
+                self._nom_check_timer.cancel()
+            return
+        self._nom_check_ok = False
+        self.get_logger().error(
+            f'nominal_source=stamped but no compatible publisher on {topic} '
+            f'({"none" if not infos else "; ".join(problems)}): every QP tick brakes '
+            '(-k_brake*qdot). Set publish_stamped_nominal: true on the commander, or '
+            'nominal_source: unstamped (F-8-109).')
+
     def _publish(self, qddot_safe) -> None:
         """Send q̈_safe, and remember it: the NEXT tick's slew box is centred on
         what actually went out, not on whatever the QP happened to compute."""
@@ -1929,6 +2503,8 @@ class CBFSafetyFilter(Node):
         msg = Float64MultiArray()
         msg.data = qddot_safe.tolist()
         self._pub.publish(msg)
+        if self._timing_pub is not None:
+            self._diag_tick_pub = msg.data
 
     def _publish_status(self, n_c, slack, fault, n_act, d_obs=float('inf'),
                         qdot=None, con=None) -> None:
@@ -2073,6 +2649,31 @@ class CBFSafetyFilter(Node):
 
 EXECUTOR_MODES = ('multi', 'single')   # == CBF_PARAM_SPEC['executor_mode'] choices
 MULTI_EXECUTOR_THREADS = 3
+
+
+def _arm_mass_matrix_fn(armature=None):
+    """Stage 5 P3: q (7,) -> M(q) (7, 7) of the arm WITH the hand, i.e. the model
+    qddot_to_torque turns q̈_safe into torque with (generate_urdf_from_xacro), so
+    the torque-rate rows bound the torque step that node will actually command.
+    *armature*: that node's sim-only ff_armature (rotor disks), or None."""
+    from franka_experiments.utils.kinematics import (
+        generate_urdf_from_xacro, load_pinocchio_model, resolve_arm_joint_ids)
+    model, data = load_pinocchio_model(generate_urdf_from_xacro())
+    jids = resolve_arm_joint_ids(model)
+    if armature is not None:
+        from franka_experiments.nodes.qddot_to_torque import add_rotor_armature
+        add_rotor_armature(model, jids, armature)
+        data = model.createData()
+    qi = [model.joints[j].idx_q for j in jids]
+    vi = np.array([model.joints[j].idx_v for j in jids])
+    q_full = pin.neutral(model)
+
+    def mass(q7):
+        q_full[qi] = q7
+        M = pin.crba(model, data, q_full)
+        M = np.triu(M) + np.triu(M, 1).T
+        return M[np.ix_(vi, vi)]
+    return mass
 
 
 def make_executor(mode: str, qp_thread_fifo_prio: int = 0):

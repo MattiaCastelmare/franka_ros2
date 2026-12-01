@@ -123,6 +123,7 @@ def lateral_direction(
     v_min: float = 0.15,
     qdot_min: Optional[np.ndarray] = None,
     n_samples: int = 72,
+    fast: bool = False,
 ) -> Optional[np.ndarray]:
     """(3,) unit direction ⟂ v_obs the arm can move along fastest, or ``None``.
 
@@ -157,10 +158,26 @@ def lateral_direction(
     g1, g2 = u1 @ Jp, u2 @ Jp
     th = np.linspace(0.0, np.pi, int(n_samples), endpoint=False)   # ±e share a value
     best, best_e = -1.0, None
-    for c, s in zip(np.cos(th), np.sin(th)):
-        f = retreat_speed_available(c * g1 + s * g2, qdot_max, qdot_min)
-        if f > best + 1e-12:
-            best, best_e = f, c * u1 + s * u2
+    if fast:
+        # compute_opts o5 (2026-12-01): the same candidates scored in one array operation
+        # (row k = retreat_speed_available(c_k g1 + s_k g2)), then the loop's own sequential
+        # selection rule (strictly better by more than 1e-12) over the scores.
+        cs, sn = np.cos(th), np.sin(th)
+        G = cs[:, None] * g1[None, :] + sn[:, None] * g2[None, :]
+        ub = np.asarray(qdot_max, dtype=np.float64).ravel()
+        lb = -ub if qdot_min is None else np.asarray(qdot_min, dtype=np.float64).ravel()
+        F = np.maximum(np.sum(np.maximum(G * lb, G * ub), axis=1), 0.0)
+        k_best = -1
+        for k, f in enumerate(F.tolist()):
+            if f > best + 1e-12:
+                best, k_best = f, k
+        if k_best >= 0:
+            best_e = cs[k_best] * u1 + sn[k_best] * u2
+    else:
+        for c, s in zip(np.cos(th), np.sin(th)):
+            f = retreat_speed_available(c * g1 + s * g2, qdot_max, qdot_min)
+            if f > best + 1e-12:
+                best, best_e = f, c * u1 + s * u2
     if best_e is None or best <= 1e-9:
         return None
     e = best_e / np.linalg.norm(best_e)

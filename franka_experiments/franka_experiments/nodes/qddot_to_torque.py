@@ -51,6 +51,38 @@ from franka_experiments.utils.kinematics import (
     resolve_arm_joint_ids,
 )
 from franka_experiments.utils.params import declare_bool, declare_float, declare_str
+
+
+def add_rotor_armature(model, joint_ids, armature) -> None:
+    """Add a massless rotor disk to each joint's body, as the Gazebo plant has it.
+
+    SIMULATION-ONLY compensation (Stage 5 extension, F-8-100). The Gazebo FR3
+    (franka_simulation/scripts/utils/gz_robot_description._add_armature) puts
+    each joint's reflected rotor inertia I_a on its child link as a disk about
+    the joint axis z: I_a·zzᵀ + (I_a/2)(I − zzᵀ), no mass (so g(q) is unchanged).
+    The same disk is added here to the Pinocchio body of each joint (its inertia
+    is expressed in the joint frame, which is the URDF child-link frame), so that
+    M(q) equals the plant's M(q), transverse terms included. With all zeros the
+    model is untouched.
+    """
+    import pinocchio as pin
+    for jid, ia in zip(joint_ids, armature):
+        if ia == 0.0:
+            continue
+        sn = model.joints[jid].shortname()
+        if sn.endswith('RX'):
+            z = np.array([1.0, 0.0, 0.0])
+        elif sn.endswith('RY'):
+            z = np.array([0.0, 1.0, 0.0])
+        elif sn.endswith('RZ'):
+            z = np.array([0.0, 0.0, 1.0])
+        elif 'RevoluteUnaligned' in sn:
+            z = np.asarray(model.joints[jid].extract().axis, dtype=float)
+            z = z / np.linalg.norm(z)
+        else:
+            raise ValueError(f'joint {model.names[jid]} ({sn}) is not revolute')
+        disk = ia * (0.5 * (np.eye(3) - np.outer(z, z)) + np.outer(z, z))
+        model.inertias[jid] = model.inertias[jid] + pin.Inertia(0.0, np.zeros(3), disk)
 from franka_experiments.utils.node_runtime import run_node_main
 
 
@@ -113,6 +145,27 @@ class QddotToTorqueNode(Node):
 
         # Arm joint index maps: Python list [idx_q] and [idx_v] for fr3_joint1..7
         _pin_jids       = resolve_arm_joint_ids(self._model)
+
+        # ── Stage 5 extension: SIMULATION-ONLY rotor-armature feedforward ─
+        # ff_armature [kg·m², 7]: all zeros (default) = the model above,
+        # untouched, as on the real robot. Non-zero only from the Gazebo launch
+        # (gz_cbf_stack ff_armature_comp:=true passes the plant's own
+        # gz_robot_description.ARMATURE), and refused without use_sim_time: the
+        # real FR3's torque interface is not known to need it (F-8-100 (3)).
+        ff_arm = [float(v) for v in self.declare_parameter(
+            'ff_armature', [0.0] * NUM_JOINTS).value]
+        if len(ff_arm) != NUM_JOINTS:
+            raise ValueError(f'ff_armature has {len(ff_arm)} values, expected {NUM_JOINTS}')
+        if any(v != 0.0 for v in ff_arm):
+            if not self.get_parameter('use_sim_time').value:
+                raise RuntimeError(
+                    'ff_armature is a SIMULATION-ONLY compensation of the Gazebo '
+                    'plant\'s rotor disks and needs use_sim_time:=true; refusing to '
+                    'change the real robot\'s feedforward model')
+            add_rotor_armature(self._model, _pin_jids, ff_arm)
+            self._data = self._model.createData()
+            self.get_logger().warn(
+                f'SIM-ONLY feedforward armature (rotor disks) added: {ff_arm} kg*m^2')
         self._arm_v_ids = [self._model.joints[j].idx_v for j in _pin_jids]
         self._arm_q_ids = [self._model.joints[j].idx_q for j in _pin_jids]
         self._arm_v_ix  = np.ix_(self._arm_v_ids, self._arm_v_ids)

@@ -143,8 +143,27 @@ def hard_accel_box(
     clip_to_limits: bool = False,    # keep the box inside [acc_lb, acc_ub]
     firmware_envelope: bool = True,  # also obey the FR3 position-based q̇ limit
     brake_acc: np.ndarray | None = None,  # braking authority; None → min(|lb|,|ub|)
+    cap_lookahead_s: float | None = None,  # Stage 5 P4: caps over the hold; None → legacy
+    qdot_offset: np.ndarray | None = None,  # Stage 5 P4: q̇ change before the command applies
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-joint q̈ box enforcing velocity AND position limits. Returns (lb, ub).
+
+    Stage 5 P4 (experiment/cbf-reactivity, both arguments None by default, and
+    then every line below computes exactly what it did before):
+
+    * ``qdot_offset`` — the command is applied ``τ`` after the state was
+      sampled, and until then the PREVIOUS command acts. The caller passes
+      ``q̈_prev·τ``; the box is then built for ``q̇₀ = q̇ + qdot_offset``.
+    * ``cap_lookahead_s = T`` — both caps (the braking curve and the firmware
+      envelope) depend on q, and q moves while one command is held. Stage 5
+      measured that this, not the hold length, produced most velocity-excess
+      samples (``tables/vel_attrib2.txt``: 64 of 93). The cap for the side the
+      joint is moving toward is evaluated at the first-order position
+      ``q + q̇₀·T`` (the cap is monotone in q on each side, so this is its
+      minimum over the hold to first order); the side it moves away from keeps
+      q. A command held longer than ``T`` is the controller's business
+      (``accel_timeout`` / ``command_timeout``, 0.1 s), so ``T`` is chosen to
+      cover it.
 
     Feasibility guard: if lb > ub (conflicting demands, e.g. diving toward the
     lower position limit while already at −v_cap), the box collapses onto lb —
@@ -189,8 +208,15 @@ def hard_accel_box(
     # Distance to the (margin-shrunk) position limits, floored at 0 so a
     # config already past the margin yields v_cap = 0 (full stop demand),
     # never a NaN.
-    h_up = np.maximum(q_max - q_margin - q, 0.0)
-    h_lo = np.maximum(q - q_margin - q_min, 0.0)
+    if qdot_offset is not None:
+        qdot = qdot + np.asarray(qdot_offset, dtype=float)
+    if cap_lookahead_s:
+        q_up = q + np.maximum(qdot, 0.0) * float(cap_lookahead_s)
+        q_lo = q + np.minimum(qdot, 0.0) * float(cap_lookahead_s)
+    else:
+        q_up = q_lo = q
+    h_up = np.maximum(q_max - q_margin - q_up, 0.0)
+    h_lo = np.maximum(q_lo - q_margin - q_min, 0.0)
 
     # Decel authority available for the braking curve (symmetric authority =
     # min of the two static bounds, scaled by η < 1 so riding the curve never
@@ -209,7 +235,11 @@ def hard_accel_box(
 
     # The firmware's own envelope, on top of ours and under the same margin.
     if firmware_envelope:
-        env_up, env_lo = fr3_velocity_envelope(q, margin=v_margin)
+        if q_up is q:
+            env_up, env_lo = fr3_velocity_envelope(q, margin=v_margin)
+        else:
+            env_up = fr3_velocity_envelope(q_up, margin=v_margin)[0]
+            env_lo = fr3_velocity_envelope(q_lo, margin=v_margin)[1]
         v_ub = np.minimum(v_ub, env_up)
         v_lb = np.maximum(v_lb, env_lo)
 
@@ -248,6 +278,8 @@ def position_velocity_accel_box(
     clip_to_limits: bool = False,
     firmware_envelope: bool = True,
     brake_acc: np.ndarray | None = None,
+    cap_lookahead_s: float | None = None,
+    qdot_offset: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """:func:`hard_accel_box` with the calling convention the QP loop needs.
 
@@ -275,7 +307,8 @@ def position_velocity_accel_box(
         q, qdot, acc_lb=acc_lb, acc_ub=acc_ub, qdot_max=qdot_max,
         v_margin=v_margin, q_min=q_min, q_max=q_max, q_margin=q_margin,
         brake_eta=brake_eta, dt=dt, relax_dt=relax_dt, clip_to_limits=clip_to_limits,
-        firmware_envelope=firmware_envelope, brake_acc=brake_acc)
+        firmware_envelope=firmware_envelope, brake_acc=brake_acc,
+        cap_lookahead_s=cap_lookahead_s, qdot_offset=qdot_offset)
     out_lb[:] = lb
     out_ub[:] = ub
     if firmware_envelope:

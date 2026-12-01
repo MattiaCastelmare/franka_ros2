@@ -255,6 +255,17 @@ class PentagonQddotCommander(Node):
         # dsigma/dt*s_dot on a low-passed sigma (timing_law.GovernedPhase).
         self.declare_parameter('governor_feedforward', 'original')
         self.declare_parameter('governor_sigma_tau',   0.1)  # [s] consistent only
+        # EXPERIMENT (experiment/cbf-reactivity, Stage 5 P1, opt-in): ALSO publish
+        # every nominal as franka_msgs/Float64StampedArray on qddot_nom_stamped_topic,
+        # header.stamp = this node's clock immediately before publication. The
+        # legacy Float64MultiArray topic is published unchanged either way. Off =
+        # no second publisher exists (utils/stamped_nominal.py).
+        self.declare_parameter('publish_stamped_nominal', False)
+        self.declare_parameter('qddot_nom_stamped_topic', '/NS_1/qddot_nom_stamped')
+        # EXPERIMENT (Stage 5 P1, root cause C-085): history depth of the nominal
+        # publisher(s). The late-nominal mode lags by ≈ this many samples (a
+        # reliable in-order backlog); 1 bounds it to one sample. 10 = historical.
+        self.declare_parameter('nominal_pub_qos_depth', 10)
         self.declare_parameter('cbf_status_topic',   '/NS_1/cbf_status')
         # ── ISO layer: the independent monitor's stop ────────────────────
         # While iso_safety_monitor has a stop latched the commander publishes
@@ -665,7 +676,16 @@ class PentagonQddotCommander(Node):
             JointState, effort_topic, self._effort_cb, 10)
 
         # ── Publisher / timer ─────────────────────────────────────────────
-        self.pub      = self.create_publisher(Float64MultiArray, qddot_topic, 10)
+        _nom_depth = max(1, int(self.get_parameter('nominal_pub_qos_depth').value))
+        self.pub      = self.create_publisher(Float64MultiArray, qddot_topic, _nom_depth)
+        if bool(self.get_parameter('publish_stamped_nominal').value):
+            from franka_msgs.msg import Float64StampedArray
+            from franka_experiments.utils.stamped_nominal import DualNominalPublisher
+            _st_topic = str(self.get_parameter('qddot_nom_stamped_topic').value)
+            self.pub = DualNominalPublisher(
+                self.pub, self.create_publisher(Float64StampedArray, _st_topic, _nom_depth),
+                self.get_clock(), Float64StampedArray)
+            self.get_logger().info(f'stamped nominal ALSO published on {_st_topic} (P1)')
         self._sp_pub  = self.create_publisher(SensorJointState,  q_des_topic,  10)
         # Depth 1 and preallocated messages: these are a DIAGNOSTIC stream on a
         # 100 Hz control tick. A viewer that falls behind must see the newest

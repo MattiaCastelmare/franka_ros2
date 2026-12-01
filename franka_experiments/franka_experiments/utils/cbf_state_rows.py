@@ -643,6 +643,21 @@ def uncertainty_margin(
 # uncertainty of having done so, both as tightenings only.
 
 
+def _median_exact(vals) -> float:
+    """compute_opts o5: the value ``float(np.median(vals))`` returns, by sorting: the middle element,
+    or for an even count the mean of the two middle ones computed as numpy does ((a + b) / 2).
+    NaN anywhere -> NaN, as np.median."""
+    v = sorted(float(x) for x in vals)
+    n = len(v)
+    if n == 0:
+        return float('nan')
+    if any(x != x for x in v):
+        return float('nan')
+    if n % 2:
+        return v[n // 2]
+    return (v[n // 2 - 1] + v[n // 2]) / 2.0
+
+
 def latency_compensation_terms(
     n_hat: np.ndarray,
     v_vec: Optional[np.ndarray],
@@ -948,6 +963,82 @@ def risk_slack_weight(
 
 # ── Self-collision ───────────────────────────────────────────────────────────
 
+#: Self-collision ċ variants (Stage 5 extension, F-8-96 / F-8-107; opt-in).
+SC_CDOT_MODES = ('coded', 'exact', 'slide_only')
+#: self_collision_pieces (Stage 5 extension, 2026-11-27, opt-in): 'off' = one row per engaged
+#: pair at its closest points (shipped); 'endpoints' = also one row per endpoint-to-segment
+#: piece of that pair (see SelfCollisionRowBuilder._pieces_of).
+SC_PIECE_MODES = ('off', 'endpoints')
+
+
+def sc_cdot_terms(kin, fid_a, fid_b, a0, a1, b0, b1, pa, pb, d, n_w, v_rel):
+    """The two terms of the exact capsule-gap ḧ that ``n̂ᵀ(J̇_a − J̇_b)q̇`` omits.
+
+    With d(q) = min over s, t ∈ [0, 1] of ‖P_a(q, s) − P_b(q, t)‖ (segment axes
+    P_a = a0 + s·u, P_b = b0 + t·w), the envelope theorem gives ḋ = n̂ᵀv_rel and
+
+        d̈ = aᵀq̈ + n̂ᵀ(J̇_a − J̇_b)q̇ + κ + slide,
+        κ     = (‖v_rel‖² − (n̂ᵀv_rel)²)/d ≥ 0        normal rotation
+        slide = −βᵀ D_ss⁻¹ β ≤ 0                      the closest points sliding
+
+    over the FREE parameters F ⊆ {s, t} (strictly inside (0, 1); an endpoint
+    parameter is fixed):  G = [u, −w]_F, Π = I − n̂n̂ᵀ, D_ss = GᵀΠG/d,
+    β_s = (Πv_rel/d)ᵀu + n̂ᵀ(ω_a × u),  β_t = −[(Πv_rel/d)ᵀw + n̂ᵀ(ω_b × w)].
+    *v_rel* = (J_a − J_b)q̇ at the closest material points (full width), ω the
+    frames' angular velocities (LOCAL_WORLD_ALIGNED; *kin* updated with q̇).
+    Derived in Stage 5 (sg_stage5_20261125/scripts/f896_impact_v2.py) and
+    checked there against central second differences (abs error ≤ 3.8e-7).
+
+    Returns ``(kappa, slide, degenerate)``; *degenerate* is True when both
+    parameters are free and the axes are near parallel (D_ss nearly singular;
+    the pseudo-inverse is then the minimum-norm limit).
+    """
+    import pinocchio as pin
+    kap = float((v_rel @ v_rel - (n_w @ v_rel) ** 2) / d)
+    u = a1 - a0
+    w = b1 - b0
+    uu, ww = float(u @ u), float(w @ w)
+    tol = 1e-6
+    s = float((pa - a0) @ u / uu) if uu > 1e-18 else 0.0
+    t = float((pb - b0) @ w / ww) if ww > 1e-18 else 0.0
+    free_s = uu > 1e-18 and tol < s < 1.0 - tol
+    free_t = ww > 1e-18 and tol < t < 1.0 - tol
+    if not (free_s or free_t):
+        return kap, 0.0, False
+    lwa = pin.ReferenceFrame.LOCAL_WORLD_ALIGNED
+    pv = (v_rel - n_w * float(n_w @ v_rel)) / d
+    cols, beta = [], []
+    if free_s:
+        om_a = pin.getFrameVelocity(kin.model, kin.data, fid_a, lwa).angular
+        cols.append(u)
+        beta.append(float(pv @ u + n_w @ np.cross(om_a, u)))
+    if free_t:
+        om_b = pin.getFrameVelocity(kin.model, kin.data, fid_b, lwa).angular
+        cols.append(-w)
+        beta.append(float(-(pv @ w + n_w @ np.cross(om_b, w))))
+    G = np.array(cols).T
+    PG = G - np.outer(n_w, n_w @ G)
+    Dss = (G.T @ PG) / d
+    beta = np.array(beta)
+    degenerate = False
+    if Dss.shape[0] == 2:
+        ev = np.linalg.eigvalsh(Dss)
+        degenerate = bool(ev[0] <= 1e-6 * max(ev[1], 1e-300))
+        slide = -float(beta @ np.linalg.pinv(Dss, rcond=1e-9) @ beta)
+    else:
+        dss = float(Dss[0, 0])
+        slide = -float(beta[0] ** 2 / dss) if dss > 1e-300 else 0.0
+    return kap, slide, degenerate
+
+
+def _closest_on_segment(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The point of segment [a, b] closest to *p* (clamped projection)."""
+    u = b - a
+    uu = float(u @ u)
+    s = 0.0 if uu <= 1e-18 else min(1.0, max(0.0, float((p - a) @ u) / uu))
+    return a + s * u
+
+
 class SelfCollisionRowBuilder:
     """HOCBF rows for capsule pairs that are closing on each other.
 
@@ -982,7 +1073,13 @@ class SelfCollisionRowBuilder:
         lead_s: float = 0.0,
         release: float = 1.0,
         gap_vel_alpha: float = 0.6,
+        cdot_mode: str = 'coded',
+        pieces: str = 'off',
     ):
+        if cdot_mode not in SC_CDOT_MODES:
+            raise ValueError(f'cdot_mode {cdot_mode!r}: expected one of {SC_CDOT_MODES}')
+        if pieces not in SC_PIECE_MODES:
+            raise ValueError(f'pieces {pieces!r}: expected one of {SC_PIECE_MODES}')
         if not capsules:
             raise ValueError(
                 'no capsules — the URDF was built without with_sc:=true')
@@ -1018,6 +1115,22 @@ class SelfCollisionRowBuilder:
         self._w2 = np.zeros((n_cap, 3))
         self.last_min_gap = float('inf')
         self.last_pair = ''
+        # Stage 5 extension (F-8-96/F-8-107, opt-in): which ċ the rows carry.
+        # 'coded' (default) = n̂ᵀ(J̇_a − J̇_b)q̇ at the closest MATERIAL points,
+        # bit-identical to the pre-extension builder. See sc_cdot_terms.
+        self._cdot_mode = cdot_mode
+        self.n_cdot_degenerate = 0   # DIAGNOSTIC: near-parallel active pairs (pinv used)
+        self.last_cdot_corr_min = 0.0  # DIAGNOSTIC: most negative correction, last build
+        self.last_row_pairs: tuple = ()  # pair index k of each returned row, in order
+        # Stage 5 extension (2026-11-27, opt-in): endpoint-piece rows. A piece row's
+        # key in last_row_pairs is (k, p), p = 0..3 (see _pieces_of); 'off' adds none
+        # and leaves build() bit-identical.
+        self._pieces = pieces
+        self.last_n_piece_rows = 0   # DIAGNOSTIC: piece rows in the last build
+
+    @property
+    def cdot_mode(self) -> str:
+        return self._cdot_mode
 
     @property
     def n_pairs(self) -> int:
@@ -1145,27 +1258,137 @@ class SelfCollisionRowBuilder:
         near.sort(key=lambda t: t[0])
         self._engaged = {k for _, k, _, _ in near[: self._max_rows]}
         rows: List[Row] = []
+        row_pairs = []
+        self.last_cdot_corr_min = 0.0
         for gap, k, pa, pb in near[: self._max_rows]:
-            i, j = self._pairs[k]
-            delta = pa - pb
-            norm = float(np.linalg.norm(delta))
-            if norm < 1e-9:
-                continue                     # exactly coincident: no normal
-            n_w = delta / norm
-
-            Ja, Jad = kin.point_jacobian(self._fids[i], pa)
-            Jb, Jbd = kin.point_jacobian(self._fids[j], pb)
-            # Full-width first, then project: slicing the Jacobian before the
-            # product would silently drop the coupling through the wrist.
-            a_full = n_w @ (Ja - Jb)
-            a = np.ascontiguousarray(a_full[self._arm_v], dtype=np.float64)
-            jdq = float(n_w @ ((Jad - Jbd) @ v_full))
-            h = float(gap - self._margin)
-            if not (np.all(np.isfinite(a)) and np.isfinite(h) and np.isfinite(jdq)):
-                continue
-            rows.append((a, h, jdq,
-                         f'sc:{self._caps[i].body[-6:]}/{self._caps[j].body[-6:]}'))
+            row = self._pair_row(kin, v_full, k, pa, pb, gap, self._w1, self._w2)
+            if row is not None:
+                rows.append(row)
+                row_pairs.append(k)
+        self.last_n_piece_rows = 0
+        if self._pieces == 'endpoints':
+            for gap, k, pa, pb in near[: self._max_rows]:
+                for p, ppa, ppb, pgap in self._pieces_of(k, pa, pb, self._w1, self._w2):
+                    row = self._pair_row(kin, v_full, k, ppa, ppb, pgap, self._w1, self._w2)
+                    if row is not None:
+                        rows.append((row[0], row[1], row[2], f'{row[3]}#p{p}'))
+                        row_pairs.append((k, p))
+                        self.last_n_piece_rows += 1
+        self.last_row_pairs = tuple(row_pairs)
         return rows
+
+    def _piece_points(self, k, p, w1, w2):
+        """Closest points (on capsule i, on capsule j) and gap of piece *p* of pair *k*:
+        p = 0: endpoint a0, 1: a1 to segment b; 2: endpoint b0, 3: b1 to segment a."""
+        i, j = self._pairs[k]
+        a0, a1, b0, b1 = w1[i], w2[i], w1[j], w2[j]
+        if p < 2:
+            ppa = (a0 if p == 0 else a1).copy()
+            ppb = _closest_on_segment(ppa, b0, b1)
+        else:
+            ppb = (b0 if p == 2 else b1).copy()
+            ppa = _closest_on_segment(ppb, a0, a1)
+        return ppa, ppb, float(np.linalg.norm(ppa - ppb)) - self._radius[i] - self._radius[j]
+
+    def _pieces_of(self, k, pa, pb, w1, w2):
+        """The endpoint-to-segment pieces of pair *k* that get their own row.
+
+        The capsule-axis distance is d = min(d_II, d_0, d_1, d_2, d_3): the line-line
+        distance while both closest points are interior, and the four distances of an
+        endpoint to the other segment (``_piece_points``). Each piece is C¹ (a point-to-
+        convex-set distance); d itself is a minimum, so it is only semiconcave: where
+        the minimising piece changes, ḣ can only jump DOWN (with near-parallel axes,
+        within a fraction of a millisecond). The pair row follows only the current
+        minimiser, so the HOCBF never sees the piece about to take over (Stage 5
+        extension, 2026-11-27). Enforcing the HOCBF on every piece that can become the
+        minimum is the standard treatment of a min-barrier; the safe set {d ≥ ...} is
+        unchanged, because every piece is ≥ d.
+
+        A piece is returned when its gap minus the margin is inside the configured row
+        horizon (the pair's engagement distance, without anticipation) and its closest
+        points differ from the pair row's (*pa*, *pb*) (no duplicate rows). Returns
+        [(p, pa_p, pb_p, gap_p)], pa_p on capsule i, pb_p on capsule j.
+        """
+        out = []
+        for p in range(4):
+            ppa, ppb, pgap = self._piece_points(k, p, w1, w2)
+            if (float(np.linalg.norm(ppa - pa)) < 1e-6
+                    and float(np.linalg.norm(ppb - pb)) < 1e-6):
+                continue
+            if pgap - self._margin < self._horizon:
+                out.append((p, ppa, ppb, pgap))
+        return out
+
+    def _pair_row(self, kin, v_full, k, pa, pb, gap, w1, w2):
+        """One HOCBF row (a, h, ċ, label) for pair *k* with closest points
+        *pa*, *pb*; ``None`` when it has no normal or is not finite. *w1*/*w2*
+        are the world endpoints the closest points came from (the builder's own
+        buffers in ``build``, local arrays in ``evaluate_pairs``)."""
+        i, j = self._pairs[k]
+        delta = pa - pb
+        norm = float(np.linalg.norm(delta))
+        if norm < 1e-9:
+            return None                      # exactly coincident: no normal
+        n_w = delta / norm
+
+        Ja, Jad = kin.point_jacobian(self._fids[i], pa)
+        Jb, Jbd = kin.point_jacobian(self._fids[j], pb)
+        # Full-width first, then project: slicing the Jacobian before the
+        # product would silently drop the coupling through the wrist.
+        a_full = n_w @ (Ja - Jb)
+        a = np.ascontiguousarray(a_full[self._arm_v], dtype=np.float64)
+        jdq = float(n_w @ ((Jad - Jbd) @ v_full))
+        if self._cdot_mode != 'coded':
+            kap, slide, degenerate = sc_cdot_terms(
+                kin, self._fids[i], self._fids[j], w1[i], w2[i], w1[j], w2[j],
+                pa, pb, norm, n_w, (Ja - Jb) @ v_full)
+            corr = (kap + slide) if self._cdot_mode == 'exact' else slide
+            self.n_cdot_degenerate += int(degenerate)
+            self.last_cdot_corr_min = min(self.last_cdot_corr_min, corr)
+            jdq = jdq + corr
+        h = float(gap - self._margin)
+        if not (np.all(np.isfinite(a)) and np.isfinite(h) and np.isfinite(jdq)):
+            return None
+        return (a, h, jdq, f'sc:{self._caps[i].body[-6:]}/{self._caps[j].body[-6:]}')
+
+    def evaluate_pairs(self, kin, v_full: np.ndarray, ks):
+        """Rows for the given pair indices *ks* at the state *kin* was updated
+        with, WITHOUT touching the builder's engagement, closing-speed state or
+        endpoint buffers (thread-safe against a concurrent ``build`` on another
+        kinematics object). Used by the per-tick refresh (sc_rows_refresh: tick).
+
+        Returns ``(rows, pairs, gaps)``: the rows in the order of *ks* (a pair
+        without a normal is dropped, as in ``build``), their pair indices, and
+        the surface gap of every evaluated pair.
+        """
+        n_cap = len(self._caps)
+        w1 = np.empty((n_cap, 3))
+        w2 = np.empty((n_cap, 3))
+        for c, fid in enumerate(self._fids):
+            oMf = kin.data.oMf[fid]
+            R, t = oMf.rotation, oMf.translation
+            w1[c] = R @ self._loc_p1[c] + t
+            w2[c] = R @ self._loc_p2[c] + t
+        rows, pairs, gaps = [], [], []
+        for k in ks:
+            if isinstance(k, tuple):            # endpoint piece (k, p), see _pieces_of
+                kk, p = int(k[0]), int(k[1])
+                pa, pb, gap = self._piece_points(kk, p, w1, w2)
+                gaps.append(gap)
+                row = self._pair_row(kin, v_full, kk, pa, pb, gap, w1, w2)
+                if row is not None:
+                    rows.append((row[0], row[1], row[2], f'{row[3]}#p{p}'))
+                    pairs.append((kk, p))
+                continue
+            i, j = self._pairs[k]
+            pa, pb, d = segment_segment_closest(w1[i], w2[i], w1[j], w2[j])
+            gap = d - self._radius[i] - self._radius[j]
+            gaps.append(gap)
+            row = self._pair_row(kin, v_full, k, pa, pb, gap, w1, w2)
+            if row is not None:
+                rows.append(row)
+                pairs.append(k)
+        return rows, pairs, gaps
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1377,6 +1600,8 @@ def build_self_collision_builder(
     lead_s: float = 0.0,
     release: float = 1.0,
     gap_vel_alpha: float = 0.6,
+    cdot_mode: str = 'coded',
+    pieces: str = 'off',
 ) -> SelfCollisionRowBuilder:
     """Parse the ``*_sc`` capsules from *urdf_path* and wire up a builder.
 
@@ -1408,7 +1633,8 @@ def build_self_collision_builder(
     return SelfCollisionRowBuilder(capsules, pairs, fids, arm_v_ids,
                                    margin=margin, horizon=horizon,
                                    max_rows=max_rows, lead_s=lead_s,
-                                   release=release, gap_vel_alpha=gap_vel_alpha)
+                                   release=release, gap_vel_alpha=gap_vel_alpha,
+                                   cdot_mode=cdot_mode, pieces=pieces)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1986,6 +2212,11 @@ class ConstraintSnap(NamedTuple):
                            # would change the commander's behaviour through a
                            # channel that has nothing to do with the barrier.
     n_ssb: int = 0         # how many SSB rows this snapshot carries.
+    # Stage 5 extension (opt-in consumers only; diagnostics otherwise):
+    # the capsule-pair index of each G_SC row, in row order (None = no sc
+    # builder), and the receipt stamp of the joint state the rows were built at.
+    sc_pairs: Optional[tuple] = None
+    state_stamp: float = float('nan')
                            # DIAGNOSTIC: the row count is the honest measure of
                            # how much conservatism the mechanism is adding.
 
@@ -2041,7 +2272,9 @@ def build_optional_row_builders(P, kin, log):
                 horizon=P.self_collision_row_horizon, max_rows=P.self_collision_max_rows,
                 lead_s=P.self_collision_row_lead_s,
                 release=P.self_collision_row_release,
-                gap_vel_alpha=P.self_collision_gap_vel_alpha)
+                gap_vel_alpha=P.self_collision_gap_vel_alpha,
+                cdot_mode=str(getattr(P, 'self_collision_cdot', 'coded')),
+                pieces=str(getattr(P, 'self_collision_pieces', 'off')))
             log.info(
                 f'self-collision rows: {sc_rows.describe()}')
         except Exception as exc:
@@ -2143,6 +2376,13 @@ class ConstraintBuilder:
                 else np.asarray(brake_acc, dtype=np.float64))
         self._a_auth = P.position_brake_eta * base
         self._sc_rows, self._sc_kin = sc_rows, sc_kin
+        # compute_opts (2026-12-01, utils/compute_opts.py): o5 rebuild hot spots, o6 frame cache.
+        from franka_experiments.utils.compute_opts import parse_compute_opts
+        self._copts = parse_compute_opts(getattr(P, 'compute_opts', ''))
+        if 'o6' in self._copts:
+            for _k in (kin, sc_kin):
+                if _k is not None and hasattr(_k, 'frame_cache'):
+                    _k.frame_cache = True
         self._sc_qi, self._sc_vi = sc_qi, sc_vi
         self._sc_q, self._sc_v = sc_q, sc_v
         self._sing_rows = sing_rows
@@ -2357,6 +2597,7 @@ class ConstraintBuilder:
         # in the loop.
         link_seen: dict = {}
         d_sc_min      = np.inf      # closest self-collision surface gap [m]
+        sc_pairs      = None        # pair index per G_SC row (Stage 5 extension)
         d_ssb_min     = np.inf      # closest SELF-SHADOW surface gap [m]
         n_weak        = 0           # obstacles dropped this tick for low leverage
         min_a_dropped = np.inf      # smallest ‖a‖ among the dropped ones (debug)
@@ -2746,7 +2987,10 @@ class ConstraintBuilder:
                 else:
                     while len(hist) > k_med:
                         hist.pop(0)
-                v_med = float(np.median([x[1] for x in hist]))
+                if 'o5' in self._copts:
+                    v_med = _median_exact([x[1] for x in hist])     # compute_opts o5
+                else:
+                    v_med = float(np.median([x[1] for x in hist]))
                 # A fast-trusted track is not the artefact the median exists
                 # for (see _fast_track): its rising edge passes at once, the
                 # median still governs the decay and every other row.
@@ -3372,6 +3616,7 @@ class ConstraintBuilder:
                     rows_vobs.append(0.0)   # both bodies are the robot's own
                     rows_link.append(lbl)
                 d_sc_min = self._sc_rows.last_min_gap
+                sc_pairs = self._sc_rows.last_row_pairs
             except Exception as exc:
                 self._log.error(
                     f'self-collision rows skipped this tick: {exc}',
@@ -3813,7 +4058,9 @@ class ConstraintBuilder:
                                                                 obs.stamp)),
                                     built_stamp=float(now),
                                     build_wall_ms=(time.perf_counter()
-                                                   - _t_build) * 1e3)
+                                                   - _t_build) * 1e3,
+                                    sc_pairs=sc_pairs,
+                                    state_stamp=float(js.stamp))
 
     def _escape_row(self, ob, a: np.ndarray, Jp: np.ndarray, h: float,
                     v_obs: float, qdot: np.ndarray):
@@ -3882,7 +4129,8 @@ class ConstraintBuilder:
                 axis = v
         if axis is None:
             axis = n_w                       # any unit vector works as the axis
-        e = lateral_direction(axis, Jp, self._qdot_box, d_vec, v_min=0.0)
+        e = lateral_direction(axis, Jp, self._qdot_box, d_vec, v_min=0.0,
+                              fast='o5' in self._copts)
         if e is None:
             return None
         g = e @ np.asarray(Jp, dtype=np.float64)

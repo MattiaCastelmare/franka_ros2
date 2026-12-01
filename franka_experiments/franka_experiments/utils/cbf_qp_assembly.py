@@ -500,6 +500,76 @@ def tangential_bias(qddot_nom: np.ndarray, qdot: np.ndarray, con, *,
     return bias
 
 
+
+def tangential_bias_vec(qddot_nom: np.ndarray, qdot: np.ndarray, con, *,
+                        gain: float, engage_margin: float,
+                        max_bias: float = None,
+                        diag: Optional[dict] = None) -> np.ndarray:
+    """compute_opts ``o7`` (2026-12-01): :func:`tangential_bias`, every engaged row at once.
+
+    The same map, term by term: the same engaged rows (obstacle / self-collision, h̄ < engage
+    margin, ‖a‖² ≥ 1e-12), the same smoothstep blend, drift confidence, weight w, additive sum,
+    gain, norm cap and diagnostic (``row`` = the first row of largest contribution, as the strict
+    ``>`` of the loop selects). Only the evaluation order of the dot products and of the sum over
+    rows can differ, i.e. the last bits; the regression check bounds that difference.
+    """
+    if gain <= 0.0 or con is None or con.A.shape[0] == 0:
+        _tb_diag(diag)
+        return np.zeros_like(qddot_nom)
+    mask = ((con.group == G_OBS) | (con.group == G_SC)) & (con.h_bar < engage_margin)
+    idx = np.flatnonzero(mask)
+    if idx.size == 0:
+        _tb_diag(diag)
+        return np.zeros_like(qddot_nom)
+    nom_norm = float(np.linalg.norm(qddot_nom))
+    if nom_norm < 1e-9:
+        _tb_diag(diag)
+        return np.zeros_like(qddot_nom)
+    A = np.asarray(con.A[idx], dtype=np.float64)
+    a2 = np.einsum('ij,ij->i', A, A)
+    keep = a2 >= 1e-12
+    bias = np.zeros_like(qddot_nom)
+    n_rows = 0
+    best = (-1.0, '-', 0.0, 0.0)
+    if np.any(keep):
+        idx, A, a2 = idx[keep], A[keep], a2[keep]
+        Ah = A / np.sqrt(a2)[:, None]
+        qn_perp = qddot_nom[None, :] - (Ah @ qddot_nom)[:, None] * Ah
+        qn_perp_norm = np.sqrt(np.einsum('ij,ij->i', qn_perp, qn_perp))
+        s = np.clip(qn_perp_norm / (_TB_BLEND_FRAC * nom_norm), 0.0, 1.0)
+        s = s * s * (3.0 - 2.0 * s)
+        v_perp = qdot[None, :] - (Ah @ qdot)[:, None] * Ah
+        v_perp_norm = np.sqrt(np.einsum('ij,ij->i', v_perp, v_perp))
+        moving = v_perp_norm > 1e-9
+        conf = np.clip(v_perp_norm / _TB_DRIFT_REF, 0.0, 1.0)
+        fallback = np.zeros_like(v_perp)
+        fallback[moving] = (v_perp[moving] / v_perp_norm[moving][:, None]) \
+            * (conf[moving] * nom_norm)[:, None]
+        perp = s[:, None] * qn_perp + (1.0 - s)[:, None] * fallback
+        w = np.clip((engage_margin - np.asarray(con.h_bar, dtype=np.float64)[idx]) / engage_margin,
+                    0.0, 1.0)
+        contrib = w[:, None] * perp
+        for c in contrib:                    # row order, as the loop accumulates
+            bias += c
+        c_norm = np.sqrt(np.einsum('ij,ij->i', contrib, contrib))
+        hit = c_norm > 1e-12
+        n_rows = int(np.count_nonzero(hit))
+        if n_rows:
+            k = int(np.argmax(np.where(hit, c_norm, -1.0)))
+            i = int(idx[k])
+            lbl = (con.links[i] if getattr(con, 'links', None) is not None
+                   and i < len(con.links) else f'row{i}')
+            best = (float(c_norm[k]), lbl, float(s[k]), float(w[k]))
+    bias *= gain
+    raw_norm = float(np.linalg.norm(bias))
+    if max_bias is not None and max_bias > 0.0:
+        if raw_norm > max_bias:
+            bias *= max_bias / raw_norm
+    _tb_diag(diag, n=n_rows, raw=raw_norm,
+             norm=float(np.linalg.norm(bias)), row=best[1], s=best[2],
+             w=best[3])
+    return bias
+
 # ═════════════════════════════════════════════════════════════════════════════
 #  Never "no solution": the fallback ladder
 # ═════════════════════════════════════════════════════════════════════════════

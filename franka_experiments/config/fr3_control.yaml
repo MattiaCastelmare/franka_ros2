@@ -26,6 +26,8 @@ topics:
   # which is what makes joint_state_timeout meaningful again.
   joint_states_fast: /NS_1/franka/joint_states
   qddot_nom:          /NS_1/qddot_nom
+  qddot_nom_stamped:  /NS_1/qddot_nom_stamped   # Stage 5 P1, nominal_source: stamped
+  cbf_nominal_diag:   /NS_1/cbf_nominal_diag     # Stage 5 P1, published only when stamped
   velocity_topic:     /NS_1/qdot_cmd
   qdot_nom:           /NS_1/tracking_qdot
   qddot_safe:         /NS_1/qddot_safe
@@ -318,6 +320,117 @@ params:
   cbf_update_rate_hz: 50.0    # constraint geometry rebuild (A, h̄) from 30 Hz input
   nom_timeout: 0.5            # [s] stale qddot_nom → braking -k_brake*qdot
   joint_state_timeout: 0.1    # [s] stale joint state → braking on last known qdot
+
+  # ── Stage 5 P1 (experiment/cbf-reactivity, opt-in): stamped nominal ────────
+  # qddot_nom carries no time, so the filter stamps it at RECEIPT and
+  # nom_timeout cannot see a sample published long before it was taken (the
+  # root-cause study measured 14 s at ≈ 95 ms age / ≈ 10 Hz with every check
+  # passing). 'stamped' subscribes to topics.qddot_nom_stamped
+  # (franka_msgs/Float64StampedArray, published by pentagon_qddot_commander with
+  # publish_stamped_nominal: true) and rejects a nominal whose PUBLICATION age
+  # is >= nom_max_age_s, or whose stamp is ahead of this clock by more than
+  # nom_future_tol_s (two clock domains), or that nom_timeout already rejects.
+  # A rejected nominal takes the existing brake path (-k_brake*q̇).
+  # 'unstamped' (default) = the behaviour before this block, bit for bit.
+  nominal_source: unstamped
+  nom_max_age_s: 0.05         # [s] 5 commander periods at 100 Hz; <= 0 disables the age bound only
+  nom_future_tol_s: 0.005     # [s]
+  nominal_period_s: 0.01      # [s] commander period, for the skipped-sample estimate only
+  # Reliability of the nominal subscription(s). Root cause of the late-nominal
+  # mode (Stage 5, C-085): the RELIABLE commander→filter delivery stalls ≈ one
+  # writer history (10 samples) behind while the executor takes each sample at
+  # once. 'best_effort' (opt-in) never waits for in-order repair; 'reliable'
+  # (default) = historical. The commander's nominal_pub_qos_depth (default 10)
+  # is the other side of the same switch.
+  nominal_qos_reliability: reliable
+
+  # ── Stage 5 P2 (opt-in): row normalisation and per-row slack ───────────────
+  # Shipped ('family'): one slack per family, ½ρ_g s², so one active row emits
+  # the violation r/(1+ρ_g‖a‖²) > 0 even when zero slack is feasible, and the
+  # price is ρ_g‖a‖² (pose- and family-dependent). See utils/cbf_qp_rows.py.
+  #   cbf_row_normalize  divide each row by max(‖a_i‖, cbf_row_norm_floor): same
+  #                      hard feasible set, slack in q̈-space units [rad/s²].
+  #   cbf_slack_mode     family        the historical QP (with cbf_row_normalize:
+  #                                    the same QP on normalised rows)
+  #                      row_quadratic one slack per row, ½ρ_g ŝ²
+  #                      row_l1        barrier rows priced cbf_row_slack_l1·ŝ
+  #                                    (exact only above the row's dual multiplier)
+  #                      lexicographic (A) min Σŝ over barrier rows in the physical
+  #                                    box, (B) row_quadratic with ŝ <= ŝ* + cbf_lex_delta
+  cbf_slack_mode: family
+  cbf_row_normalize: false
+  cbf_row_norm_floor: 1.0e-3    # [‖a‖ units] rows below it are counted, scaled by 1/floor
+  cbf_row_slack_l1: 100.0       # [per rad/s² of normalised slack] row_l1 only
+  cbf_lex_delta: 1.0e-5         # [rad/s² normalised] lexicographic stage-B slack tolerance
+  # ── Stage 5 P3 (opt-in): slew priority, torque rate ────────────────────────
+  # hard (default): the slew box max_qddot_delta is intersected with the state
+  # box and is HARD, while every barrier is soft. soft: the slew becomes two
+  # soft rows per joint priced ½·slew_soft_rho·σ²; the hard box is then the
+  # state box (needs cbf_slack_mode != family). Intended with lexicographic,
+  # where the barrier slack is BOUNDED in stage B, so the order is strictly
+  # safety > smoothing (slew_soft_rho) > tracking (1): tracking can break the
+  # slew by at most excess/slew_soft_rho. With row_quadratic / row_l1 the order
+  # between a barrier (ρ_g) and the slew is set by the two prices only.
+  # torque_rate_rows: HARD |M(q)(q̈ − q̈_prev)| <= torque_rate_max·fraction·dt_qp,
+  # the physical limit (libfranka kMaxTorqueRate 1000 N·m/s); M with the hand,
+  # as qddot_to_torque (needs cbf_slack_mode != family).
+  slew_priority: hard
+  slew_soft_rho: 1.0e4
+  torque_rate_rows: false
+  torque_rate_max: 1000.0       # [N·m/s]
+  torque_rate_fraction: 1.0
+  # ── Stage 5 P4 (opt-in): sampled-data velocity box ────────────────────────
+  # nominal (default): the box is built for the measured q̇ with the caps at the
+  # measured q. horizon: built for q̇ + q̈_prev·τ (τ = joint-state age +
+  # velocity_box_latency_s), the caps evaluated at q + q̇·velocity_box_horizon_s
+  # (first order), and the below-cap approach horizon >= velocity_box_horizon_s.
+  # 0.10 s = rt_torque_controller accel_timeout / command_timeout: a command
+  # held longer is replaced by the controller's own fallback.
+  velocity_box_mode: nominal
+  velocity_box_horizon_s: 0.10
+  velocity_box_latency_s: 0.005
+
+  # ── Stage 5 extension (experiment/cbf-reactivity, opt-in) ─────────────────
+  # self_collision_cdot (F-8-96 / F-8-107): the ċ of each self-collision row.
+  #   coded (default) n̂ᵀ(J̇_a − J̇_b)q̇ at the closest material points, as shipped;
+  #                   omits the normal-rotation term κ ≥ 0 and the closest-point
+  #                   sliding term ≤ 0, so it is optimistic in a few % of states
+  #   exact           adds κ + slide: the exact capsule-gap ḧ (envelope theorem)
+  #   slide_only      adds only the sliding term: never optimistic, conservative
+  self_collision_cdot: coded
+  # self_collision_pieces (Stage 5 extension, 2026-11-27): off (default) = one
+  # row per engaged pair, at its closest points, as shipped. endpoints = also a
+  # row for each endpoint-to-segment piece of an engaged pair inside the row
+  # horizon: the capsule-axis distance is the MINIMUM of these pieces, so its ḣ
+  # jumps down when the minimiser changes (near-parallel capsules); the pair row
+  # alone never sees the incoming piece. Same gains, same margin, same safe set.
+  self_collision_pieces: 'off'
+  # compute_opts (2026-12-01, opt-in): comma-separated subset of o2,o3,o5,o6,o7,o8,o9 (or all)
+  # of the computational optimisations in utils/compute_opts.py. Each is meant to leave the
+  # filter's mathematics unchanged (profiling F-8-129…F-8-135). '' (default) = the historical code.
+  compute_opts: ''
+  # sc_rows_refresh: snapshot (default) = the self-collision rows (a, h, ċ) come
+  # from the cbf_update_rate_hz snapshot, i.e. a state 0..1/cbf_update_rate_hz
+  # old; only their k1 term sees this tick's q̇. tick = the same pairs are
+  # re-evaluated at every QP tick at the newest joint state (own Pinocchio data).
+  sc_rows_refresh: snapshot
+  # [s] EXPERIMENT ONLY (sc_rows_refresh: tick): evaluate the refreshed rows at
+  # the joint state received this long before the newest one (controlled state
+  # age for the latency study). 0 = the newest state.
+  sc_state_delay_s: 0.0
+  # [s] sc_rows_refresh: tick only: evaluate the rows at the state predicted
+  # (q + q̇τ + ½q̈_prev τ², q̇ + q̈_prev τ) at τ = joint-state age + sc_predict_s,
+  # with q̈_prev the last published command. 0 = no prediction.
+  sc_predict_s: 0.0
+  # Diagnostic only: publish /NS_1/cbf_timing_diag (one row per QP tick; layout
+  # in cbf_safety_filter._publish_timing_diag). false = nothing is published.
+  cbf_timing_diag: false
+  # [s] nominal_source: stamped only: this long after start, and every period
+  # after that until satisfied, check that topics.qddot_nom_stamped has a
+  # publisher with compatible QoS; log an ERROR otherwise (F-8-109: without one
+  # every tick brakes). 0 = no check. Incompatible QoS is also reported at
+  # match time by the subscription's incompatible-QoS event.
+  nominal_stamped_check_s: 5.0
 
   # ── Content freshness, behind joint_state_timeout ──────────────────────────
   # The timeout above only knows WHEN a message arrived. A republisher that
@@ -1289,6 +1402,25 @@ params:
   # the box moved to 0.7 on 2026-09-30 and this has to follow it. Not free: on the recorded
   # throws the task is suspended ~2.5 % more of the time during dodges, no change in clearance.)
   governor_envelope_margin: 0.65
+
+  # SHP-2 study switches (experiment/cbf-reactivity, 2026-11-24; NOT a decision about the
+  # governor). Per-term ablation: false = that term contributes weight 1.0 (its margin is still
+  # computed for the diagnostics). All true = the shipped governor, bit-identical.
+  governor_vel_enabled: true
+  governor_sing_enabled: true
+  governor_sc_enabled: true
+  # Diagnostic only: publish state_governor_diag (Float64MultiArray, one row per QP tick; layout
+  # in cbf_safety_filter._publish_gov_diag). With state_governor_enabled false it runs a SHADOW
+  # governor that is computed and published but never applied. Off = nothing is published.
+  state_governor_diag: false
+  # SHP-2 config C (experimental correction, NOT shipped behaviour; both off = the shipped code).
+  # state_governor_mode_fix: (D1) while the weight ramps back after a DIRECTIONAL event, keep fading
+  # directionally along that family's rows instead of switching to a scalar fade of the whole task;
+  # (D2) in directional mode, still apply the velocity term's own scalar fade when it asks for one.
+  state_governor_mode_fix: false
+  # [rad/s] F-3-15 / sign noise: a joint slower than this is scored against the wider envelope side.
+  # 0.0 = shipped (direction taken from the sign of q̇, q̇ = 0 counted as positive).
+  governor_qdot_deadband: 0.0
 
   # [s] Approach horizon for the velocity and position caps in the box.
   #

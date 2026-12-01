@@ -85,6 +85,10 @@ class GovernorState(NamedTuple):
     binding: str           #: name of the term that set *target*, or ``'-'``
     weights: tuple         #: (3,) per-term weights, ordered as TERM_NAMES
     margins: tuple         #: (3,) raw margins, each in its own unit
+    #: (3,) per-term weights BEFORE the per-term switches (SHP-2 ablation): a
+    #: disabled term reports 1.0 in ``weights`` and its computed weight here.
+    #: Equal to ``weights`` when every term is enabled (the shipped config).
+    raw_weights: tuple = (1.0, 1.0, 1.0)
 
 
 class StateGovernor:
@@ -123,6 +127,8 @@ class StateGovernor:
         sc_band: float = 0.04,
         resume_s: float = 0.5,
         envelope_margin: float = 0.9,
+        terms_enabled: tuple = (True, True, True),
+        qdot_deadband: float = 0.0,
     ) -> None:
         if qdot_band <= 0.0 or sigma_band <= 0.0 or sc_band <= 0.0:
             raise ValueError(
@@ -135,6 +141,15 @@ class StateGovernor:
         self.sc_band = float(sc_band)
         self.resume_s = float(resume_s)
         self.envelope_margin = float(envelope_margin)
+        # SHP-2 ablation switches, ordered as TERM_NAMES. A disabled term still
+        # computes its margin and raw weight (diagnostics) but contributes 1.0.
+        self.terms_enabled = tuple(bool(t) for t in terms_enabled)
+        if len(self.terms_enabled) != 3:
+            raise ValueError(f'terms_enabled needs 3 flags, got {terms_enabled!r}')
+        # SHP-2 config C (F-3-15 / sign-noise correction), 0.0 = shipped: a joint with
+        # |q̇| < qdot_deadband has no direction of travel, so it is scored against the WIDER of
+        # its two envelope sides instead of whichever side the sign of its noise picks.
+        self.qdot_deadband = float(qdot_deadband)
         self._w = 1.0
 
     # ── the three margins ────────────────────────────────────────────────
@@ -151,11 +166,17 @@ class StateGovernor:
         Negative when a joint is already outside the envelope, which the caller
         maps to a fully suspended task.
         """
+        return float(np.min(self.velocity_margins(q, qdot)))
+
+    def velocity_margins(self, q: np.ndarray, qdot: np.ndarray) -> np.ndarray:
+        """(7,) per-joint headroom whose minimum is :meth:`velocity_margin`."""
         up, lo = fr3_velocity_envelope(np.asarray(q, dtype=float),
                                        margin=self.envelope_margin)
         qd = np.asarray(qdot, dtype=float)
         bound = np.where(qd >= 0.0, up, -lo)
-        return float(np.min(bound - np.abs(qd)))
+        if self.qdot_deadband > 0.0:
+            bound = np.where(np.abs(qd) < self.qdot_deadband, np.maximum(up, -lo), bound)
+        return bound - np.abs(qd)
 
     # ── the decision ─────────────────────────────────────────────────────
 
@@ -189,7 +210,8 @@ class StateGovernor:
             m_c = float(d_sc) - self.sc_margin
             w_c = smoothstep(m_c, 0.0, self.sc_band)
 
-        weights = (w_v, w_s, w_c)
+        raw = (w_v, w_s, w_c)
+        weights = tuple(w if on else 1.0 for w, on in zip(raw, self.terms_enabled))
         target = min(weights)
         i = int(np.argmin(weights))
         binding = TERM_NAMES[i] if target < 1.0 else '-'
@@ -202,7 +224,8 @@ class StateGovernor:
             self._w = min(target, self._w + max(dt, 0.0) / self.resume_s)
 
         return GovernorState(w=self._w, target=target, binding=binding,
-                             weights=weights, margins=(m_v, m_s, m_c))
+                             weights=weights, margins=(m_v, m_s, m_c),
+                             raw_weights=raw)
 
     def reset(self, w: float = 1.0) -> None:
         """Force the weight (node restart, perception reset)."""
@@ -214,20 +237,28 @@ class StateGovernor:
         return self._w
 
     def describe(self) -> str:
+        off = [n for n, on in zip(TERM_NAMES, self.terms_enabled) if not on]
         return (f'state governor: qdot_band={self.qdot_band:.3f} rad/s @ '
                 f'{self.envelope_margin:.0%} envelope, sigma>{self.sigma_floor:.3f}'
                 f'+{self.sigma_band:.3f}, d_sc>{self.sc_margin:.3f}'
-                f'+{self.sc_band:.3f} m, resume={self.resume_s:.2f} s')
+                f'+{self.sc_band:.3f} m, resume={self.resume_s:.2f} s'
+                + (f', terms OFF={",".join(off)}' if off else '')
+                + (f', qdot_deadband={self.qdot_deadband:.3f}' if self.qdot_deadband > 0 else ''))
 
 
-def governor_from_params(P, log=None):
+def governor_from_params(P, log=None, shadow: bool = False):
     """Build a :class:`StateGovernor` from the parameter object, or ``None``.
 
     ``None`` when ``state_governor_enabled`` is false, so the caller's
     ``if self._gov is not None`` gate is the only branch and the off path is
     bit-identical to not having the module at all.
+
+    ``shadow=True`` builds it regardless of ``state_governor_enabled``: the
+    SHP-2 diagnostic instance whose output is published but never applied.
+    The per-term switches ``governor_{vel,sing,sc}_enabled`` default to true
+    (absent = the shipped behaviour).
     """
-    if not getattr(P, 'state_governor_enabled', False):
+    if not shadow and not getattr(P, 'state_governor_enabled', False):
         return None
     gov = StateGovernor(
         qdot_band=P.governor_qdot_band,
@@ -237,9 +268,14 @@ def governor_from_params(P, log=None):
         sc_band=P.governor_sc_band,
         resume_s=P.governor_resume_s,
         envelope_margin=P.governor_envelope_margin,
+        terms_enabled=(bool(getattr(P, 'governor_vel_enabled', True)),
+                       bool(getattr(P, 'governor_sing_enabled', True)),
+                       bool(getattr(P, 'governor_sc_enabled', True))),
+        qdot_deadband=float(getattr(P, 'governor_qdot_deadband', 0.0)),
     )
     if log is not None:
-        log.info(gov.describe())
+        log.info(('SHADOW (diagnostic only, not applied) ' if shadow else '')
+                 + gov.describe())
     return gov
 
 

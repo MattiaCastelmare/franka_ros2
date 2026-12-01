@@ -453,6 +453,45 @@ class CBFKinematics:
         self.model = model
         self.data = model.createData()
         self._control_points = {}
+        #: compute_opts o6 (2026-12-01): cache, per frame, what Pinocchio returns for that frame
+        #: (frame Jacobian and its time variation in LOCAL_WORLD_ALIGNED, the frame's angular
+        #: velocity) between two update() calls. Pinocchio recomputes nothing on these getters, so
+        #: the cached arrays are the same numbers; update() empties the cache. Off = no cache.
+        self.frame_cache = False
+        self._fc_J = {}
+        self._fc_D = {}
+        self._fc_w = {}
+
+    def _frame_J(self, frame_id: int) -> np.ndarray:
+        if self.frame_cache:
+            J = self._fc_J.get(frame_id)
+            if J is None:
+                J = self._fc_J[frame_id] = pin.getFrameJacobian(
+                    self.model, self.data, frame_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+            return J
+        return pin.getFrameJacobian(self.model, self.data, frame_id,
+                                    pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+
+    def _frame_D(self, frame_id: int) -> np.ndarray:
+        if self.frame_cache:
+            D = self._fc_D.get(frame_id)
+            if D is None:
+                D = self._fc_D[frame_id] = pin.getFrameJacobianTimeVariation(
+                    self.model, self.data, frame_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+            return D
+        return pin.getFrameJacobianTimeVariation(self.model, self.data, frame_id,
+                                                 pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+
+    def _frame_omega(self, frame_id: int) -> np.ndarray:
+        if self.frame_cache:
+            w = self._fc_w.get(frame_id)
+            if w is None:
+                w = self._fc_w[frame_id] = np.array(pin.getFrameVelocity(
+                    self.model, self.data, frame_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED).angular,
+                    dtype=np.float64, copy=True)   # own the memory: it outlives the Motion
+            return w
+        return pin.getFrameVelocity(self.model, self.data, frame_id,
+                                    pin.ReferenceFrame.LOCAL_WORLD_ALIGNED).angular
 
     def configure_control_points(self, robot_cfg: dict, distance_cfg: dict) -> None:
         """Resolve the geometry and wire labels used by define_control_points.
@@ -496,14 +535,13 @@ class CBFKinematics:
             if with_jdot:
                 return self.point_jacobian(f1, p)
             return self.point_jacobian_pos(f1, p), None
-        rf = pin.ReferenceFrame.LOCAL_WORLD_ALIGNED
-        J0 = pin.getFrameJacobian(self.model, self.data, f0, rf)[:3, :]
-        J1 = pin.getFrameJacobian(self.model, self.data, f1, rf)[:3, :]
+        J0 = self._frame_J(f0)[:3, :]
+        J1 = self._frame_J(f1)[:3, :]
         J = (1.0 - t) * J0 + t * J1
         if not with_jdot:
             return J, None
-        D0 = pin.getFrameJacobianTimeVariation(self.model, self.data, f0, rf)[:3, :]
-        D1 = pin.getFrameJacobianTimeVariation(self.model, self.data, f1, rf)[:3, :]
+        D0 = self._frame_D(f0)[:3, :]
+        D1 = self._frame_D(f1)[:3, :]
         return J, (1.0 - t) * D0 + t * D1
 
     def control_point_position(self, label: str) -> np.ndarray:
@@ -529,6 +567,8 @@ class CBFKinematics:
     def update(self, q: np.ndarray, qdot: np.ndarray,
                with_jdot: bool = True) -> None:
         """Single pass per tick: FK + Jacobians (+ Jdot unless with_jdot=False)."""
+        if self.frame_cache:
+            self._fc_J.clear(); self._fc_D.clear(); self._fc_w.clear()
         pin.forwardKinematics(self.model, self.data, q, qdot)
         pin.computeJointJacobians(self.model, self.data, q)
         if with_jdot:
@@ -551,10 +591,7 @@ class CBFKinematics:
         """Return J_p only, shape (3, nv) — valid after update(with_jdot=False)."""
         oMf = self.data.oMf[frame_id]
         r_cross = _skew(p_world - oMf.translation)
-        J6 = pin.getFrameJacobian(
-            self.model, self.data, frame_id,
-            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED,
-        )
+        J6 = self._frame_J(frame_id)
         return J6[:3, :] - r_cross @ J6[3:, :]
 
     def point_jacobian(
@@ -567,22 +604,13 @@ class CBFKinematics:
         r = p_world - oMf.translation
         r_cross = _skew(r)
 
-        J6 = pin.getFrameJacobian(
-            self.model, self.data, frame_id,
-            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED,
-        )
-        Jdot6 = pin.getFrameJacobianTimeVariation(
-            self.model, self.data, frame_id,
-            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED,
-        )
+        J6 = self._frame_J(frame_id)
+        Jdot6 = self._frame_D(frame_id)
         Jv,  Jw  = J6[:3, :],    J6[3:, :]
         Jvd, Jwd = Jdot6[:3, :], Jdot6[3:, :]
 
         # A fixed local offset rotates in LWA coordinates: rdot = omega × r.
-        omega = pin.getFrameVelocity(
-            self.model, self.data, frame_id,
-            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED,
-        ).angular
+        omega = self._frame_omega(frame_id)
         Jp   = Jv  - r_cross @ Jw
         Jpd  = Jvd - r_cross @ Jwd - _skew(np.cross(omega, r)) @ Jw
         return Jp, Jpd
