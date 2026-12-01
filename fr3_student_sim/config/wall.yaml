@@ -8,3 +8,5 @@ point: [0.62, 0.0, 0.50]  # [m] point on the wall plane
 normal: [-1.0, 0.0, 0.0]    # outward normal towards free space; normalized on loading
 stiffness: 20000.0          # k_e [N/m], active only at positive penetration
 damping: 15.0               # b_e [N s/m], active only while penetrating and compressing
+friction_coefficient: 0.30   # dimensionless sliding friction; set to 0 for a frictionless wall
+friction_velocity_scale: 0.02  # [m/s], smooth transition near zero tangential speed

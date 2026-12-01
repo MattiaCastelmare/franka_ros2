@@ -11,7 +11,7 @@ joint residuals, their detection thresholds, the residual norm and detection tim
 With the FR3 model and wall geometry available, it also compares the estimated
 and simulated normal force. The estimate inverts the observer filter when its
 gain was logged. For a complete first impact with the required observer data,
-``X_force_estimation.png`` compares the simulated force with the two estimates
+``X_force_estimation.png`` compares the simulated normal force with the two estimates
 from the filtered residual and its filter inversion.
 ``X_collision.png`` contains six panels for the first compression-release cycle:
 directional mass, normal velocity, contact force, penetration, normal impulse
@@ -121,7 +121,7 @@ def _invert_observer_filter(run: dict, residual: np.ndarray) -> np.ndarray | Non
 
 
 def _estimate_normal_force(run: dict, joint_torque: np.ndarray) -> np.ndarray | None:
-    """Fit joint_torque = (J_tip.T @ normal) * F_n for a fingertip contact."""
+    """Fit the fingertip force from joint torque and return its normal component."""
     wall = run['meta'].get('wall', {})
     if 'q' not in run or 'normal' not in wall or not wall.get('enabled', True):
         return None
@@ -141,14 +141,21 @@ def _estimate_normal_force(run: dict, joint_torque: np.ndarray) -> np.ndarray | 
         warnings.warn(f'Normal force estimate unavailable: {exc}', stacklevel=2)
         return None
 
-    force = np.full(len(q), np.nan)
+    has_friction = float(wall.get('friction_coefficient', 0.0)) > 0.0
+    normal_force = np.full(len(q), np.nan)
     valid = np.all(np.isfinite(q) & np.isfinite(joint_torque), axis=1)
     for i in np.flatnonzero(valid):
-        torque_per_newton = robot.jacobian_pos(q[i]).T @ normal
+        jacobian_transpose = robot.jacobian_pos(q[i]).T
+        if has_friction:
+            force, _, rank, _ = np.linalg.lstsq(jacobian_transpose, joint_torque[i], rcond=None)
+            if rank == 3:
+                normal_force[i] = normal @ force
+            continue
+        torque_per_newton = jacobian_transpose @ normal
         sensitivity_squared = torque_per_newton @ torque_per_newton
         if sensitivity_squared > 1e-12:
-            force[i] = (torque_per_newton @ joint_torque[i]) / sensitivity_squared
-    return force
+            normal_force[i] = (torque_per_newton @ joint_torque[i]) / sensitivity_squared
+    return normal_force
 
 
 def _observer_figure(run: dict, plt):
@@ -178,11 +185,11 @@ def _observer_figure(run: dict, plt):
     ax[7].set_ylabel('||r|| [N m]')
     if normal_force is not None:
         if 'F_n' in run:
-            ax[8].plot(t, run['F_n'], label='simulated wall force', color='0.35', lw=1.0)
+            ax[8].plot(t, run['F_n'], label='simulated normal force', color='0.35', lw=1.0)
         label = ('estimate from filtered residual' if torque is None
                  else 'estimate with observer filter inversion')
         ax[8].plot(t, normal_force, label=label, color='tab:blue', ls='--', lw=1.2)
-        ax[8].set_ylabel('Force [N]')
+        ax[8].set_ylabel('Normal force [N]')
         handles, _ = ax[8].get_legend_handles_labels()
         labels = (['Simulated'] if 'F_n' in run else [])
         labels.append('Filtered residual' if torque is None else 'Filter inversion')
@@ -246,7 +253,7 @@ def _signal_legend(axis, secondary=None):
 
 
 def _first_impact_force_figure(run: dict, plt):
-    """Compare the two observer estimates with the logged force at first impact."""
+    """Compare the two observer estimates with the logged normal force at first impact."""
     if 'residual' not in run or 'q' not in run:
         return None
     impact = first_impact(run)
@@ -281,7 +288,7 @@ def _first_impact_force_figure(run: dict, plt):
                          'axes.spines.right': False}):
         fig, axis = plt.subplots(figsize=(6.4, 3.05))
         axis.plot(time_ms, impact['normal_force_N'][window], color='0.2', lw=1.7,
-                  label='Simulated force')
+                  label='Simulated normal force')
         axis.plot(time_ms, filtered, color='#D55E00', ls='--', lw=1.5,
                   label='Filtered residual')
         axis.plot(time_ms, corrected, color='#0072B2', lw=1.4, label='Filter inversion')

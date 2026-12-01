@@ -22,7 +22,7 @@ def vector(value, size, name, *, positive=False, nonnegative=False):
 class JointLimits:
     """Position, velocity and torque limits and their braking rates."""
 
-    def __init__(self, params):
+    def __init__(self, params, *, braking=True):
         self.margin = vector(params.get('position_margin', 0.15), 7,
                              'safety.position_margin', positive=True)
         if np.any(self.margin <= 0.05) or np.any(2 * self.margin >= Q_MAX - Q_MIN):
@@ -34,12 +34,13 @@ class JointLimits:
                              'safety.torque_max', positive=True)
         if np.any(self.velocity > DQ_MAX) or np.any(self.torque > TAU_MAX):
             raise ValueError('velocity/torque limits cannot exceed simulator limits')
-        self.position_rate = float(params.get('position_barrier_rate', 8.0))
-        self.velocity_rate = float(params.get('velocity_barrier_rate', 10.0))
-        for name, value in (('position_barrier_rate', self.position_rate),
-                            ('velocity_barrier_rate', self.velocity_rate)):
-            if not np.isfinite(value) or value <= 0:
-                raise ValueError(f'safety.{name} must be positive and finite')
+        if braking:
+            self.position_rate = float(params.get('position_barrier_rate', 8.0))
+            self.velocity_rate = float(params.get('velocity_barrier_rate', 10.0))
+            for name, value in (('position_barrier_rate', self.position_rate),
+                                ('velocity_barrier_rate', self.velocity_rate)):
+                if not np.isfinite(value) or value <= 0:
+                    raise ValueError(f'safety.{name} must be positive and finite')
 
     def braking_bounds(self, q, dq, *, position_buffer=0.0):
         """Bound nominal acceleration using only current position and speed."""

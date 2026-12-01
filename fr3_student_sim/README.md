@@ -207,6 +207,11 @@ shared wall is at x = 0.62 m, with outward normal (-1, 0, 0), stiffness
 20000 N/m and damping 15 N s/m. The reference's maximum overlap of roughly
 20 mm differs from actual penetration under contact force.
 
+The wall also applies sliding friction at the fingertip. `config/wall.yaml`
+sets `friction_coefficient: 0.30` and `friction_velocity_scale: 0.02` m/s,
+which smooths the force near zero sliding speed. Set `friction_coefficient`
+to `0` to reproduce the frictionless wall used in the report's saved runs.
+
 The perpendicular experiments share the initial pose and wall, using the
 straight reference described below instead of the circle.
 
@@ -218,7 +223,7 @@ The active YAML files are:
 | `config/optimized_full_online_qp_circular.yaml` | Online circular tracking and physical return using one QP with joint braking and torque limits. |
 | `config/baseline_perp.yaml`                 | Perpendicular approach speed, ramp, final overlap, braking distance, hold and baseline gains.                                        |
 | `config/optimized_full_online_qp_perp.yaml` | Perpendicular reference, weighted tracking and mass objective, joint braking and torque limits. |
-| `config/wall.yaml`                          | Shared virtual plane and contact stiffness/damping.                                                                                  |
+| `config/wall.yaml`                          | Shared virtual plane, normal stiffness and damping, and sliding friction. |
 | `config/observer.yaml`                      | Observer gain and residual thresholds.                                                                                               |
 | `config/controllers.yaml`                   | Gazebo effort-controller joint list.                                                                                                 |
 
@@ -302,6 +307,22 @@ Position and velocity enter the braking bounds through the current joint
 measurements. In both default configurations, the physical position margin
 checked in the log is 0.06 rad. The circular controller uses a further
 0.09 rad buffer in the braking bounds to start braking sooner.
+
+In either optimized YAML, set `safety.joint_limit_method` to `braking` for
+the existing formulation or `discrete` for
+`methods/discrete_constraints_qp.py`. The default is `braking`.
+The discrete QP bounds the next nominal position and velocity using the same
+0.06 rad operational margin. It also reserves enough travel at the next
+sample to brake at the configured `safety.discrete_braking_deceleration`
+(rad/s²). The supplied values were checked offline against the nominal
+model and torque limits on sampled states for both experiments.
+In Gazebo, the prediction starts when the new torque takes effect, one
+plant step after it is sent. The discrete position reserve
+(`safety.discrete_position_reserve`, 0.001 rad) leaves room for nominal
+prediction error during contact. The braking buffer and barrier rates
+apply only to `braking`. The log records the predicted state and its
+horizon, and `compare_runs` identifies the chosen method.
+See [derivation of the discrete bounds](docs/discrete_qp_braking.md).
 
 | Optimized experiment | Mass gain (N m rad/kg) | Nullspace damping (s^-1) | Mass ramp (s) |
 | --- | ---: | ---: | ---: |

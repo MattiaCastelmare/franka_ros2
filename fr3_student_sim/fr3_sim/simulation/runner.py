@@ -66,6 +66,7 @@ SETTLE_TIMEOUT = 5.0                      # [s] beyond settle_time: start anyway
 #: (k+1, k+2], one sample later than one would assume: measured with the
 #: momentum observer (residual 0.11 instead of 0.49 N m without contact).
 LATENCY_SAMPLES = 1
+PLANT_STEP = 1e-3
 
 
 def _load_yaml(path: str) -> dict:
@@ -137,7 +138,9 @@ class Runner(Node):
         self.t0_sim_ns = None
         self.t_last_ctrl = -np.inf
         self.tau_ctrl = np.zeros(7)
-        self.torque_history = AppliedTorqueHistory(delay=LATENCY_SAMPLES * 1e-3)
+        self.torque_history = AppliedTorqueHistory(delay=LATENCY_SAMPLES * PLANT_STEP)
+        self.ctrl.plant_step = PLANT_STEP
+        self.ctrl.actuator_delay = self.torque_history.delay
         self.last_sample_time = None
         self.last_control_time = None
         self.tau_raw = np.zeros(7)
@@ -180,6 +183,7 @@ class Runner(Node):
             tau_hold = HOLD_KP * (q_ref - q) - HOLD_KD * dq
             self._publish(tau_hold)
             self.torque_history.record(t_sim, tau_hold)
+            self.ctrl.tau_pending = tau_hold
             elapsed = t_sim - self.t_settle0
             err, speed = np.max(np.abs(q - self.q_goal)), np.max(np.abs(dq))
             settled = err < SETTLED_Q and speed < SETTLED_DQ
@@ -260,6 +264,7 @@ class Runner(Node):
         tau_wall = Jc.T @ F
         self._publish(self.tau_ctrl + tau_wall)
         self.torque_history.record(t_sim, self.tau_ctrl)
+        self.ctrl.tau_pending = self.tau_ctrl
         if self.wall.enabled and len(self.rows) % 5 == 0:
             self.hand_depth = body_depth(self.robot, q, self.wall)
             if (not self.hand_warned and self.hand_depth > 0.005
@@ -351,6 +356,8 @@ class Runner(Node):
         meta = {'controller': self.controller_path, 'params': self.params,
                 'wall': {'point': self.wall.point.tolist(), 'normal': self.wall.normal.tolist(),
                          'stiffness': self.wall.stiffness, 'damping': self.wall.damping,
+                          'friction_coefficient': self.wall.friction_coefficient,
+                          'friction_velocity_scale': self.wall.friction_velocity_scale,
                          'enabled': self.wall.enabled},
                 'control_rate': 1.0 / self.dt_ctrl, 'duration': self.duration,
                 'run_time_origin': 'first RUN joint-state sample',
@@ -379,7 +386,7 @@ class Runner(Node):
             if calls else 'no controller updates')
         self.get_logger().info(
             f'saved {self.log_path}  ({len(R)} samples, {t[-1]:.2f} s sim, real-time factor '
-            f'{rtf:.2f}, {controller_summary}, peak wall force {np.max(out["F_n"]):.2f} N)')
+            f'{rtf:.2f}, {controller_summary}, peak normal wall force {np.max(out["F_n"]):.2f} N)')
         if calls:
             self.get_logger().info(
                 f'Controller.update wall time exceeded the nominal real-time period '

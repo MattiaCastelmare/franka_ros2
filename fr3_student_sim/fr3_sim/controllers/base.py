@@ -21,6 +21,9 @@ class StudentController:
     tau_applied  (7,) torque that acted on the robot since your previous update:
                  your commands clipped to TAU_MAX, with the simulator's 1 ms
                  transport delay accounted for. Use it in a momentum observer.
+    tau_pending  (7,) last published actuator torque, excluding wall force.
+    plant_step   [s] simulator integration step (zero for a continuous model).
+    actuator_delay [s] simulated transport delay before a new torque acts.
     log          dict: every entry you put here is saved at each step
                  (scalars or arrays of fixed size) and can be plotted.
     done         set it to True to end the run early (e.g. at first detachment).
@@ -31,6 +34,9 @@ class StudentController:
         self.params = params
         self.dt = dt
         self.tau_applied = np.zeros(7)
+        self.tau_pending = np.zeros(7)
+        self.plant_step = 0.0
+        self.actuator_delay = 0.0
         self.log = {}
         self.done = False
 

@@ -14,7 +14,7 @@ tracking:
   kp_position: 100.0                # [1/s^2] same Cartesian position-error gain as baseline_perp
   kd_position: 20.0                 # [1/s] same Cartesian velocity-error gain as baseline_perp
   nullspace_damping: 12.0           # [1/s] mass-priority tuning before contact at ~0.35 s; see README
-  qp_weight: 1000.0                # relative tracking weight in the single QP
+  qp_weight: 1000               # relative tracking weight in the single QP
   startup_ramp_duration: 0.1        # [s] online mass-gradient ramp; complete before nominal contact (~0.35 s)
 
 mass_minimization:
@@ -22,11 +22,14 @@ mass_minimization:
   direction: [-1.0, 0.0, 0.0]       # fixed world direction; parallel to current wall normal
 
 safety:
-  position_margin: 0.06            # [rad] hard margin used by the joint braking bounds
+  joint_limit_method: discrete      # braking = barrier bounds; discrete = next step with stopping distance
+  position_margin: 0.06            # [rad] operational margin for both methods; simulator stop at 0.05
+  discrete_braking_deceleration: [9, 8, 8, 15, 10, 23, 46]  # [rad/s^2] used only by discrete
+  discrete_position_reserve: 0.001  # [rad] allowance for nominal prediction error
   velocity_max: [2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26]  # [rad/s]
   torque_max: [87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0]    # [N m], command AND nominal motor incl. g
-  position_barrier_rate: 6.0        # [1/s] scale outward speed to remaining joint travel
-  velocity_barrier_rate: 60.0       # [1/s] enforce the resulting speed bounds
+  position_barrier_rate: 6.0        # [1/s] used only by braking
+  velocity_barrier_rate: 60.0       # [1/s] used only by braking
 
 qp:
   eps_abs: 1.0e-6

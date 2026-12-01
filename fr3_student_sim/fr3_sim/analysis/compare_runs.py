@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 
 from fr3_sim.simulation.fr3_model import DQ_MAX, Q_MAX, Q_MIN, TAU_MAX
+from fr3_sim.simulation.wall import DEFAULT_FRICTION_VELOCITY_SCALE
 from fr3_sim.analysis.impact_metrics import first_impact
 from fr3_sim.analysis.timing import timing_metrics
 
@@ -148,6 +149,7 @@ def summarize_run(run):
     configured_torque = _vector_setting(safety.get('torque_max'))
     limits = {
         'scope': 'saved samples only; no guarantee between samples',
+        'joint_limit_method': safety.get('joint_limit_method', 'braking') if single_qp else None,
         'finite_q': q_finite, 'finite_dq': dq_finite,
         'physical_q_min_rad': Q_MIN.tolist(), 'physical_q_max_rad': Q_MAX.tolist(),
         'physical_dq_max_rad_s': DQ_MAX.tolist(),
@@ -324,6 +326,24 @@ def _same(a, b):
     return a == b
 
 
+def _same_wall(a, b):
+    """Compare contact settings while retaining legacy frictionless logs."""
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return _same(a, b)
+    settings = []
+    for wall in (a, b):
+        wall = dict(wall)
+        coefficient = wall.setdefault('friction_coefficient', 0.0)
+        if coefficient == 0.0:
+            # The regularization does not affect a frictionless contact.
+            wall.pop('friction_velocity_scale', None)
+        else:
+            # Match the wall model's default for omitted active-friction scales.
+            wall.setdefault('friction_velocity_scale', DEFAULT_FRICTION_VELOCITY_SCALE)
+        settings.append(wall)
+    return _same(*settings)
+
+
 def _primary_tracking(metadata):
     """Identify recorded tracking settings without guessing historical defaults.
 
@@ -486,7 +506,8 @@ def compare_runs(baseline, candidate, *, entry_speed_tolerance=0.05, mass_reduct
         # custom YAML omitted lap_return and used the adapter's defaults.
         scenario_fields['circular_lap_return'] = (
             'user_lap_returning' in baseline, 'user_lap_returning' in candidate)
-    scenario = {key: {'match': va is not None and vb is not None and _same(va, vb),
+    scenario = {key: {'match': va is not None and vb is not None
+                      and (_same_wall(va, vb) if key == 'wall' else _same(va, vb)),
                       'baseline': va, 'candidate': vb}
                 for key, (va, vb) in scenario_fields.items()}
     same_scenario = all(field['match'] for field in scenario.values())

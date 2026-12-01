@@ -6,6 +6,9 @@ import numpy as np
 from fr3_sim.controllers.base import StudentController
 from fr3_sim.methods.cartesian_tracking import CartesianAccelerationTracking
 from fr3_sim.methods.constrained_qp import QPInfeasibleError, WeightedAccelerationQP
+from fr3_sim.methods.discrete_constraints_qp import (
+    DEFAULT_BRAKING_DECELERATION, DEFAULT_POSITION_RESERVE, DiscreteConstraintsQP,
+)
 from fr3_sim.methods.joint_limits import JointLimits, vector
 from fr3_sim.methods.mass_objective import DirectionalMassObjective
 from fr3_sim.simulation.fr3_model import Q_MAX, Q_MIN
@@ -27,7 +30,7 @@ def gain_ramp(elapsed, duration):
 
 
 class WeightedQPTrackingController(StudentController):
-    """Track a supplied reference with current-state joint braking bounds."""
+    """Track a supplied reference with selectable nominal joint constraints."""
 
     def __init__(self, robot, params, dt, reference, *,
                  default_damping=10.0, default_ramp=0.5, default_mass_gain=0.1):
@@ -52,13 +55,24 @@ class WeightedQPTrackingController(StudentController):
             if not np.isfinite(value) or value < 0:
                 raise ValueError(f'{name} must be finite and nonnegative')
         safety = params.get('safety', {})
-        self.limits = JointLimits(safety)
-        self.braking_buffer = vector(safety.get('braking_buffer', 0.0), 7,
-                                     'safety.braking_buffer', nonnegative=True)
-        if np.any(2 * self.braking_buffer >= self.limits.q_upper - self.limits.q_lower):
-            raise ValueError('safety.braking_buffer must fit within the configured joint range')
-        self.qp = WeightedAccelerationQP(7, params.get('qp', {}),
-                                         tracking_weight=tracking.get('qp_weight', 1000.0))
+        self.joint_limit_method = safety.get('joint_limit_method', 'braking')
+        if self.joint_limit_method not in ('braking', 'discrete'):
+            raise ValueError('safety.joint_limit_method must be braking or discrete')
+        self.limits = JointLimits(safety, braking=self.joint_limit_method == 'braking')
+        qp_settings = params.get('qp', {})
+        tracking_weight = tracking.get('qp_weight', 1000.0)
+        if self.joint_limit_method == 'discrete':
+            self.qp = DiscreteConstraintsQP(
+                self.limits, dt, qp_settings, tracking_weight=tracking_weight,
+                braking_deceleration=safety.get('discrete_braking_deceleration', DEFAULT_BRAKING_DECELERATION),
+                position_reserve=safety.get('discrete_position_reserve', DEFAULT_POSITION_RESERVE),
+            )
+        else:
+            self.braking_buffer = vector(safety.get('braking_buffer', 0.0), 7,
+                                         'safety.braking_buffer', nonnegative=True)
+            if np.any(2 * self.braking_buffer >= self.limits.q_upper - self.limits.q_lower):
+                raise ValueError('safety.braking_buffer must fit within the configured joint range')
+            self.qp = WeightedAccelerationQP(7, qp_settings, tracking_weight=tracking_weight)
         self.failure_damping = vector(params.get('failure_damping', [30, 30, 30, 20, 10, 10, 5]),
                                       7, 'failure_damping', positive=True)
         self.failure_reason = ''
@@ -106,12 +120,27 @@ class WeightedQPTrackingController(StudentController):
         if gains.q_posture is not None:
             preference += gains.posture * (N @ (gains.q_posture - q))
 
-        lower, upper = self.limits.braking_bounds(q, dq, position_buffer=self.braking_buffer)
+        constraint_q, constraint_dq = q, dq
+        if self.joint_limit_method == 'discrete' and self.actuator_delay > 0.0:
+            delay = self.actuator_delay
+            pending_acceleration = M_inv @ (self.tau_pending - c)
+            constraint_dq = dq + delay * pending_acceleration
+            constraint_q = q + delay * dq + 0.5 * delay * (delay + self.plant_step) * pending_acceleration
+            M = self.robot.mass_matrix(constraint_q)
+            c = self.robot.coriolis(constraint_q, constraint_dq)
+            gravity = self.robot.gravity(constraint_q)
+
         # Limit the published torque and the nominal motor torque including gravity.
         halfwidth = self.limits.torque - 0.5 * np.abs(gravity)
         if np.any(halfwidth <= 0):
             raise QPInfeasibleError('no nonzero-width command/motor torque intersection')
+        lower = upper = None
         try:
+            if self.joint_limit_method == 'discrete':
+                lower, upper = self.qp.acceleration_bounds(constraint_q, constraint_dq,
+                                                           plant_step=self.plant_step)
+            else:
+                lower, upper = self.limits.braking_bounds(q, dq, position_buffer=self.braking_buffer)
             result = self.qp.solve(J, target, preference, M, c + 0.5 * gravity,
                                    lower, upper, halfwidth)
         except QPInfeasibleError as exc:
@@ -119,8 +148,10 @@ class WeightedQPTrackingController(StudentController):
             self.done = True
             tau = np.clip(-self.failure_damping * dq + 0.5 * gravity, -halfwidth, halfwidth)
             tau -= 0.5 * gravity
-            u = M_inv @ (tau - c)
+            u = np.linalg.solve(M, tau - c)
             status, iterations, milliseconds, violation = -1, 0, 0.0, np.nan
+            if lower is None:
+                lower = upper = np.full(7, np.nan)
         else:
             u = result.acceleration
             tau = M @ u + c
@@ -139,4 +170,11 @@ class WeightedQPTrackingController(StudentController):
             'qp_status': status, 'qp_iterations': iterations, 'qp_ms': milliseconds,
             'qp_constraint_violation': violation,
         }
+        if self.joint_limit_method == 'discrete':
+            position_step = 0.5 * self.dt * (self.dt + self.plant_step)
+            self.log.update({
+                'constraint_horizon_s': self.actuator_delay + self.dt,
+                'q_next_predicted': constraint_q + self.dt * constraint_dq + position_step * u,
+                'dq_next_predicted': constraint_dq + self.dt * u,
+            })
         return tau
