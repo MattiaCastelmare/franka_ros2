@@ -25,6 +25,7 @@ from launch.events import Shutdown
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from fr3_sim.controllers.loading import default_task_config, resolve_controller_path
+from fr3_sim.methods.circle_reference import CircleReference
 
 PKG = 'fr3_student_sim'
 QUIET = {'stdout': 'log', 'stderr': 'log'}     # helper processes: ~/.ros/log only
@@ -42,7 +43,7 @@ ARGS = {
     'observer_config': ('', 'Observer gain and residual thresholds YAML '
                             '(empty = config/observer.yaml)'),
     'stop_at_detachment': ('false', 'End the run when the tool first leaves the wall'),
-    'duration': ('20.0', '[s] run length after the settle phase'),
+    'duration': ('', '[s] maximum run length after settling; empty = circular reference duration, otherwise 20'),
     'control_rate': ('1000.0', '[Hz] how often Controller.update is called (<= 1000)'),
     'gui': ('true', 'Open the Gazebo window'),
     'log_dir': ('', 'Where the .npz logs go (empty = runs/ in the fr3_student_sim source folder)'),
@@ -145,6 +146,13 @@ def _launch(context):
     observer_cfg = a['observer_config'] or os.path.join(share, 'config', 'observer.yaml')
     with open(task_cfg) as f:
         task = yaml.safe_load(f) or {}
+    duration = float(a['duration'] or 20.0)
+    if not a['duration'] and os.path.basename(controller) in ('baseline.py', 'optimized_full_online_qp_circular.py'):
+        circle = task.get('circle', {})
+        reference = CircleReference(np.zeros(3), radius=circle.get('radius', 0.04),
+                                    period=circle.get('period', 4.0), ramp=circle.get('ramp', 1.0),
+                                    laps=circle.get('laps', 2))
+        duration = reference.end_time
     with open(wall_cfg) as f:
         wall = yaml.safe_load(f) or {}
     q0 = [float(v) for v in task.get('initial_q', [0, -0.785, 0, -2.356, 0, 1.571, 0.785])]
@@ -200,7 +208,7 @@ def _launch(context):
                      'task_config': task_cfg, 'wall_config': wall_cfg,
                      'wall_enabled': on('wall'),
                      'observer_enabled': on('observer'), 'observer_config': observer_cfg,
-                     'stop_at_detachment': on('stop_at_detachment'), 'duration': float(a['duration']),
+                     'stop_at_detachment': on('stop_at_detachment'), 'duration': duration,
                      'control_rate': float(a['control_rate']),
                      'real_time_factor': float(a['real_time_factor']),
                      'log_dir': a['log_dir'] or runs_dir(),

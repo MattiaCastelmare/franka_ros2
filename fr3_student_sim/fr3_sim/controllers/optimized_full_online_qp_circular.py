@@ -1,20 +1,15 @@
-"""Online mass descent for one circle, then a physical return to initial_q."""
+"""Continuous circular tracking with online mass reduction for two laps."""
 from __future__ import annotations
 
 import numpy as np
 
-from fr3_sim.controllers.weighted_qp_tracking import (
-    TrackingGains, WeightedQPTrackingController, gain_ramp,
-)
-from fr3_sim.methods.circle_reference import CircleReference, CircularLapReference
+from fr3_sim.controllers.weighted_qp_tracking import WeightedQPTrackingController
+from fr3_sim.methods.circle_reference import CircleReference
 from fr3_sim.methods.joint_limits import vector
 
 
 class Controller(WeightedQPTrackingController):
-    """Alternate a pure online circle and a constrained return to initial_q.
-
-    Both phases use the same QP with joint braking and torque limits.
-    """
+    """Track consecutive circles using one constrained QP at each update."""
 
     def __init__(self, robot, params, dt):
         online_params = dict(params)
@@ -36,44 +31,17 @@ class Controller(WeightedQPTrackingController):
         reference = CircleReference(robot.position(params['initial_q']),
                                     radius=circle.get('radius', 0.04),
                                     period=circle.get('period', 4.0),
-                                    ramp=circle.get('ramp', 1.0))
+                                    ramp=circle.get('ramp', 1.0),
+                                    laps=circle.get('laps', 2))
         super().__init__(robot, online_params, dt, reference)
-        self.q0 = vector(params['initial_q'], 7, 'initial_q')
-        if np.any(self.q0 < self.limits.q_lower) or np.any(self.q0 > self.limits.q_upper):
+        q0 = vector(params['initial_q'], 7, 'initial_q')
+        if np.any(q0 < self.limits.q_lower) or np.any(q0 > self.limits.q_upper):
             raise ValueError('initial_q must respect configured hard position margins')
-        options = circle.get('lap_return', {})
-        self.reference = CircularLapReference(self.reference, self.q0, options)
-        self._return_damping = 2.0 * np.sqrt(self.reference.posture_gain)
-
-    @property
-    def lap_index(self):
-        return self.reference.lap_index
 
     def update(self, t, q, dq):
-        reference = self.reference
-        reference.advance(t, q, dq)
-
-        elapsed = float(t) - reference.started_at
-        tracking = self._tracking_gains
-        return_damping = self._return_damping
-        if reference.returning:
-            scale = gain_ramp(elapsed, reference.transition_duration)
-            gains = TrackingGains(
-                mass=(1.0 - scale) * tracking.mass,
-                damping=tracking.damping + scale * (return_damping - tracking.damping),
-                posture=scale * reference.posture_gain,
-                q_posture=self.q0,
-            )
-        else:
-            scale = gain_ramp(elapsed, self.startup_ramp_duration)
-            damping = (tracking.damping if self.lap_index == 1 else
-                       return_damping + scale * (tracking.damping - return_damping))
-            gains = TrackingGains(scale * tracking.mass, damping)
-
-        self._active_gains = gains
-        tau = self._update_with_gains(t, q, dq, gains, scale)
-        if reference.failure_reason and not self.done:
-            self.failure_reason = reference.failure_reason
+        tau = super().update(t, q, dq)
+        complete = not self.done and t >= self.reference.end_time - 1e-12
+        self.log['trial_complete'] = float(complete)
+        if complete:
             self.done = True
-        self.log.update(reference.diagnostics(t))
         return tau

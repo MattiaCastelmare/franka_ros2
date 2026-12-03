@@ -293,14 +293,17 @@ def summarize_run(run):
     full_duration = (requested is not None and np.isfinite(requested)
                      and stop_reason == 'duration reached' and t[-1] >= requested - 1e-6)
     trial_complete = _array(run, 'user_trial_complete')
-    # Finite approaches deliberately finish before the launch-duration cap.
-    # An explicit endpoint/hold flag distinguishes normal completion from an
-    # early QP failure; older logs without this flag remain unconfirmed.
-    scheduled_complete = (_controller_name(meta) in _PERP_CONTROLLERS
+    # Finite approaches and circular trials can finish before the launch cap.
+    # Their explicit completion flag distinguishes this from early failures.
+    scheduled_complete = (_controller_name(meta) in _PERP_CONTROLLERS + (
+                              'baseline.py', 'optimized_full_online_qp_circular.py')
                           and stop_reason == 'controller set done'
                           and trial_complete is not None
                           and np.isfinite(trial_complete[-1])
                           and trial_complete[-1] >= 0.5)
+    full_duration = bool(full_duration or (
+        scheduled_complete and requested is not None and np.isfinite(requested)
+        and t[-1] >= requested - 1e-6))
     timing = timing_metrics(run) if 'ctrl_ms' in run else {'unavailable': 'ctrl_ms not logged'}
     wc = _array(run, 'wall_clock')
     timing['real_time_factor_measured'] = ((t[-1] - t[0]) / (wc[-1] - wc[0])
@@ -537,7 +540,7 @@ def compare_runs(baseline, candidate, *, entry_speed_tolerance=0.05, mass_reduct
     checks['same_primary_tracking'] = primary_tracking['same'] is True
     for label, summary in summaries.items():
         limits = summary['limits']
-        if _controller_name(summary) in _PERP_CONTROLLERS:
+        if _controller_name(summary) in _PERP_CONTROLLERS or summary['scheduled_trial_complete']:
             checks[label + '_run_completed'] = summary['run_completed']
         else:
             checks[label + '_full_duration'] = summary['full_duration_reached']

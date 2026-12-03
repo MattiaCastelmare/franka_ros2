@@ -93,7 +93,7 @@ u_{\mathrm{pref},k}=J_{M,k}^{\#} b_k
         - M_k^{-1} k_m N_k^{\mathsf T}\nabla_q m_n.
 $$
 
-Durante il rientro circolare si aggiunge il richiamo $k_{q,R}N_k(q_0-q_k)$ verso la posa iniziale $q_0$, con guadagno posturale $k_{q,R}$.
+Il circolare optimized segue due giri consecutivi. Con periodo di $2\,\mathrm{s}$ e rampa iniziale di $1\,\mathrm{s}$, la prova dura $4{,}5\,\mathrm{s}$.
 
 Il QP penalizza sia l'errore di tracking sia la distanza dalla preferenza. Il peso $w$ regola l'importanza relativa del tracking e $\lVert\cdot\rVert_2$ indica la norma euclidea. I moduli e i limiti sui vettori si applicano giunto per giunto
 
@@ -252,7 +252,7 @@ Penalizzare $\|\eta_k\|_2^2$ significa quindi cercare di conservare la dinamica 
 
 ### Cosa cambia quando intervengono i vincoli
 
-La preferenza $u_{\mathrm{pref},k}$ combina il tracking con lo smorzamento e la riduzione della massa efficace. Nel rientro circolare include anche il richiamo posturale. Nel modello del §1, i contributi secondari agiscono nel *null space* e vale $J_k u_{\mathrm{pref},k}=b_k$. Se la preferenza rispetta tutti i vincoli, il QP la sceglie perché entrambi i termini del costo valgono zero.
+La preferenza $u_{\mathrm{pref},k}$ combina il tracking con lo smorzamento e la riduzione della massa efficace. Nel modello del §1, i contributi secondari agiscono nel *null space* e vale $J_k u_{\mathrm{pref},k}=b_k$. Se la preferenza rispetta tutti i vincoli, il QP la sceglie perché entrambi i termini del costo valgono zero.
 
 Quando occorre correggere la preferenza, poniamo $\Delta u=u_k-u_{\mathrm{pref},k}$. Il costo si può riscrivere come
 

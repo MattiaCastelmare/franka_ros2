@@ -10,7 +10,7 @@ import numpy as np
 from fr3_sim.controllers.base import StudentController
 
 from fr3_sim.methods.cartesian_tracking import CartesianAccelerationTracking
-from fr3_sim.methods.circle_reference import CircleReference, CircularLapReference
+from fr3_sim.methods.circle_reference import CircleReference
 
 
 class PositionTrackingController(StudentController):
@@ -34,6 +34,7 @@ class PositionTrackingController(StudentController):
             radius=circle.get('radius', 0.04),
             period=circle.get('period', 4.0),
             ramp=circle.get('ramp', 1.0),
+            laps=circle.get('laps', 2),
         )
 
     def update(self, t, q, dq):
@@ -58,7 +59,7 @@ class PositionTrackingController(StudentController):
             'v_ref': v_ref.copy(),
             'a_ref': a_ref.copy(),
         }
-        if isinstance(self.reference, (CircleReference, CircularLapReference)):
+        if isinstance(self.reference, CircleReference):
             self.log['circle_center'] = self.reference.center.copy()
         self.log.update({
             'p_initial': self.p_initial.copy(),

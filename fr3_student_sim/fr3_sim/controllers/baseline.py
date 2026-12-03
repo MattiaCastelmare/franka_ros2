@@ -8,7 +8,7 @@ N = I - J_pinv @ J. Gravity is compensated by the simulator.
 import numpy as np
 
 from fr3_sim.controllers.circle_tracking import DampedTrackingController as DampedCircleController
-from fr3_sim.methods.circle_reference import CircleReference, CircularLapReference
+from fr3_sim.methods.circle_reference import CircleReference
 
 
 class Controller(DampedCircleController):
@@ -26,10 +26,6 @@ class Controller(DampedCircleController):
         # The parent already validates an explicit kd_nullspace. Only the
         # baseline's default differs: 10 [1/s], rather than the damping variant's 4.
         self.kd_nullspace = float(tracking.get('kd_nullspace', 10.0))
-        if isinstance(self.reference, CircleReference):
-            options = params.get('circle', {}).get('lap_return')
-            if options is not None:
-                self.reference = CircularLapReference(self.reference, self.q0, options)
 
     def _nullspace_acceleration(self, q, N, dq_null):
         qdd_damping = super()._nullspace_acceleration(q, N, dq_null)
@@ -37,13 +33,9 @@ class Controller(DampedCircleController):
         return qdd_damping + qdd_posture
 
     def update(self, t, q, dq):
-        reference = self.reference
-        if isinstance(reference, CircularLapReference):
-            reference.advance(t, q, dq)
         torque = super().update(t, q, dq)
-        if isinstance(reference, CircularLapReference):
-            self.log.update(reference.diagnostics(t))
-            if reference.failure_reason:
-                self.failure_reason = reference.failure_reason
-                self.done = True
+        if isinstance(self.reference, CircleReference):
+            complete = t >= self.reference.end_time - 1e-12
+            self.log['trial_complete'] = float(complete)
+            self.done = complete
         return torque

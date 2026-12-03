@@ -6,8 +6,8 @@ position of `fr3_fingertip`; gripper orientation remains free.
 
 | Experiment                                                         | Controller in `fr3_sim/controllers/` | Configuration                                 |
 | ------------------------------------------------------------------ | -------------------------------------- | --------------------------------------------- |
-| Circular tracking with nullspace posture feedback and scheduled returns | `baseline.py`                        | `config/circle_tracking_baseline.yaml`      |
-| Circular full-online mass reduction with one QP and scheduled returns | `optimized_full_online_qp_circular.py`  | `config/optimized_full_online_qp_circular.yaml` |
+| Circular tracking with nullspace posture feedback | `baseline.py`                        | `config/circle_tracking_baseline.yaml`      |
+| Circular full-online mass reduction with one QP | `optimized_full_online_qp_circular.py`  | `config/optimized_full_online_qp_circular.yaml` |
 | Perpendicular approach with the baseline control law               | `baseline_perp.py`                   | `config/baseline_perp.yaml`                 |
 | Perpendicular full-online mass reduction with one QP                | `optimized_full_online_qp_perp.py`  | `config/optimized_full_online_qp_perp.yaml` |
 
@@ -43,9 +43,8 @@ controller hierarchy is in `controllers/circle_tracking.py`. All four controller
 use the primary feedback in `methods/cartesian_tracking.py`. The single-QP
 controller law is shared through `controllers/weighted_qp_tracking.py`.
 `controllers/optimized_full_online_qp_circular.py` uses online mass descent
-during each circle and returns physically to `initial_q` between laps,
-using `CircularLapReference` and the single-QP update shared with
-`controllers/optimized_full_online_qp_perp.py`.
+over two continuous laps, using `CircleReference` and the single-QP update
+shared with `controllers/optimized_full_online_qp_perp.py`.
 Numerical helpers remain in `methods/`.
 `simulation/fr3_model.py` wraps Pinocchio, while
 `simulation/runner.py` connects controllers to Gazebo.
@@ -86,7 +85,7 @@ ros2 launch fr3_student_sim student.launch.py \
   run_name:=circle_baseline \
   log_dir:=/ros2_ws/src/fr3_student_sim/runs \
   wall:=true observer:=true stop_at_detachment:=false \
-  control_rate:=1000 real_time_factor:=0.20 duration:=20
+  control_rate:=1000 real_time_factor:=0.20 duration:=4.5
 ```
 
 Circular full-online QP
@@ -98,12 +97,11 @@ ros2 launch fr3_student_sim student.launch.py \
   run_name:=optimized_full_online_qp_circular \
   log_dir:=/ros2_ws/src/fr3_student_sim/runs \
   wall:=true observer:=true stop_at_detachment:=false \
-  control_rate:=1000 real_time_factor:=0.20 duration:=20
+  control_rate:=1000 real_time_factor:=0.20 duration:=4.5
 ```
 
-This variant has no posture attraction during tracking. After each complete
-circle it pauses to return physically to `initial_q`, then restarts the
-reference and mass ramps. The return time is included in the 20 s run.
+The circular controllers complete two continuous laps. The reference ramp
+runs once at startup, and the optimized mass ramp runs once at startup.
 The observer can be enabled to record collision detection.
 
 Use real-time factor 0.20 for all experiments to give the controller more wall-clock time
@@ -113,7 +111,7 @@ receipt of every sample or QP feasibility. Add `gui:=false` to both members
 of a pair for headless runs. Keep the rate and trajectory settings unchanged
 when comparing real-time factors.
 
-The circle commands request up to 20 simulated seconds in RUN, after settling.
+The circle commands request 4.5 simulated seconds in RUN, after settling.
 Existing safety stops, controller termination, exceptions or `Ctrl+C` can end
 a run earlier. Logs use the selected run-name prefix. In each new shell,
 source `/ros2_ws/install/setup.bash`.
@@ -157,8 +155,11 @@ collision detection independently of the controller. The distinct log prefix
 identifies these runs in the plot and comparison commands.
 
 Launch defaults to baseline. Omitting `task_config` selects the matching
-controller YAML; the launch defaults themselves remain
-1000 Hz, real-time factor 0.5 and duration 20 s.
+controller YAML. The launch defaults are 1000 Hz and real-time factor 0.5.
+When `duration` is omitted, circular runs use the configured lap completion
+time and other runs use a 20 s upper bound. An explicit shorter duration can
+truncate a circular run. With a longer duration, the circular controller
+still ends the run when the requested laps are complete.
 
 The four built-in selectors are listed in the table above. An absolute custom
 controller-file path is also supported.
@@ -197,7 +198,7 @@ ros2 run fr3_student_sim plot_run "$(ls -t runs/optimized_full_online_qp_perp_*.
 
 These patterns accept run-name suffixes such as `_tracking_check`. Check
 `duration_s` and `stop_reason` before using a log for comparison. A short
-circular tracking check cannot replace a full 20 s run.
+circular tracking check cannot replace a complete two-lap run.
 ## Controllers and configuration
 
 The circular experiments share the same initial pose, a vertical x-z circle of
@@ -219,8 +220,8 @@ The active YAML files are:
 
 | File                                          | Role                                                                                                                                 |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `config/circle_tracking_baseline.yaml`      | Baseline initial pose, circle, scheduled return, Cartesian and nullspace gains.                                                      |
-| `config/optimized_full_online_qp_circular.yaml` | Online circular tracking and physical return using one QP with joint braking and torque limits. |
+| `config/circle_tracking_baseline.yaml`      | Baseline initial pose, continuous circle, lap count, Cartesian and nullspace gains.                                                      |
+| `config/optimized_full_online_qp_circular.yaml` | Online circular tracking, lap count and one QP with joint and torque limits. |
 | `config/baseline_perp.yaml`                 | Perpendicular approach speed, ramp, final overlap, braking distance, hold and baseline gains.                                        |
 | `config/optimized_full_online_qp_perp.yaml` | Perpendicular reference, weighted tracking and mass objective, joint braking and torque limits. |
 | `config/wall.yaml`                          | Shared virtual plane, normal stiffness and damping, and sliding friction. |
@@ -289,9 +290,7 @@ nullspace projector. The optimized controllers use the mass-weighted
 pseudoinverse `Jbar` and its nullspace projector `N = I - Jbar @ J`.
 Each update computes the directional effective mass and its analytical
 gradient at the measured configuration. The projected gradient torque
-and nullspace damping set the joint-acceleration preference. During
-the circular RETURN, the preference also includes projected attraction
-towards `initial_q`.
+and nullspace damping set the joint-acceleration preference.
 
 The solver in `controllers/weighted_qp_tracking.py` chooses the actuator
 acceleration `u` by minimizing
@@ -337,41 +336,19 @@ check the measured entry speeds.
 ### Circular full-online controller
 
 `optimized_full_online_qp_circular.py` uses one weighted QP in each update of
-both phases. During tracking it follows one complete `CircleReference`
-revolution with online mass gain 2, nullspace damping 24 s^-1 and no posture
-attraction, even if a custom YAML supplies `tracking.posture_gain` or
-`q_posture_ref`. Cartesian gains remain 100/20. No offline optimizer is used.
+continuous circular tracking with online mass gain 2 and nullspace damping
+24 s^-1. The reference uses the same radius, period and startup ramp as the
+baseline. The optimized controller's secondary objectives are mass descent
+and damping. The baseline uses its usual projected posture feedback and
+damping throughout. Cartesian gains are 100/20 in both.
 
-The default circular baseline and full-online controllers share the same
-return reference. At the end of a revolution, a 0.20 s quintic transition
-joins the current position, velocity and acceleration to the starting point
-at rest. The reference then holds that point as the joints move towards
-`initial_q`. The baseline keeps its posture feedback and damping throughout.
-In the full-online controller the mass term fades out during the transition,
-and return attraction and damping blend to 25 s^-2 and 10 s^-1.
-
-Both default configurations set `circle.lap_return.duration` to 2.0 s,
-including braking. The 2.5 s revolution and 2.0 s return define a common
-4.5 s schedule on the simulation clock. At each scheduled restart, every
-joint must be within 0.001 rad of `initial_q` with speed at most 0.005 rad/s.
-If the arm is outside those tolerances at the scheduled restart, the trial
-ends with a recorded reason. For a custom `lap_return` without `duration`,
-the restart occurs once the joints settle, subject to `timeout`.
-
-The reference restarts on its local phase clock, with the same QP solver
-instance across laps. The optional observer runs on the absolute RUN clock
-for detection. The 1 s circle ramp
-and 0.10 s mass/damping ramp restart on each lap. Return attraction ramps
-over the 0.20 s braking transition. The QP uses joint braking bounds from
-the measured position and velocity and enforces torque limits in both phases.
-The existing 0.15 rad preventive clearance is used by the braking bounds,
-with a 0.09 rad buffer above the 0.06 rad hard position margin.
-
-`user_lap_index`, `user_lap_returning`, `user_lap_time`, `user_q0_error` and
-`user_q0_speed` record the schedule and return criteria. The shared schedule
-aligns the approaches across laps. Actual contact times and recontacts depend
-on the measured motion and contact response. The comparison checks the
-recorded circle settings and lap-phase diagnostics.
+Both YAMLs set `circle.laps` to 2. With the default 2 s cruise period and
+1 s startup ramp, the first lap ends at 2.5 s and the second at 4.5 s.
+The reference and optimized mass ramps run once, at the beginning of the
+trial. The angular phase continues through the end of the first lap.
+The controller ends the trial after the configured number of complete
+reference revolutions. Contact times and recontacts depend on the measured
+motion and contact response.
 
 ## Runtime and collision monitoring
 
@@ -494,7 +471,7 @@ These commands also accept run-name suffixes such as `_tracking_check`.
 They select the most recently modified file in each family, not an
 automatically matched pair. Inspect each report's `log_path`,
 `configured_duration_s`, `duration_s`, `stop_reason` and recorded scenario;
-for the full circular experiment, both configured durations must be 20 s.
+for the default two-lap circular experiment, both configured durations are 4.5 s.
 Replace the two quoted selections with explicit filenames when choosing a
 specific pair. Missing inputs produce a CLI error before any log is loaded
 or report written.
@@ -575,7 +552,7 @@ in `Controller.update` timing.
 | `task_config`                      | Matching controller YAML           | Override the selected task.                                                                                |
 | `wall`, `observer`               | `true`                           | Enable the wall and collision observer. The observer is optional for the baselines and single-QP variants.  |
 | `wall_config`, `observer_config` | Shared YAML files                  | Override wall or observer parameters.                                                                      |
-| `duration`                         | `20.0`                           | Maximum RUN duration in simulated seconds.                                                                 |
+| `duration`                         | Circular reference end time, otherwise `20.0` | Maximum RUN duration in simulated seconds. |
 | `stop_at_detachment`               | `false`                          | Optionally end at first wall detachment.                                                                   |
 | `control_rate`                     | `1000`                           | Nominal controller frequency in simulated Hz.                                                              |
 | `real_time_factor`                 | `0.5`                            | Requested simulation speed; use 0.20 for all experiments.                                                   |

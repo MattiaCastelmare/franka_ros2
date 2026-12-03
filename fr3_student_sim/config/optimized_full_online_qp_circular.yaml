@@ -1,26 +1,20 @@
 # Controller: fr3_sim/controllers/optimized_full_online_qp_circular.py
-# Online mass descent during each circle, then a physical return to initial_q.
-# Both phases use a single QP with joint braking and torque limits.
+# Online mass descent during two consecutive circular laps.
+# Each update uses a single QP with joint and torque limits.
 initial_q: [0.0, -0.1517, 0.0, -2.6105, 0.0, 4.0295, 0.785]
 
 circle:
   radius: 0.04                      # [m] same circle as the circular baseline
   period: 2.0                       # [s]
   ramp: 1.0                         # [s] reference startup, distinct from the mass ramp
-  lap_return:
-    transition_duration: 0.2        # [s] smooth braking and mass/posture/damping handover
-    posture_gain: 25.0              # [1/s^2] only during return; damping = 2*sqrt(gain)
-    position_tolerance: 0.001        # [rad] maximum joint error before restarting
-    velocity_tolerance: 0.005        # [rad/s] maximum joint speed before restarting
-    timeout: 5.0                    # [s] stop if the return does not settle
-    duration: 2.0                   # [s] fixed restart schedule shared with the baseline
+  laps: 2                           # consecutive revolutions; 4.5 s including startup
 
 tracking:
   kp_position: 100.0                # [1/s^2] same Cartesian gain as the baseline
   kd_position: 20.0                 # [1/s] same Cartesian gain as the baseline
   nullspace_damping: 24.0           # [1/s], secondary acceleration target
   qp_weight: 1000                # relative tracking weight in the single QP
-  startup_ramp_duration: 0.1        # [s] mass/damping ramp on each tracking restart
+  startup_ramp_duration: 0.1        # [s] mass-gradient ramp at the start of the run
 
 mass_minimization:
   gain: 2.0                         # [N m rad/kg], analytical gradient evaluated online
