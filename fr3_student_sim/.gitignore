@@ -8,6 +8,13 @@ test/
 docs/report_assets/
 docs/build_report.py
 
+# File ausiliari generati da LaTeX per il report
+/docs/FR3_report/report.aux
+/docs/FR3_report/report.log
+/docs/FR3_report/report.out
+/docs/FR3_report/report.synctex.gz
+/docs/FR3_report/report.toc
+
 # Ambiente locale, asset intermedi e collaudi della presentazione
 /presentation/*
 !/presentation/output/
