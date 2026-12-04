@@ -43,17 +43,18 @@ The target is a reduction of at least 30\% in effective mass immediately before 
 
 \section{Robot dynamics, contact and effective mass}
 \subsection{Joint dynamics and fingertip kinematics}
+\label{sec:joint-dynamics}
 Let $q, \dot{q}, \ddot{q} \in \mathbb{R}^{7}$ be the joint
 position, velocity and acceleration vectors, respectively.
 The nominal rigid-body dynamics are
 \begin{equation}
     M(q)\ddot{q} + C(q,\dot{q})\dot{q} + g(q)
-    = \tau_a + \tau_{\mathrm{ext}},
+    = \tau + \tau_{\mathrm{ext}},
 \end{equation}
 where $M(q)$ is the symmetric positive-definite joint inertia
 matrix, $C(q,\dot{q})\dot{q}$ contains the Coriolis and
 centrifugal terms, $g(q)$ is the gravity torque vector,
-$\tau_a$ is the motor torque vector, and
+$\tau$ is the applied motor torque vector, and
 $\tau_{\mathrm{ext}}$ is the joint torque vector due to
 external contact.
 
@@ -71,33 +72,14 @@ symbols of the first kind, namely
 With this choice, the following structural property holds:
 \begin{equation}
     \dot{M}(q) = C(q,\dot{q}) + C^T(q,\dot{q}).
+    \label{eq:inertia-identity}
 \end{equation}
 In the following, we use
 $c(q,\dot{q}) = C(q,\dot{q})\dot{q}$.
 
-In the Gazebo simulation, gravity compensation is provided
-by the Franka plugin. Given the desired motor torque
-$\tau_a^{\mathrm{des}}$, the controller computes the joint torque
-command excluding gravity compensation,
-\begin{equation}
-    \tau_{\mathrm{cmd}}
-    = \tau_a^{\mathrm{des}} - g(q).
-\end{equation}
-The applied joint torque command $\tau_c$ is obtained after
-enforcing the torque saturation limits:
-\begin{equation}
-    \tau_c = \operatorname{sat}(\tau_{\mathrm{cmd}}).
-\end{equation}
-Consequently, the total motor torque is
-$\tau_a = g(q) + \tau_c$, and the robot dynamics become
-\begin{equation}
-    M(q)\ddot{q} + c(q,\dot{q})
-    = \tau_c + \tau_{\mathrm{ext}}.
-\end{equation}
-
-On the real robot, the Franka Control Interface also adds
-gravity compensation to user torque commands
-\cite{franka-fci}.
+We denote the desired total motor torque by $\tau_d$. Both $\tau_d$
+and the applied torque $\tau$ include gravity. When the request is
+applied without saturation, $\tau=\tau_d$.
 
 The fingertip position is $p(q) \in \mathbb{R}^{3}$,
 expressed in the fixed robot base frame. Its translational
@@ -291,19 +273,8 @@ The generalized momentum of the robot is defined as
     \boldsymbol{M}(\boldsymbol{q})\dot{\boldsymbol{q}}.
 \end{equation}
 
-Since the matrix $\boldsymbol{C}(\boldsymbol{q},
-\dot{\boldsymbol{q}})$ is defined using the Christoffel
-symbols, the following structural property holds:
-\begin{equation}
-    \dot{\boldsymbol{M}}(\boldsymbol{q})
-    =
-    \boldsymbol{C}(\boldsymbol{q},\dot{\boldsymbol{q}})
-    +
-    \boldsymbol{C}^{T}(\boldsymbol{q},\dot{\boldsymbol{q}}).
-\end{equation}
-
-By differentiating the generalized momentum and substituting
-the robot dynamic model, one obtains
+Differentiating the generalized momentum and using the robot
+dynamics together with equation~\eqref{eq:inertia-identity} gives
 \begin{equation}
 \begin{aligned}
     \dot{\boldsymbol{\pi}}
@@ -313,7 +284,7 @@ the robot dynamic model, one obtains
     \boldsymbol{M}(\boldsymbol{q})\ddot{\boldsymbol{q}}
     \\
     &=
-    \boldsymbol{\tau}_a
+    \boldsymbol{\tau}
     - \boldsymbol{g}(\boldsymbol{q})
     + \boldsymbol{C}^{T}(\boldsymbol{q},
     \dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
@@ -327,7 +298,7 @@ $\boldsymbol{r}$ according to
 \begin{equation}
     \dot{\hat{\boldsymbol{\pi}}}
     =
-    \boldsymbol{\tau}_a
+    \boldsymbol{\tau}
     - \boldsymbol{g}(\boldsymbol{q})
     + \boldsymbol{C}^{T}(\boldsymbol{q},
     \dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
@@ -362,24 +333,6 @@ the nominal robot dynamic model, and the applied
 motor torque. No measurement of joint accelerations
 or external contact forces is required.
 
-In the gravity-compensated implementation, the applied
-motor torque satisfies
-\begin{equation}
-    \boldsymbol{\tau}_a
-    =
-    \boldsymbol{g}(\boldsymbol{q})
-    + \boldsymbol{\tau}_c.
-\end{equation}
-Consequently, the observer dynamics can be written as
-\begin{equation}
-    \dot{\hat{\boldsymbol{\pi}}}
-    =
-    \boldsymbol{\tau}_c
-    + \boldsymbol{C}^{T}(\boldsymbol{q},
-    \dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
-    + \boldsymbol{r}.
-\end{equation}
-
 Under the assumption of an exact dynamic model and
 knowledge of the applied motor torque, the residual
 dynamics are obtained as
@@ -400,6 +353,7 @@ dynamics are obtained as
         - \boldsymbol{r}
     \right).
 \end{aligned}
+    \label{eq:residual-dynamics}
 \end{equation}
 
 Since $\boldsymbol{K}_O$ is diagonal, the residual
@@ -431,16 +385,7 @@ external joint torque, but may also increase the
 sensitivity to measurement errors, dynamic model
 inaccuracies and delays in the applied motor torque.
 \subsection{Collision detection}
-A collision is detected when the absolute value of at least
-one component of the residual vector $\boldsymbol{r}$
-exceeds its corresponding torque threshold $\theta_i > 0$,
-that is,
-\begin{equation}
-    \exists\, i \in \{1,\ldots,7\} :
-    |r_i(t)| > \theta_i.
-\end{equation}
-
-The corresponding binary detection flag is defined as
+The binary collision detection flag is defined as
 \begin{equation}
     d(t) =
     \begin{cases}
@@ -449,88 +394,21 @@ The corresponding binary detection flag is defined as
         0, & \text{otherwise}.
     \end{cases}
 \end{equation}
+where $\theta_i>0$ is the torque threshold for joint $i$.
+A detection event occurs when the flag changes from zero to one.
 
-A collision detection event occurs when the detection
-flag changes from zero to one.
-
-In a serial robot, the external joint torques generated
-by a single contact on link $j$ satisfy
-\begin{equation}
-    \boldsymbol{\tau}_{\mathrm{ext}}
-    =
-    \boldsymbol{J}_{c,j}^{T}(\boldsymbol{q})
-    \boldsymbol{F}_c,
-\end{equation}
-where $\boldsymbol{J}_{c,j}(\boldsymbol{q})$ is the
-translational Jacobian associated with the contact point
-on link $j$, and $\boldsymbol{F}_c$ is the contact force.
-
-Due to the serial kinematic structure, the columns of
-$\boldsymbol{J}_{c,j}(\boldsymbol{q})$ associated with
-joints located downstream of link $j$ are zero.
-Consequently,
-\begin{equation}
-    \tau_{\mathrm{ext},i} = 0,
-    \qquad i > j.
-\end{equation}
-
-This structural property can also be exploited for
-collision isolation. When a collision is detected,
-a candidate estimate of the index of the contacted
-link is given by
-\begin{equation}
-    \hat{j}(t) =
-    \max\left\{
-        i \in \{1,\ldots,7\} :
-        |r_i(t)| > \theta_i
-    \right\}.
-\end{equation}
-
-For a single contact, an accurate dynamic model,
-and a sufficiently large collision-induced torque
-at joint $j$, the contacted link can be identified
-through this criterion.
-
-However, this identification is not guaranteed for
-all contact locations, force directions and robot
-configurations, since the external torque at joint $j$
-may be zero or insufficient to exceed its threshold.
-
-In the considered simulations, the contact location
-is assumed to be known a priori and coincides with
-the fingertip. Therefore, collision isolation is not
-required for the subsequent contact force reconstruction.
-
-During the execution of the control loop, the residual
-vector is computed and recorded together with the
-measured joint positions and velocities.
-
-Both controllers compute their commands using the
-measured joint state and the desired Cartesian reference.
-The collision detection flag and the reconstructed
-contact force are used for performance evaluation
-and do not directly modify the control laws.
+For a single contact on link $j$, the induced torques vanish at
+downstream joints. With an accurate dynamic model, this property can
+support collision isolation by selecting the highest joint index whose
+residual exceeds its threshold, provided that contact generates a
+detectable torque at that joint.
+Here the contact point is assumed to be the fingertip, so isolation is
+not needed for force reconstruction.
 
 \subsection{Offline contact-force reconstruction}
-The contact is assumed to occur exclusively at the fingertip.
-The estimated joint torque is converted to a force using the known
-fingertip Jacobian.
-
-The reconstruction uses the residual vector and joint
-positions at each sampling instant.
-
-Starting from the continuous-time residual dynamics,
-\begin{equation}
-    \dot{\boldsymbol{r}}(t)
-    =
-    \boldsymbol{K}_O
-    \left(
-        \boldsymbol{\tau}_{\mathrm{ext}}(t)
-        -
-        \boldsymbol{r}(t)
-    \right),
-\end{equation}
-the implicit Euler discretization yields
+The recorded residual and joint positions are used to reconstruct the
+force at the known fingertip contact. Applying implicit Euler to
+equation~\eqref{eq:residual-dynamics} gives
 \begin{equation}
     \frac{
         \boldsymbol{r}_k - \boldsymbol{r}_{k-1}
@@ -559,45 +437,8 @@ the external joint torque vector is reconstructed as
     }{\Delta t_k}.
 \end{equation}
 
-For frictionless contact along the known wall normal,
-the external joint torque
-vector satisfies
-\begin{equation}
-\begin{aligned}
-    \boldsymbol{\tau}_{\mathrm{ext},k}
-    &=
-    \boldsymbol{J}^{T}(\boldsymbol{q}_k)
-    \boldsymbol{F}_k \\
-    &=
-    \boldsymbol{J}^{T}(\boldsymbol{q}_k)
-    \boldsymbol{n} F_{n,k} \\
-    &=
-    \boldsymbol{h}_k F_{n,k},
-\end{aligned}
-\end{equation}
-where
-\begin{equation}
-    \boldsymbol{h}_k =
-    \boldsymbol{J}^{T}(\boldsymbol{q}_k)
-    \boldsymbol{n}
-    \in \mathbb{R}^{7}.
-\end{equation}
-
-The least-squares estimate of the normal contact force is
-\begin{equation}
-    \hat{F}_{n,k}
-    =
-    \boldsymbol{h}_k^{\#}
-    \hat{\boldsymbol{\tau}}_{\mathrm{ext},k},
-\end{equation}
-where $\#$ denotes the Moore--Penrose pseudoinverse.
-The condition $\boldsymbol{h}_k\neq\boldsymbol{0}$ ensures sensitivity
-to the normal force and follows from the full row rank of
-$\boldsymbol{J}(\boldsymbol{q}_k)$.
-
-For the reported simulations with sliding friction, the full
-three-dimensional contact force is estimated by least squares,
-and its normal component is
+The three-dimensional contact force and its normal component are
+estimated by least squares:
 \begin{equation}
     \widehat{\boldsymbol{F}}_k
     =\bigl(\boldsymbol{J}(\boldsymbol{q}_k)^T\bigr)^{\#}
@@ -606,8 +447,9 @@ and its normal component is
     \widehat F_{n,k}=\boldsymbol{n}^T\widehat{\boldsymbol{F}}_k.
     \label{eq:force-estimation}
 \end{equation}
-This includes the tangential force in the fit. The full row rank
-of $\boldsymbol{J}$ makes the fitted force unique.
+Here $\#$ denotes the Moore--Penrose pseudoinverse. Fitting all three
+components accounts for tangential friction, and the full row rank of
+$\boldsymbol{J}$ makes the fitted force unique.
 
 The reconstruction requires two consecutive
 residual samples and is therefore available from
@@ -713,7 +555,7 @@ The corresponding desired motor torque is
 computed by inverse dynamics:
 \begin{equation}
     \boxed{
-    \boldsymbol{\tau}_{a,B}^{\mathrm{des}}
+    \boldsymbol{\tau}_{d,B}
     =
     \boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}_B
     +
@@ -722,46 +564,6 @@ computed by inverse dynamics:
     \boldsymbol{g}(\boldsymbol{q})
     }.
     \label{eq:baseline_torque}
-\end{equation}
-
-Since gravity compensation is provided by the Franka
-plugin, the controller sends the joint torque command
-\begin{equation}
-    \boldsymbol{\tau}_{\mathrm{cmd},B}
-    =
-    \boldsymbol{\tau}_{a,B}^{\mathrm{des}}
-    -
-    \boldsymbol{g}(\boldsymbol{q})
-    =
-    \boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}_B
-    +
-    \boldsymbol{c}(\boldsymbol{q},\dot{\boldsymbol{q}}).
-\end{equation}
-
-Actuator saturation is included by limiting each
-component of the torque command to its admissible
-range:
-\begin{equation}
-    \tau_{c,B,i}
-    =
-    \min\left\{
-        \tau_i^{\max},
-        \max\left\{
-            \tau_i^{\min},
-            \tau_{\mathrm{cmd},B,i}
-        \right\}
-    \right\},
-    \qquad i=1,\ldots,7.
-    \label{eq:torque_saturation}
-\end{equation}
-
-The total applied motor torque is therefore
-\begin{equation}
-    \boldsymbol{\tau}_{a,B}
-    =
-    \boldsymbol{\tau}_{c,B}
-    +
-    \boldsymbol{g}(\boldsymbol{q}).
 \end{equation}
 
 Under nominal free-motion conditions, assuming an
@@ -792,16 +594,8 @@ so that the Cartesian tracking error dynamics are
     \label{eq:nominal_tracking_error}
 \end{equation}
 
-The positive-definite feedback gain matrices
-$\boldsymbol{K}_p$ and $\boldsymbol{K}_d$,
-chosen to be diagonal, determine the transient
-response and convergence rate of the Cartesian
-position and velocity tracking errors.
-
-When contact occurs, assuming an exact dynamic model,
-negligible delays and no actuator saturation, the
-external joint torque introduces an additional
-acceleration term at the joint level:
+Under the same model, delay and saturation assumptions, contact
+introduces an additional acceleration term at the joint level:
 \begin{equation}
     \ddot{\boldsymbol{q}}
     =
@@ -865,23 +659,6 @@ minimizes the inertia-weighted quadratic cost
     \boldsymbol{u}.
 \end{equation}
 
-The projector $\boldsymbol{N}_M$ is idempotent but,
-in general, is not symmetric:
-\begin{equation}
-    \boldsymbol{N}_M^2 = \boldsymbol{N}_M,
-    \qquad
-    \boldsymbol{N}_M^T \neq \boldsymbol{N}_M
-    \quad \text{in general}.
-\end{equation}
-
-It is orthogonal with respect to the metric induced by
-the joint inertia matrix, satisfying
-\begin{equation}
-    \boldsymbol{N}_M^T\boldsymbol{M}
-    =
-    \boldsymbol{M}\boldsymbol{N}_M.
-\end{equation}
-
 The properties
 \begin{equation}
     \boldsymbol{J}\boldsymbol{N}_M
@@ -905,7 +682,7 @@ which describes how the effective mass along the
 wall normal $\boldsymbol{n}$ varies with the joint
 configuration.
 
-Using the previously introduced vector
+Defining the vector
 \begin{equation}
     \boldsymbol{h}(\boldsymbol{q})
     =
@@ -951,49 +728,11 @@ $q_i$, for $i=1,\ldots,7$, yields
     \label{eq:effective_mass_gradient}
 \end{equation}
 
-The controller exploits the negative effective mass
-gradient to generate a secondary torque contribution
-that promotes motion towards configurations with lower
-directional effective mass.
-
-This torque is projected using the transpose of the
-inertia-weighted null-space projector:
-\begin{equation}
-    \boxed{
-    \boldsymbol{\tau}_m
-    =
-    -\alpha(t)k_m
-    \boldsymbol{N}_M^T(\boldsymbol{q})
-    \nabla_{\boldsymbol{q}}m_n(\boldsymbol{q})
-    }.
-    \label{eq:mass_gradient_torque}
-\end{equation}
-
-Its contribution to the joint acceleration is
-\begin{equation}
-    \ddot{\boldsymbol{q}}_m
-    =
-    \boldsymbol{M}^{-1}(\boldsymbol{q})
-    \boldsymbol{\tau}_m.
-\end{equation}
-
-By construction, this contribution does not affect
-the instantaneous nominal Cartesian acceleration:
-\begin{equation}
-    \boldsymbol{J}(\boldsymbol{q})
-    \ddot{\boldsymbol{q}}_m
-    =
-    \boldsymbol{0}.
-\end{equation}
-
-The joint acceleration preference for redundant-motion damping is
-\begin{equation}
-    \ddot{\boldsymbol{q}}_{N,Q}
-    =
-    -k_{\mathrm{ns}}\dot{\boldsymbol{q}}.
-\end{equation}
-
-The resulting preferred joint acceleration is
+The negative mass gradient defines a torque contribution that promotes
+motion towards configurations with lower directional effective mass.
+It is projected by $\boldsymbol{N}_M^{T}$ and converted to joint
+acceleration by $\boldsymbol{M}^{-1}$. Combining this term with
+tracking and null-space damping gives the preferred acceleration:
 \begin{equation}
 \boxed{
 \begin{aligned}
@@ -1001,12 +740,15 @@ The resulting preferred joint acceleration is
     ={}&
     \boldsymbol{J}_M^{\#}(\boldsymbol{q})
     \boldsymbol{a}_d \\
-    &+
+    &-
+    k_{\mathrm{ns}}
     \boldsymbol{N}_M(\boldsymbol{q})
-    \ddot{\boldsymbol{q}}_{N,Q} \\
-    &+
+    \dot{\boldsymbol{q}} \\
+    &-
+    \alpha(t)k_m
     \boldsymbol{M}^{-1}(\boldsymbol{q})
-    \boldsymbol{\tau}_m.
+    \boldsymbol{N}_M^T(\boldsymbol{q})
+    \nabla_{\boldsymbol{q}}m_n(\boldsymbol{q}).
 \end{aligned}
 }
 \label{eq:preferred_acceleration}
@@ -1020,6 +762,7 @@ the preferred joint acceleration satisfies
     \boldsymbol{u}_{\mathrm{pref}}
     =
     \boldsymbol{a}_d.
+    \label{eq:preferred-task}
 \end{equation}
 
 The gain $k_m>0$ determines the contribution of the
@@ -1031,28 +774,20 @@ contribution at startup, as defined in Section~\ref{sec:trajectories}.
 The analytical mass gradient is evaluated online at the current
 joint configuration at each control step.
 
-The preferred acceleration
-$\boldsymbol{u}_{\mathrm{pref}}$ is subsequently used
-in the quadratic program formulated in Section~5.
-
-The resulting optimal joint acceleration
-$\boldsymbol{u}_Q$ represents a trade-off between
-Cartesian tracking and the secondary acceleration
-preference associated with effective mass reduction
-and damping, subject to the constraints
-of the optimization problem.
-
-The corresponding desired motor torque is
-computed by inverse dynamics:
+The preference is an input to the QP in Section~\ref{sec:qp}.
+Let $(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a)$ denote the joint state
+predicted for command application, as computed in that section.
+The accepted solution $\boldsymbol{u}_Q$ determines the desired
+motor torque by inverse dynamics at this state:
 \begin{equation}
     \boxed{
-    \boldsymbol{\tau}_{a,Q}^{\mathrm{des}}
+    \boldsymbol{\tau}_{d,Q}
     =
-    \boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}_Q
+    \boldsymbol{M}(\boldsymbol{q}_a)\boldsymbol{u}_Q
     +
-    \boldsymbol{c}(\boldsymbol{q},\dot{\boldsymbol{q}})
+    \boldsymbol{c}(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a)
     +
-    \boldsymbol{g}(\boldsymbol{q})
+    \boldsymbol{g}(\boldsymbol{q}_a)
     }.
     \label{eq:optimized_torque}
 \end{equation}
@@ -1067,13 +802,20 @@ $(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)$. To form the constraints,
 it first predicts the state at which the new command starts acting.
 Let $h$ be the nominal control period, $h_g$ the Gazebo integration step
 and $\Delta$ the command delay. During the delay, the prediction uses
-the nominal acceleration $\boldsymbol{u}_{\mathrm{prev}} =
-\boldsymbol{M}(\boldsymbol{q}_k)^{-1}
-[\boldsymbol{\tau}_{\mathrm{prev}} -
-\boldsymbol{c}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)]$, where
-$\boldsymbol{\tau}_{\mathrm{prev}}$ is the previously commanded joint
-torque. With semi-implicit Euler integration, the predicted
-state at $t_k+\Delta$ is
+the preceding command. Let $\boldsymbol{\tau}_k=\boldsymbol{\tau}(t_k)$
+be the total motor torque acting before the new command takes effect.
+The estimated nominal joint acceleration is
+\begin{equation}
+    \boldsymbol{u}_{\mathrm{prev}}=
+    \boldsymbol{M}(\boldsymbol{q}_k)^{-1}
+    \left[
+        \boldsymbol{\tau}_k
+        -\boldsymbol{c}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)
+        -\boldsymbol{g}(\boldsymbol{q}_k)
+    \right].
+\end{equation}
+With semi-implicit Euler integration, the predicted state
+at $t_k+\Delta$ is
 \begin{equation}
 \begin{aligned}
     \dot{\boldsymbol{q}}_a
@@ -1097,7 +839,9 @@ nominal joint acceleration induced by the controller:
     =
     \boldsymbol{M}_a^{-1}
     \left(
-        \boldsymbol{\tau}_{\mathrm{cmd}}
+        \boldsymbol{\tau}_d
+        -
+        \boldsymbol{g}_a
         -
         \boldsymbol{c}_a
     \right).
@@ -1119,52 +863,22 @@ Let $w>0$ be the Cartesian tracking weight,
 $\underline{\boldsymbol{u}},
 \overline{\boldsymbol{u}}\in\mathbb{R}^{7}$
 the lower and upper joint acceleration bounds,
-and $\boldsymbol{T}\in\mathbb{R}^{7}$ the vector
-of positive joint torque limits.
+and $\boldsymbol{T}\in\mathbb{R}^{7}$ the vector of positive
+configured torque limits.
 
-The joint torque command associated with
-the decision variable is
+The desired motor torque associated with the decision variable is
 \begin{equation}
-    \boldsymbol{\tau}_{\mathrm{cmd}}
+    \boldsymbol{\tau}_d(\boldsymbol{u})
     =
     \boldsymbol{M}_a\boldsymbol{u}
     +
-    \boldsymbol{c}_a.
-\end{equation}
-
-The corresponding nominal motor torque is
-\begin{equation}
-    \boldsymbol{\tau}_a^{\mathrm{des}}
-    =
-    \boldsymbol{\tau}_{\mathrm{cmd}}
+    \boldsymbol{c}_a
     +
     \boldsymbol{g}_a.
 \end{equation}
 
-In the considered formulation, both the joint torque
-command and the nominal motor torque
-are constrained componentwise:
-\begin{equation}
-\begin{aligned}
-    -\boldsymbol{T}
-    &\leq
-    \boldsymbol{\tau}_{\mathrm{cmd}}
-    \leq
-    \boldsymbol{T}, \\
-    -\boldsymbol{T}
-    &\leq
-    \boldsymbol{\tau}_{\mathrm{cmd}}
-    +
-    \boldsymbol{g}_a
-    \leq
-    \boldsymbol{T}.
-\end{aligned}
-\label{eq:qp_torque_constraints}
-\end{equation}
-
-The optimal joint acceleration $\boldsymbol{u}_Q$
-is obtained by solving the following quadratic
-program:
+The controller selects $\boldsymbol{u}_Q$ subject to the joint
+acceleration and torque bounds:
 \begin{equation}
 \boxed{
 \begin{aligned}
@@ -1194,28 +908,23 @@ program:
     \overline{\boldsymbol{u}},
     \\
     &
-    -\boldsymbol{T}
-    \leq
-    \boldsymbol{M}_a\boldsymbol{u}
-    +
-    \boldsymbol{c}_a
-    \leq
-    \boldsymbol{T},
+    \left|\boldsymbol{\tau}_d(\boldsymbol{u})-\boldsymbol{g}_a\right|
+    \leq \boldsymbol{T},
     \\
     &
-    -\boldsymbol{T}
-    \leq
-    \boldsymbol{M}_a\boldsymbol{u}
-    +
-    \boldsymbol{c}_a
-    +
-    \boldsymbol{g}_a
-    \leq
-    \boldsymbol{T}.
+    \left|\boldsymbol{\tau}_d(\boldsymbol{u})\right|
+    \leq \boldsymbol{T}.
 \end{aligned}
 }
 \label{eq:optimized_qp}
 \end{equation}
+
+\emph{Implementation note.}
+The simulation interface provides gravity compensation and receives
+$\boldsymbol{\tau}_d-\boldsymbol{g}_a$. Its command limit gives the
+first torque inequality, while the second limits total motor torque.
+Both use the same configured $\boldsymbol{T}$. The Franka Control
+Interface also adds gravity compensation to user commands~\cite{franka-fci}.
 
 The quantities in the objective and constraints are held fixed
 during each QP solve. All inequalities are interpreted componentwise.
@@ -1261,32 +970,12 @@ The optimization problem is strictly convex and admits
 a unique minimizer whenever its feasible set is
 nonempty.
 
-By construction,
-\begin{equation}
-    \boldsymbol{J}\boldsymbol{u}_{\mathrm{pref}}
-    =
-    \boldsymbol{a}_d.
-\end{equation}
-
-Therefore, if $\boldsymbol{u}_{\mathrm{pref}}$
-satisfies all constraints, both terms in the objective
-function vanish and the optimal solution is
-\begin{equation}
-    \boldsymbol{u}_Q
-    =
-    \boldsymbol{u}_{\mathrm{pref}}.
-\end{equation}
-
-Otherwise, if the feasible set is nonempty, the QP
-determines a feasible acceleration that achieves
-a trade-off between Cartesian tracking and the
-preferred joint acceleration.
-
-The weight $w$ determines the relative importance of
-Cartesian tracking with respect to the secondary
-acceleration preference, while all joint acceleration
-and torque inequalities are enforced as hard
-constraints.
+The preferred acceleration already satisfies the tracking task by
+equation~\eqref{eq:preferred-task}. If it also satisfies the constraints,
+both costs vanish and $\boldsymbol{u}_Q=\boldsymbol{u}_{\mathrm{pref}}$.
+Otherwise, provided that the feasible set is nonempty, the QP trades
+tracking accuracy against the acceleration preference according to
+$w$, while keeping the acceleration and torque constraints hard.
 
 \subsection{Discrete joint limits and stopping distance}
 \label{sec:discrete-joint-limits}
@@ -1400,59 +1089,21 @@ that the returned solution $\boldsymbol{u}_Q$
 satisfies all inequality constraints within a
 prescribed numerical tolerance.
 
-If the solution is accepted, the corresponding
-joint torque command is computed as
-\begin{equation}
-    \boldsymbol{\tau}_{\mathrm{cmd},Q}
-    =
-    \boldsymbol{M}_a\boldsymbol{u}_Q
-    +
-    \boldsymbol{c}_a.
-    \label{eq:qp_torque_command}
-\end{equation}
+Accepted solutions determine the desired motor torque through
+equation~\eqref{eq:optimized_torque}.
 
 If the solver fails to provide an acceptable solution,
 the trial is terminated and a joint damping command
 is applied, subject to the common admissible torque
 interval defined by the torque constraints in
-equation~\eqref{eq:qp_torque_constraints}.
-
-The lower and upper boundaries of this interval are
-\begin{equation}
-\begin{aligned}
-    \underline{\boldsymbol{\tau}}_{\mathrm{cmd}}
-    &=
-    \max\left\{
-        -\boldsymbol{T},
-        -\boldsymbol{T}-\boldsymbol{g}_a
-    \right\},
-    \\
-    \overline{\boldsymbol{\tau}}_{\mathrm{cmd}}
-    &=
-    \min\left\{
-        \boldsymbol{T},
-        \boldsymbol{T}-\boldsymbol{g}_a
-    \right\}.
-\end{aligned}
-\end{equation}
-
-The damping command is bounded by this interval,
-provided that it has positive width for every joint.
+equation~\eqref{eq:optimized_qp}, provided that this interval has positive
+width for every joint.
 
 \section{Trajectory execution and startup ramps}
 \label{sec:trajectories}
 
-\subsection{Two continuous circular laps}
-
-Both controllers follow the same circular Cartesian reference for two
-consecutive laps. The reference angular speed increases smoothly once
-at startup and then stays constant. The trial ends after the second lap.
-The baseline's fixed null-space posture term limits drift during motion,
-while the optimized controller uses effective mass reduction through
-a projected gradient term and null-space damping.
-
-The mass contribution in equation~\eqref{eq:mass_gradient_torque}
-is activated using
+For both trajectories, the optimized controller activates the mass
+term in equation~\eqref{eq:preferred_acceleration} using
 \begin{equation}
     \alpha(t)=\sigma(s(t)),\qquad
     \sigma(s)=3s^2-2s^3,\qquad
@@ -1465,25 +1116,21 @@ Smooth startup reduces numerical transients that can increase the
 observer residual without contact, while collision detection continues
 to use the filtered residual and its thresholds.
 
-The observer operates throughout the trial. Collision detection leaves
-the reference and Cartesian feedback gains active during contact.
+The observer operates throughout each trial. Collision detection is used
+for monitoring and leaves the reference and Cartesian feedback gains
+active during contact. The optimized controller also continues its
+online mass reduction during contact.
+
+\subsection{Two continuous circular laps}
+
+Both controllers follow the same circular Cartesian reference for two
+consecutive laps. The reference angular speed increases smoothly once
+at startup and then stays constant. The trial ends after the second lap.
 
 \subsection{Perpendicular approach and hold}
 
 The perpendicular Cartesian reference consists of a
 single approach followed by a hold at the endpoint.
-
-In the optimized controller, $\alpha(t)=\sigma(s(t))$, with the
-smoothstep function defined in
-equation~\eqref{eq:smoothstep}, gradually activates
-the effective mass gradient contribution from the
-beginning of the trial.
-
-For the baseline and optimized control laws, the
-Cartesian reference remains active after collision
-detection. In the optimized controller, the online
-effective mass optimization also remains active
-during contact.
 
 \clearpage
 \section{Simulation setup and evaluation}
@@ -1554,15 +1201,8 @@ equation~\eqref{eq:wall} uses the following parameters:
 The sliding-friction parameters are $\mu=0.30$ and
 $v_s=0.02$\,m/s in all four reported runs.
 
-The nominal control frequency in simulation time is
-\begin{equation}
-    f_s = 1\,\mathrm{kHz},
-\end{equation}
-corresponding to a nominal sampling period of
-\begin{equation}
-    T_s = \frac{1}{f_s}
-    = 1\,\mathrm{ms}.
-\end{equation}
+The control frequency in simulation time is $f_s=1\,\mathrm{kHz}$,
+with nominal sampling period $T_s=1/f_s=1\,\mathrm{ms}$.
 
 The real-time factor (RTF) is defined as the ratio
 between the elapsed simulation time and the elapsed
@@ -1575,35 +1215,9 @@ wall-clock time:
     \label{eq:real_time_factor}
 \end{equation}
 
-The four runs used for the controller comparisons
-use a requested real-time factor of $\mathrm{RTF}=0.20$.
-
-If the requested real-time factor is achieved,
-one second of simulated motion corresponds to
-approximately five seconds of wall-clock time.
-
-Consequently, a nominal sampling interval of
-$1\,\mathrm{ms}$ in simulation time corresponds
-to approximately
-\begin{equation}
-    T_{\mathrm{wall}}
-    =
-    \frac{T_s}{\mathrm{RTF}}
-    =
-    \frac{1\,\mathrm{ms}}{0.20}
-    =
-    5\,\mathrm{ms}
-\end{equation}
-in wall-clock time.
-
-This reduced real-time factor provides additional
-computation time for the control algorithm and
-the simulation infrastructure.
-
-However, successful execution under these conditions
-does not establish the real-time feasibility of
-the complete control loop at $1\,\mathrm{kHz}$
-on the physical robot.
+The four comparison runs request $\mathrm{RTF}=0.20$. When this factor
+is achieved, each nominal control interval has a wall-clock budget of
+$T_{\mathrm{wall}}=T_s/\mathrm{RTF}=5\,\mathrm{ms}$.
 
 The momentum observer is enabled in all four
 reported trials for collision detection and
@@ -1616,8 +1230,7 @@ The circle lies in the $x$--$z$ plane, has radius 0.04\,m and is centred
 at $p(q_0)+(0.04,0,0)$\,m. A 1\,s smooth angular-speed ramp starts the
 first lap, reaching the speed corresponding to a 2\,s period.
 Both controllers then continue for a second lap, completing the trial
-at 4.5\,s. The second lap starts with the joint state reached during
-the first lap.
+at 4.5\,s.
 
 \paragraph{Perpendicular approach.}
 The reference moves along $-n$ towards the wall, ramping to 0.20\,m/s in
@@ -1988,9 +1601,8 @@ uses that expected count as its denominator.}
 \label{tab:timing}
 \end{table}
 
-The p95 computation time of the optimized controller is 1.457\,ms for the
-circular trial and 0.634\,ms for the perpendicular trial. The circular controller therefore
-exceeds the 1\,ms period of a 1\,kHz loop at this percentile.
+The controller p95 exceeds the 1\,ms period of a 1\,kHz loop only in
+the optimized circular trial.
 The total computation time per sampling instant includes control,
 observation, contact-force evaluation and data recording. Its p95 exceeds
 1\,ms in both trials.
