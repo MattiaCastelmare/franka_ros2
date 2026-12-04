@@ -4,6 +4,7 @@
 initial_q: [0.0, -0.1517, 0.0, -2.6105, 0.0, 4.0295, 0.785]
 
 circle:
+  experiment: normal                # normal or singular; shared preset in circle_singular.yaml
   radius: 0.04                      # [m] same circle as the circular baseline
   period: 2.0                       # [s]
   ramp: 1.0                         # [s] reference startup, distinct from the mass ramp

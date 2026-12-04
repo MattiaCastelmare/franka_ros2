@@ -52,7 +52,10 @@ class DirectionalMassObjective:
             x = np.linalg.solve(M, j)
         else:
             x = np.asarray(M_inv, dtype=float) @ j
-        mass = 1.0 / float(j @ x)
+        mobility = float(j @ x)
+        if not np.isfinite(mobility) or mobility <= 0.0:
+            raise ValueError('effective mass is undefined along a direction with zero mobility')
+        mass = 1.0 / mobility
         Jdot = self.robot.jacobian_pos_time_variation(q, x)
         C = self.robot.coriolis_matrix(q, x)
         gradient = -2.0 * mass**2 * (Jdot.T @ self.normal - C.T @ x)

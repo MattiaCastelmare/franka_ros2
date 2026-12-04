@@ -80,6 +80,45 @@ def _tracking_stats(t, error, mask):
     return {'samples': int(len(norm)), 'rms_m': float(rms), 'max_m': float(np.max(norm))}
 
 
+def _singularity_summary(run, params, before):
+    """Describe numerical rank using the cutoff recorded with the run."""
+    tracking = params.get('tracking')
+    options = tracking.get('singularity') if isinstance(tracking, dict) else None
+    experiment = params.get('circle', {}).get('experiment', 'normal')
+    keys = ('user_jacobian_singular_values', 'user_jacobian_rank',
+            'user_jacobian_sigma_min')
+    if experiment != 'singular' and options is None and not any(key in run for key in keys):
+        return None
+    options = options if isinstance(options, dict) else {}
+    try:
+        cutoff = float(options['rcond'])
+        valid_cutoff = bool(np.isfinite(cutoff) and 0.0 < cutoff < 1.0)
+    except (KeyError, TypeError, ValueError):
+        cutoff, valid_cutoff = None, False
+    values, rank, sigma_min = (_array(run, key, 3 if index == 0 else None)
+                               for index, key in enumerate(keys))
+    available = all(value is not None and np.all(np.isfinite(value))
+                    for value in (values, rank, sigma_min))
+    consistent = None
+    if available and valid_cutoff:
+        numeric_rank = np.count_nonzero(values > cutoff * values[:, :1], axis=1)
+        consistent = bool(np.all(values >= 0.0) and np.all(np.diff(values, axis=1) <= 0.0)
+                          and np.array_equal(rank, numeric_rank)
+                          and np.allclose(sigma_min, values[:, -1], rtol=1e-9, atol=1e-12))
+    deficient = rank <= 2 if available and consistent else None
+    return {
+        'diagnostics_available': bool(available),
+        'rank_definition': 'numerical rank of the physical position Jacobian: sigma > rcond * sigma_max',
+        'relative_cutoff': cutoff if valid_cutoff else None,
+        'rank_matches_recorded_cutoff': consistent,
+        'min_rank': int(np.min(rank)) if available else None,
+        'min_sigma_min': float(np.min(sigma_min)) if available else None,
+        'rank_deficient_samples': int(np.count_nonzero(deficient)) if deficient is not None else None,
+        'precontact_rank_deficient_samples': (int(np.count_nonzero(deficient & before))
+                                             if deficient is not None else None),
+    }
+
+
 def _vector_setting(value, *, default=None):
     if value is None:
         return default
@@ -308,7 +347,7 @@ def summarize_run(run):
     wc = _array(run, 'wall_clock')
     timing['real_time_factor_measured'] = ((t[-1] - t[0]) / (wc[-1] - wc[0])
                                            if wc is not None and len(t) > 1 and wc[-1] > wc[0] else None)
-    return {'controller': meta.get('controller'), 'samples': int(len(t)),
+    summary = {'controller': meta.get('controller'), 'samples': int(len(t)),
             'duration_s': float(t[-1]), 'sampled_span_s': float(t[-1] - t[0]),
             'configured_duration_s': requested, 'stop_reason': stop_reason,
             'full_duration_reached': bool(full_duration),
@@ -317,6 +356,10 @@ def summarize_run(run):
             'safety_stop': 'SAFETY STOP' in stop_reason.upper(),
             'first_impact': impact, 'tracking': tracking, 'limits': limits,
             'torque': torque, 'qp': qp, 'timing': timing}
+    singularity = _singularity_summary(run, params, before)
+    if singularity is not None:
+        summary['singularity'] = singularity
+    return summary
 
 
 def _same(a, b):
@@ -509,6 +552,11 @@ def compare_runs(baseline, candidate, *, entry_speed_tolerance=0.05, mass_reduct
         # custom YAML omitted lap_return and used the adapter's defaults.
         scenario_fields['circular_lap_return'] = (
             'user_lap_returning' in baseline, 'user_lap_returning' in candidate)
+    singular_experiment = any(params.get('circle', {}).get('experiment') == 'singular'
+                              for params in (pa, pb))
+    if singular_experiment:
+        scenario_fields['singularity_handling'] = tuple(
+            params.get('tracking', {}).get('singularity') for params in (pa, pb))
     scenario = {key: {'match': va is not None and vb is not None
                       and (_same_wall(va, vb) if key == 'wall' else _same(va, vb)),
                       'baseline': va, 'candidate': vb}
@@ -538,6 +586,15 @@ def compare_runs(baseline, candidate, *, entry_speed_tolerance=0.05, mass_reduct
     metrics_met = all(checks.values())
     primary_tracking = _compare_primary_tracking(a, b)
     checks['same_primary_tracking'] = primary_tracking['same'] is True
+    if singular_experiment:
+        for label, summary in summaries.items():
+            diagnostics = summary.get('singularity', {})
+            checks[label + '_singularity_diagnostics_available'] = bool(
+                diagnostics.get('diagnostics_available')
+                and diagnostics.get('rank_matches_recorded_cutoff'))
+            checks[label + '_rank_deficient_before_first_contact'] = (
+                diagnostics.get('precontact_rank_deficient_samples') is not None
+                and diagnostics['precontact_rank_deficient_samples'] > 0)
     for label, summary in summaries.items():
         limits = summary['limits']
         if _controller_name(summary) in _PERP_CONTROLLERS or summary['scheduled_trial_complete']:

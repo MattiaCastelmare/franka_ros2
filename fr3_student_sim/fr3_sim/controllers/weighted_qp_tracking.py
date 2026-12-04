@@ -11,6 +11,7 @@ from fr3_sim.methods.discrete_constraints_qp import (
 )
 from fr3_sim.methods.joint_limits import JointLimits, vector
 from fr3_sim.methods.mass_objective import DirectionalMassObjective
+from fr3_sim.methods.singular_tracking import CartesianSingularityHandling
 from fr3_sim.simulation.fr3_model import Q_MAX, Q_MIN
 
 
@@ -39,6 +40,9 @@ class WeightedQPTrackingController(StudentController):
             raise ValueError('control period must be positive and finite')
         self.reference = reference
         tracking = params.get('tracking', {})
+        singularity = tracking.get('singularity')
+        self.singularity_handling = (CartesianSingularityHandling(singularity)
+                                     if singularity is not None else None)
         self.tracking = CartesianAccelerationTracking(tracking.get('kp_position', 100.0),
                                                       tracking.get('kd_position', 20.0))
         self.startup_ramp_duration = float(tracking.get('startup_ramp_duration', default_ramp))
@@ -105,11 +109,15 @@ class WeightedQPTrackingController(StudentController):
         M, c = self.robot.mass_matrix(q), self.robot.coriolis(q, dq)
         gravity = self.robot.gravity(q)
         M_inv = np.linalg.solve(M, np.eye(7))
-        W = J @ M_inv @ J.T
-        if np.linalg.eigvalsh(W)[0] <= 1e-8:
-            raise ValueError('Cartesian inertia is singular at this configuration')
-        Jbar = np.linalg.solve(W, J @ M_inv).T
-        N = np.eye(7) - Jbar @ J
+        diagnostics = {}
+        if self.singularity_handling is None:
+            W = J @ M_inv @ J.T
+            if np.linalg.eigvalsh(W)[0] <= 1e-8:
+                raise ValueError('Cartesian inertia is singular at this configuration')
+            Jbar = np.linalg.solve(W, J @ M_inv).T
+            N = np.eye(7) - Jbar @ J
+        else:
+            Jbar, N, diagnostics = self.singularity_handling.inverse(J, M)
 
         ep, ev = p_ref - p, v_ref - J @ dq
         acceleration = self.tracking.acceleration(a_ref, ep, ev)
@@ -170,6 +178,7 @@ class WeightedQPTrackingController(StudentController):
             'qp_status': status, 'qp_iterations': iterations, 'qp_ms': milliseconds,
             'qp_constraint_violation': violation,
         }
+        self.log.update(diagnostics)
         if self.joint_limit_method == 'discrete':
             position_step = 0.5 * self.dt * (self.dt + self.plant_step)
             self.log.update({

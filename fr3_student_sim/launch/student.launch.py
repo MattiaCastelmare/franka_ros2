@@ -26,6 +26,7 @@ from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from fr3_sim.controllers.loading import default_task_config, resolve_controller_path
 from fr3_sim.methods.circle_reference import CircleReference
+from fr3_sim.simulation.circular_experiment import resolve_circular_experiment
 
 PKG = 'fr3_student_sim'
 QUIET = {'stdout': 'log', 'stderr': 'log'}     # helper processes: ~/.ros/log only
@@ -146,6 +147,9 @@ def _launch(context):
     observer_cfg = a['observer_config'] or os.path.join(share, 'config', 'observer.yaml')
     with open(task_cfg) as f:
         task = yaml.safe_load(f) or {}
+    with open(wall_cfg) as f:
+        wall = yaml.safe_load(f) or {}
+    task, wall = resolve_circular_experiment(task, wall)
     duration = float(a['duration'] or 20.0)
     if not a['duration'] and os.path.basename(controller) in ('baseline.py', 'optimized_full_online_qp_circular.py'):
         circle = task.get('circle', {})
@@ -153,8 +157,6 @@ def _launch(context):
                                     period=circle.get('period', 4.0), ramp=circle.get('ramp', 1.0),
                                     laps=circle.get('laps', 2))
         duration = reference.end_time
-    with open(wall_cfg) as f:
-        wall = yaml.safe_load(f) or {}
     q0 = [float(v) for v in task.get('initial_q', [0, -0.785, 0, -2.356, 0, 1.571, 0.785])]
 
     run_dir = tempfile.mkdtemp(prefix='fr3_student_')

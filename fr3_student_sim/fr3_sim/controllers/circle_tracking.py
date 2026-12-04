@@ -11,6 +11,7 @@ from fr3_sim.controllers.base import StudentController
 
 from fr3_sim.methods.cartesian_tracking import CartesianAccelerationTracking
 from fr3_sim.methods.circle_reference import CircleReference
+from fr3_sim.methods.singular_tracking import CartesianSingularityHandling
 
 
 class PositionTrackingController(StudentController):
@@ -25,6 +26,9 @@ class PositionTrackingController(StudentController):
             tracking.get('kp_position', 100.0), tracking.get('kd_position', 20.0))
         self.kp_position = self.cartesian_tracking.kp_position
         self.kd_position = self.cartesian_tracking.kd_position
+        singularity = tracking.get('singularity')
+        self.singularity_handling = (CartesianSingularityHandling(singularity)
+                                     if singularity is not None else None)
 
     def _make_reference(self, start_position, params):
         """Allow experiment adapters to reuse the tracking law with another path."""
@@ -49,7 +53,11 @@ class PositionTrackingController(StudentController):
         a = self.cartesian_tracking.acceleration(a_ref, position_error, velocity_error)
 
         # Minimum-norm Cartesian tracking component (lecture 02, slide 7).
-        J_pinv = np.linalg.pinv(J)
+        nullspace, diagnostics = None, {}
+        if self.singularity_handling is None:
+            J_pinv = np.linalg.pinv(J)
+        else:
+            J_pinv, nullspace, diagnostics = self.singularity_handling.inverse(J)
         qdd_task = J_pinv @ (a - self.robot.jdot_dq(q, dq))
         M = self.robot.mass_matrix(q)
 
@@ -67,11 +75,12 @@ class PositionTrackingController(StudentController):
             'velocity_error': velocity_error.copy(),
             'tracking_acceleration': a.copy(),
         })
-        qdd_command = self._add_nullspace(q, dq, J, J_pinv, M, qdd_task)
+        self.log.update(diagnostics)
+        qdd_command = self._add_nullspace(q, dq, J, J_pinv, M, qdd_task, nullspace)
         self.log['qdd_command'] = qdd_command.copy()
         return M @ qdd_command + self.robot.coriolis(q, dq)
 
-    def _add_nullspace(self, q, dq, J, J_pinv, M, qdd_task):
+    def _add_nullspace(self, q, dq, J, J_pinv, M, qdd_task, nullspace=None):
         """Combine task acceleration with any nullspace contribution."""
         return qdd_task
 
@@ -92,8 +101,8 @@ class DampedTrackingController(PositionTrackingController):
             raise ValueError('wall normal must have a finite, nonzero norm')
         self.mass_direction = normal / length
 
-    def _add_nullspace(self, q, dq, J, J_pinv, M, qdd_task):
-        N = np.eye(7) - J_pinv @ J
+    def _add_nullspace(self, q, dq, J, J_pinv, M, qdd_task, nullspace=None):
+        N = np.eye(7) - J_pinv @ J if nullspace is None else nullspace
         dq_null = N @ dq
         qdd_null = self._nullspace_acceleration(q, N, dq_null)
 

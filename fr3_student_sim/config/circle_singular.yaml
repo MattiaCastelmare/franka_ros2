@@ -1,0 +1,14 @@
+# Shared geometry for baseline and optimized circle.experiment: singular.
+# The circle is tangent to the workspace boundary with the arm extended forwards.
+initial_q: [0.0, 0.13084364651759622, 0.0, -1.1917588411181916, 0.0, 3.7660634404278013, 0.785]
+circle:
+  radius: 0.04
+  period: 2.0
+  ramp: 1.0
+  laps: 2
+singularity:
+  rcond: 0.005
+  damping: 0.005
+wall:
+  point: [0.5889275424994141, 0.0, 1.034856514551356]  # Circle center x for a normal reference approach.
+  normal: [-1.0, 0.0, 0.0]

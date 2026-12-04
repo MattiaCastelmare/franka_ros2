@@ -104,6 +104,16 @@ The circular controllers complete two continuous laps. The reference ramp
 runs once at startup, and the optimized mass ramp runs once at startup.
 The observer can be enabled to record collision detection.
 
+Set `circle.experiment` in both circular task YAMLs to `normal` for the
+standard circle or to `singular` for the shared setup in
+`config/circle_singular.yaml`. The singular setup moves the circle so it
+touches the workspace boundary with the arm extended forwards. The robot
+starts clear of the vertical wall at the circle center's `x = 0.58893 m`. Both controllers use
+the same circle, wall and Cartesian gains. The SVD limits the tracking
+inverse near the singularity and identifies the directions available for
+the secondary objective. The optimized inverse and nullspace projection
+use the joint inertia.
+
 Use real-time factor 0.20 for all experiments to give the controller more wall-clock time
 per simulated update and keep the requested timing settings equal within
 each pair. Execution load still matters: a lower factor does not guarantee
@@ -489,6 +499,9 @@ contact, and computes the reduction as `1 - optimized_mass / baseline_mass`.
 The default mass-reduction target is 30%; the allowed relative entry-speed
 difference is 5%. Override them with `--mass-reduction-target` and
 `--entry-speed-tolerance` as fractions, for example `0.30` and `0.05`.
+For `circle.experiment: singular`, the comparison also checks that both
+runs reached numerical Jacobian rank two or lower before first contact.
+The recorded singular values and relative cutoff define this numerical rank.
 
 Read the fields under `comparison` as follows:
 

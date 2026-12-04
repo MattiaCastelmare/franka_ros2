@@ -52,6 +52,7 @@ from fr3_sim.simulation.fr3_model import DQ_MAX, Q_MAX, Q_MIN, TAU_MAX, FR3Model
 from fr3_sim.simulation.robot_description import ARM_JOINTS
 from fr3_sim.analysis.timing import timing_metrics
 from fr3_sim.simulation.wall import Wall
+from fr3_sim.simulation.circular_experiment import resolve_circular_experiment
 
 HOLD_KP = np.array([600.0, 600.0, 600.0, 600.0, 250.0, 150.0, 50.0])
 HOLD_KD = np.array([50.0, 50.0, 50.0, 30.0, 25.0, 25.0, 15.0])
@@ -96,8 +97,10 @@ class Runner(Node):
 
         with open(g('urdf_path')) as f:
             self.robot = FR3Model(f.read())
-        self.params = _load_yaml(g('task_config'))
-        self.wall = Wall.from_dict(_load_yaml(g('wall_config')))
+        self.params, wall_config = resolve_circular_experiment(
+            _load_yaml(g('task_config')), _load_yaml(g('wall_config')),
+        )
+        self.wall = Wall.from_dict(wall_config)
         self.wall.enabled = bool(g('wall_enabled'))
         self.duration = float(g('duration'))
         self.dt_ctrl = 1.0 / float(g('control_rate'))
