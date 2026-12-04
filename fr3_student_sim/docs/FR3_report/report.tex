@@ -53,7 +53,7 @@ The nominal rigid-body dynamics are
 where $M(q)$ is the symmetric positive-definite joint inertia
 matrix, $C(q,\dot{q})\dot{q}$ contains the Coriolis and
 centrifugal terms, $g(q)$ is the gravity torque vector,
-$\tau_a$ is the actuation torque vector, and
+$\tau_a$ is the motor torque vector, and
 $\tau_{\mathrm{ext}}$ is the joint torque vector due to
 external contact.
 
@@ -76,19 +76,19 @@ In the following, we use
 $c(q,\dot{q}) = C(q,\dot{q})\dot{q}$.
 
 In the Gazebo simulation, gravity compensation is provided
-by the Franka plugin. Given the desired actuation torque
-$\tau_a^{\mathrm{des}}$, the controller computes the
-gravity-free torque command
+by the Franka plugin. Given the desired motor torque
+$\tau_a^{\mathrm{des}}$, the controller computes the joint torque
+command excluding gravity compensation,
 \begin{equation}
     \tau_{\mathrm{cmd}}
     = \tau_a^{\mathrm{des}} - g(q).
 \end{equation}
-The applied torque command $\tau_c$ is obtained after
+The applied joint torque command $\tau_c$ is obtained after
 enforcing the torque saturation limits:
 \begin{equation}
     \tau_c = \operatorname{sat}(\tau_{\mathrm{cmd}}).
 \end{equation}
-Consequently, the total actuation torque is
+Consequently, the total motor torque is
 $\tau_a = g(q) + \tau_c$, and the robot dynamics become
 \begin{equation}
     M(q)\ddot{q} + c(q,\dot{q})
@@ -267,6 +267,7 @@ The equivalent kinetic energy associated with motion
 along the wall normal is defined as
 \begin{equation}
     E_n^- = \frac{1}{2}m_n^-(v_n^-)^2,
+    \label{eq:entry-energy}
 \end{equation}
 where
 \begin{equation}
@@ -280,12 +281,6 @@ For a given pre-impact normal velocity, reducing the
 directional effective mass reduces the equivalent
 kinetic energy associated with the normal component
 of motion.
-\begin{equation}
- E_n^-=\tfrac12\ms(\vs)^2 .
- \label{eq:entry-energy}
-\end{equation}
-At a given normal velocity, a smaller $\ms$ reduces this inertial contribution
-to impact.
 
 \section{Momentum observer, detection and force reconstruction}
 \subsection{External joint-torque estimate}
@@ -364,11 +359,11 @@ which yields $\boldsymbol{r}(t_0)=\boldsymbol{0}$.
 The observer uses the measured joint positions
 $\boldsymbol{q}$ and velocities $\dot{\boldsymbol{q}}$,
 the nominal robot dynamic model, and the applied
-actuation torque. No measurement of joint accelerations
+motor torque. No measurement of joint accelerations
 or external contact forces is required.
 
 In the gravity-compensated implementation, the applied
-actuation torque satisfies
+motor torque satisfies
 \begin{equation}
     \boldsymbol{\tau}_a
     =
@@ -386,7 +381,7 @@ Consequently, the observer dynamics can be written as
 \end{equation}
 
 Under the assumption of an exact dynamic model and
-knowledge of the applied actuation torque, the residual
+knowledge of the applied motor torque, the residual
 dynamics are obtained as
 \begin{equation}
 \begin{aligned}
@@ -434,7 +429,7 @@ Increasing the observer gain reduces the time constant
 and improves the response to rapid variations of the
 external joint torque, but may also increase the
 sensitivity to measurement errors, dynamic model
-inaccuracies and actuation torque delays.
+inaccuracies and delays in the applied motor torque.
 \subsection{Collision detection}
 A collision is detected when the absolute value of at least
 one component of the residual vector $\boldsymbol{r}$
@@ -588,57 +583,25 @@ where
     \in \mathbb{R}^{7}.
 \end{equation}
 
-The estimated normal contact force is obtained
-by solving the least-squares problem
+The least-squares estimate of the normal contact force is
 \begin{equation}
     \hat{F}_{n,k}
     =
-    \underset{f \in \mathbb{R}}{\operatorname{argmin}}
-    \left\|
-        \boldsymbol{h}_k f
-        -
-        \hat{\boldsymbol{\tau}}_{\mathrm{ext},k}
-    \right\|_2^2.
-\end{equation}
-
-Its solution is given by
-\begin{equation}
-    \hat{F}_{n,k}
-    =
-    \boldsymbol{h}_k^{\dagger}
+    \boldsymbol{h}_k^{\#}
     \hat{\boldsymbol{\tau}}_{\mathrm{ext},k},
 \end{equation}
-where $\boldsymbol{h}_k^{\dagger}$ denotes the
-Moore--Penrose pseudoinverse of $\boldsymbol{h}_k$.
+where $\#$ denotes the Moore--Penrose pseudoinverse.
+The condition $\boldsymbol{h}_k\neq\boldsymbol{0}$ ensures sensitivity
+to the normal force and follows from the full row rank of
+$\boldsymbol{J}(\boldsymbol{q}_k)$.
 
-For $\boldsymbol{h}_k \neq \boldsymbol{0}$, this
-expression becomes
-\begin{equation}
-    \boxed{
-        \hat{F}_{n,k}
-        =
-        \frac{
-            \boldsymbol{h}_k^{T}
-            \hat{\boldsymbol{\tau}}_{\mathrm{ext},k}
-        }{
-            \boldsymbol{h}_k^{T}\boldsymbol{h}_k
-        }
-    }.
-\end{equation}
-
-The condition
-$\boldsymbol{h}_k^{T}\boldsymbol{h}_k > 0$
-is guaranteed by the full row rank assumption
-on $\boldsymbol{J}(\boldsymbol{q}_k)$.
-
-For the reported runs with sliding friction, the code instead fits
-the full three-dimensional force and takes its normal component:
+For the reported simulations with sliding friction, the full
+three-dimensional contact force is estimated by least squares,
+and its normal component is
 \begin{equation}
     \widehat{\boldsymbol{F}}_k
-    =\underset{\boldsymbol{f}\in\mathbb{R}^3}
-        {\operatorname{argmin}}\,
-        \left\|\boldsymbol{J}(\boldsymbol{q}_k)^T\boldsymbol{f}
-        -\hat{\boldsymbol{\tau}}_{\mathrm{ext},k}\right\|_2^2,
+    =\bigl(\boldsymbol{J}(\boldsymbol{q}_k)^T\bigr)^{\#}
+        \hat{\boldsymbol{\tau}}_{\mathrm{ext},k},
     \qquad
     \widehat F_{n,k}=\boldsymbol{n}^T\widehat{\boldsymbol{F}}_k.
     \label{eq:force-estimation}
@@ -684,10 +647,12 @@ are defined as
     \boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}.
 \end{equation}
 
-The Cartesian acceleration command combines
-proportional--derivative (PD) feedback with feedforward
-acceleration. Taking into account the differential
-kinematics at the acceleration level, we define
+The acceleration-level tracking task is
+$\boldsymbol{J}\boldsymbol{u}=\boldsymbol{a}_d$.
+The target $\boldsymbol{a}_d$ is obtained by subtracting
+$\dot{\boldsymbol{J}}\dot{\boldsymbol{q}}$ from the Cartesian acceleration
+requested by proportional--derivative (PD) feedback and feedforward
+acceleration:
 \begin{equation}
     \boldsymbol{a}_d
     =
@@ -705,17 +670,8 @@ where $\boldsymbol{K}_p,\boldsymbol{K}_d
 \in \mathbb{R}^{3 \times 3}$ are diagonal
 positive-definite feedback gain matrices.
 
-For the baseline controller, the Moore--Penrose
-pseudoinverse of the Jacobian is
-\begin{equation}
-    \boldsymbol{J}^{\dagger}(\boldsymbol{q})
-    =
-    \boldsymbol{J}^{T}(\boldsymbol{q})
-    \left(
-        \boldsymbol{J}(\boldsymbol{q})
-        \boldsymbol{J}^{T}(\boldsymbol{q})
-    \right)^{-1}.
-\end{equation}
+For the baseline controller, we denote the Moore--Penrose
+pseudoinverse of the Jacobian by $\boldsymbol{J}^{\#}(\boldsymbol{q})$.
 
 The joint acceleration associated with the secondary
 posture objective is defined as
@@ -740,7 +696,7 @@ The baseline joint acceleration is obtained as
     \boxed{
     \boldsymbol{u}_B
     =
-    \boldsymbol{J}^{\dagger}(\boldsymbol{q})
+    \boldsymbol{J}^{\#}(\boldsymbol{q})
     \left(
         \boldsymbol{a}_d
         -
@@ -753,7 +709,7 @@ The baseline joint acceleration is obtained as
     \label{eq:baseline_acceleration}
 \end{equation}
 
-The corresponding desired actuation torque is
+The corresponding desired motor torque is
 computed by inverse dynamics:
 \begin{equation}
     \boxed{
@@ -769,8 +725,7 @@ computed by inverse dynamics:
 \end{equation}
 
 Since gravity compensation is provided by the Franka
-plugin, the controller sends the gravity-free torque
-command
+plugin, the controller sends the joint torque command
 \begin{equation}
     \boldsymbol{\tau}_{\mathrm{cmd},B}
     =
@@ -800,7 +755,7 @@ range:
     \label{eq:torque_saturation}
 \end{equation}
 
-The total applied actuation torque is therefore
+The total applied motor torque is therefore
 \begin{equation}
     \boldsymbol{\tau}_{a,B}
     =
@@ -885,26 +840,16 @@ kinematic redundancy to reduce its directional effective mass.
 
 To introduce secondary objectives without interfering
 with the nominal Cartesian tracking task, the controller
-uses the inertia-weighted pseudoinverse of the Jacobian
-and the associated null-space projector, defined as
+uses the inertia-weighted pseudoinverse
+$\boldsymbol{J}_M^{\#}(\boldsymbol{q})$, with metric
+$\boldsymbol{M}(\boldsymbol{q})$. The associated null-space projector is
 \begin{equation}
-\begin{aligned}
-    \boldsymbol{J}_M^{\#}(\boldsymbol{q})
-    &=
-    \boldsymbol{M}^{-1}(\boldsymbol{q})
-    \boldsymbol{J}^{T}(\boldsymbol{q})
-    \left(
-        \boldsymbol{J}(\boldsymbol{q})
-        \boldsymbol{M}^{-1}(\boldsymbol{q})
-        \boldsymbol{J}^{T}(\boldsymbol{q})
-    \right)^{-1}, \\
     \boldsymbol{N}_M(\boldsymbol{q})
-    &=
+    =
     \boldsymbol{I}_7
     -
     \boldsymbol{J}_M^{\#}(\boldsymbol{q})
     \boldsymbol{J}(\boldsymbol{q}).
-\end{aligned}
 \label{eq:inertia_weighted_pseudoinverse}
 \end{equation}
 
@@ -1067,27 +1012,6 @@ The resulting preferred joint acceleration is
 \label{eq:preferred_acceleration}
 \end{equation}
 
-Equivalently, using the general solution of the
-redundant differential kinematics, the preferred
-joint acceleration can be written as
-\begin{equation}
-\begin{aligned}
-    \boldsymbol{u}_{\mathrm{pref}}
-    ={}&
-    \boldsymbol{J}_M^{\#}
-    \left(
-        \boldsymbol{a}_d
-        -
-        \boldsymbol{J}
-        \ddot{\boldsymbol{q}}_{N,Q}
-    \right) \\
-    &+
-    \ddot{\boldsymbol{q}}_{N,Q}
-    +
-    \boldsymbol{M}^{-1}\boldsymbol{\tau}_m.
-\end{aligned}
-\end{equation}
-
 Using the null-space properties in
 equation~\eqref{eq:dynamic_null_space_properties},
 the preferred joint acceleration satisfies
@@ -1104,12 +1028,8 @@ provides damping for redundant joint motion.
 The coefficient $\alpha(t)\in[0,1]$ gradually activates the mass
 contribution at startup, as defined in Section~\ref{sec:trajectories}.
 
-The approach is referred to as \emph{full online}
-effective mass optimization because the analytical
-gradient is evaluated at the current joint
-configuration at each control step, rather than
-relying on a contact posture determined through
-an offline optimization procedure.
+The analytical mass gradient is evaluated online at the current
+joint configuration at each control step.
 
 The preferred acceleration
 $\boldsymbol{u}_{\mathrm{pref}}$ is subsequently used
@@ -1122,7 +1042,7 @@ preference associated with effective mass reduction
 and damping, subject to the constraints
 of the optimization problem.
 
-The corresponding desired actuation torque is
+The corresponding desired motor torque is
 computed by inverse dynamics:
 \begin{equation}
     \boxed{
@@ -1151,8 +1071,8 @@ the nominal acceleration $\boldsymbol{u}_{\mathrm{prev}} =
 \boldsymbol{M}(\boldsymbol{q}_k)^{-1}
 [\boldsymbol{\tau}_{\mathrm{prev}} -
 \boldsymbol{c}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)]$, where
-$\boldsymbol{\tau}_{\mathrm{prev}}$ is the last published gravity-free
-torque command. With semi-implicit Euler integration, the predicted
+$\boldsymbol{\tau}_{\mathrm{prev}}$ is the previously commanded joint
+torque. With semi-implicit Euler integration, the predicted
 state at $t_k+\Delta$ is
 \begin{equation}
 \begin{aligned}
@@ -1202,7 +1122,7 @@ the lower and upper joint acceleration bounds,
 and $\boldsymbol{T}\in\mathbb{R}^{7}$ the vector
 of positive joint torque limits.
 
-The gravity-free torque command associated with
+The joint torque command associated with
 the decision variable is
 \begin{equation}
     \boldsymbol{\tau}_{\mathrm{cmd}}
@@ -1212,7 +1132,7 @@ the decision variable is
     \boldsymbol{c}_a.
 \end{equation}
 
-The corresponding nominal total actuation torque is
+The corresponding nominal motor torque is
 \begin{equation}
     \boldsymbol{\tau}_a^{\mathrm{des}}
     =
@@ -1221,8 +1141,8 @@ The corresponding nominal total actuation torque is
     \boldsymbol{g}_a.
 \end{equation}
 
-In the considered formulation, both the gravity-free
-torque command and the nominal total actuation torque
+In the considered formulation, both the joint torque
+command and the nominal motor torque
 are constrained componentwise:
 \begin{equation}
 \begin{aligned}
@@ -1397,9 +1317,10 @@ interval
     q_{L,i}=Q_{\min,i}+m_h+\rho_q,\qquad
     q_{U,i}=Q_{\max,i}-m_h-\rho_q.
 \end{equation}
-The operating margin $m_h=0.06$\,rad leaves 0.01\,rad of clearance
-to the simulator's joint-position stop band. The extra reserve
-$\rho_q=0.001$\,rad allows for small errors in the position prediction.
+The simulation stops when a joint is within 0.05\,rad of a physical
+position limit. The operating margin $m_h=0.06$\,rad leaves an additional
+clearance of 0.01\,rad. The additional position margin
+$\rho_q=0.001$\,rad accounts for small prediction errors.
 
 The next state must lie inside this interval and leave enough space
 for the joint to stop. For each end of the interval, let $d^+$ be the
@@ -1444,7 +1365,7 @@ equation~\eqref{eq:joint_state_prediction} gives
 \end{equation}
 The left side is piecewise linear and increasing in $s$. Inverting it
 gives the largest admissible speed $s_{\max}$ for that side. The
-corresponding outward acceleration cap is
+corresponding upper bound on acceleration towards that limit is
 $A_{i,\sigma}=(s_{\max}-v)/h$. Combining both caps with the speed
 limit in equation~\eqref{eq:discrete-state-constraints} gives the
 interval used in the QP:
@@ -1480,7 +1401,7 @@ satisfies all inequality constraints within a
 prescribed numerical tolerance.
 
 If the solution is accepted, the corresponding
-gravity-free torque command is computed as
+joint torque command is computed as
 \begin{equation}
     \boldsymbol{\tau}_{\mathrm{cmd},Q}
     =
@@ -1527,7 +1448,8 @@ Both controllers follow the same circular Cartesian reference for two
 consecutive laps. The reference angular speed increases smoothly once
 at startup and then stays constant. The trial ends after the second lap.
 The baseline's fixed null-space posture term limits drift during motion,
-while the optimized controller uses mass descent and null-space damping.
+while the optimized controller uses effective mass reduction through
+a projected gradient term and null-space damping.
 
 The mass contribution in equation~\eqref{eq:mass_gradient_torque}
 is activated using
@@ -1539,11 +1461,9 @@ is activated using
 \end{equation}
 where $T_m>0$ is the startup duration for the mass objective.
 The ramp reduces the initial change in the torque contribution.
-Earlier trials with sudden changes in the reference or secondary
-objectives produced observer residual peaks even when the simulated
-contact force was zero. Smooth startup reduces these numerical
-transients, while collision detection continues to use the filtered
-residual and its thresholds.
+Smooth startup reduces numerical transients that can increase the
+observer residual without contact, while collision detection continues
+to use the filtered residual and its thresholds.
 
 The observer operates throughout the trial. Collision detection leaves
 the reference and Cartesian feedback gains active during contact.
@@ -1719,7 +1639,7 @@ $k_{q,B},\ k_{\mathrm{ns},B}$ & $25,\ 10$ & Baseline posture and damping\\
 $k_m,\ k_{\mathrm{ns}}$ circular & $2,\ 24$ & Online gradient and damping\\
 $k_m,\ k_{\mathrm{ns}}$ perpendicular & $4,\ 12$ & Online gradient and damping\\
 $w$ & $1000$ & Favours tracking when limits are active\\
-$m_h,\ \rho_q$ & $0.06,\ 0.001$ & Operating margin and prediction reserve, rad\\
+$m_h,\ \rho_q$ & $0.06,\ 0.001$ & Operating and additional position margins, rad\\
 $K_O,\ \theta_i$ & $30I_7,\ 0.1$ & Observer gain s$^{-1}$ and threshold N\,m\\
 \bottomrule
 \end{tabular}
@@ -1733,26 +1653,17 @@ The 0.10\,s mass ramp reaches full activation before the first impact in
 both experiments.
 
 The position margin $m_h$ is 0.06\,rad, leaving 0.01\,rad before the
-simulation's 0.05\,rad joint-limit stop band. The physical position,
+simulation stops at 0.05\,rad from a joint limit. The physical position,
 velocity and torque limits are given in Table~\ref{tab:joint-limits}.
 
 \paragraph{Circular settings.}
 The tuning for repeated laps favours stronger null-space damping and a
 smaller mass-gradient contribution. The discrete constraints use the
-operating margin and prediction reserve given above.
+operating and additional position margins given above.
 
 \paragraph{Perpendicular settings.}
-Earlier nominal tests at RTF 0.10 compared 13 combinations of mass gain,
-null-space damping and ramp duration with the reference, Cartesian gains
-and limits held fixed. We selected the lowest pre-impact mass among
-settings that completed the trials and first impacts, kept entry speed
-within 5\% of the baseline and pre-impact RMS within 1\,mm, and kept
-at least 0.15\,rad of joint clearance. Raising $k_m$ from 2 to 4 and
-reducing $k_{\mathrm{ns}}$ from 24 to 12 gave the mass term more influence
-during the short approach. With a 0.10\,s ramp, three confirmation trials
-gave about 5.181\,kg and a minimum clearance of 0.151\,rad. A 0.05\,s ramp
-reached 5.130\,kg with 0.147\,rad of clearance, below the 0.15\,rad tuning
-target. The current QP retains the selected gains and ramp.
+The larger mass gain and lower null-space damping favour posture changes
+during the short approach before contact.
 
 \begin{table}[htbp]
 \centering
@@ -1797,7 +1708,7 @@ both are positive and the optimized speed is within 5\% of the baseline.
 \centering
 \begin{tabular}{lrrr}
 \toprule
-Metric & Baseline & Full online & Change (\%)\\
+Metric & Baseline & Optimized & Change (\%)\\
 \midrule
 Contact onset (s) & 1.167 & 1.166 & --\\
 Pre-impact effective mass (kg) & 7.189 & 4.201 & $-41.56$\\
@@ -1816,17 +1727,17 @@ Pre-impact RMS error (mm) & 0.0192 & 0.2333 & --\\
 
 The nearly equal normal entry speeds make the circular runs comparable
 despite their different pre-impact tracking errors. The lower contact
-loads in the online run come with a 0.214\,mm increase in pre-impact RMS
+loads with the optimized controller come with a 0.214\,mm increase in pre-impact RMS
 tracking error (Table~\ref{tab:circular}).
 
 Figures~\ref{fig:circular-baseline-first} and~\ref{fig:circular-online-first}
 show each first impact separately. Both trials complete two continuous
 laps in 4.5\,s, with 2\,s between successive approaches.
-The online first contacts occur 1\,ms earlier than their baseline
+The first contacts with the optimized controller occur 1\,ms earlier than their baseline
 counterparts. Each run records four contact episodes, including
 one recontact per lap, as shown in
 Figures~\ref{fig:circular-baseline-all} and~\ref{fig:circular-online-all}.
-In the online run, the pre-impact mass changes from 4.201 to 4.126\,kg
+With the optimized controller, the pre-impact mass changes from 4.201 to 4.126\,kg
 between the first and second approaches, while peak force changes from
 31.47 to 31.03\,N. These results show the continued change in posture
 over the two laps.
@@ -1840,7 +1751,7 @@ over the two laps.
 \begin{figure}[p]
 \centering
 \includegraphics[width=\linewidth]{fig04_circular_online_first_impact}
-\caption{Circular full-online controller, first compression--release cycle.}
+\caption{Circular optimized controller, first compression--release cycle.}
 \label{fig:circular-online-first}
 \end{figure}
 \begin{figure}[p]
@@ -1853,7 +1764,7 @@ Each numeric label selects the largest absolute contact metric over the run.}
 \begin{figure}[p]
 \centering
 \includegraphics[width=\linewidth]{fig06_circular_online_all_collisions}
-\caption{Circular full-online controller, all contacts during two continuous
+\caption{Circular optimized controller, all contacts during two continuous
 laps. Recontacts are included in the labelled contact metrics.}
 \label{fig:circular-online-all}
 \end{figure}
@@ -1864,7 +1775,7 @@ laps. Recontacts are included in the labelled contact metrics.}
 \centering
 \begin{tabular}{lrrr}
 \toprule
-Metric & Baseline & Full online & Change (\%)\\
+Metric & Baseline & Optimized & Change (\%)\\
 \midrule
 Contact onset (s) & 0.350 & 0.347 & --\\
 Pre-impact effective mass (kg) & 7.622 & 4.488 & $-41.12$\\
@@ -1883,8 +1794,8 @@ Pre-impact RMS error (mm) & 0.0627 & 0.2915 & --\\
 
 At approximately 0.20\,m/s, the perpendicular approach tests contact at
 almost twice the circular entry speed. The reductions in contact load
-carry over to this faster approach, even though the online run reaches
-the wall at a slightly higher speed than its baseline.
+carry over to this faster approach, even though the optimized controller
+reaches the wall at a slightly higher speed than its baseline.
 
 The pre-impact Cartesian RMS error increases by 0.229\,mm. Its absolute
 value stays below 0.30\,mm in all four trials, but the increase shows that
@@ -1901,7 +1812,7 @@ and~\ref{fig:perpendicular-online} show the separate force histories.
 \begin{figure}[p]
 \centering
 \includegraphics[width=\linewidth]{fig08_perpendicular_online_first_impact}
-\caption{Perpendicular full-online controller, first compression--release cycle.}
+\caption{Perpendicular optimized controller, first compression--release cycle.}
 \label{fig:perpendicular-online}
 \end{figure}
 \clearpage
@@ -1935,7 +1846,7 @@ actual pre-impact mass and velocity of each run.
 \toprule
 &\multicolumn{3}{c}{Elastic prediction}&\multicolumn{3}{c}{Simulation}\\
 \cmidrule(lr){2-4}\cmidrule(lr){5-7}
-Quantity & Baseline & Online & Change (\%) & Baseline & Online & Change (\%)\\
+Quantity & Baseline & Optimized & Change (\%) & Baseline & Optimized & Change (\%)\\
 \midrule
 \multicolumn{7}{l}{\emph{Circular}}\\
 Peak force (N) & 41.31 & 31.54 & $-23.65$ & 41.26 & 31.47 & $-23.72$\\
@@ -1972,17 +1883,17 @@ effects prevent the passive model from reproducing the complete force history.
 
 \subsection{Collision detection and reconstructed force}
 \paragraph{Circular detection.}
-The baseline and online runs each produce two rising detection events,
-all during contact, with the threshold crossed 4\,ms after fingertip
-contact. Four force episodes produce two detection events
+The detector is triggered twice with each controller, both times during
+contact, with the threshold crossed 4\,ms after fingertip contact.
+Four distinct contact intervals produce two detection events
 because the filtered residual can stay above threshold between an impact
 and a recontact.
 
 \paragraph{Perpendicular detection.}
-The baseline and online detections each occur 4\,ms after first contact.
+For both controllers, collision detection occurs 4\,ms after first contact.
 
 Figures~\ref{fig:observer-circular} and~\ref{fig:observer-perpendicular}
-show the detection signals for the online runs.
+show the detection signals for the optimized controllers.
 
 \begin{figure}[p]
 \centering
@@ -1999,8 +1910,8 @@ show the detection signals for the online runs.
 \clearpage
 
 \paragraph{Force reconstruction.}
-The circular force reconstruction uses a repeat of the online run
-with the same 1\,kHz control rate and observer settings. The original
+The circular force reconstruction uses a repeated simulation with the
+optimized controller, the same 1\,kHz control rate and the same observer settings. The original
 run missed three samples during the first impact cycle. The repeat
 recorded every sample and the reconstructed force follows the simulated
 force smoothly.
@@ -2021,8 +1932,9 @@ noise, model errors and timing errors.
 \includegraphics[width=0.94\linewidth]{fig09_force_estimation_circular.png}\par
 \medskip
 \includegraphics[width=0.94\linewidth]{fig10_force_estimation_perpendicular.png}
-\caption{Simulated and reconstructed normal force during the first online
-impact. Circular repeat (top) and perpendicular trial (bottom).}
+\caption{Simulated and reconstructed normal force during the first
+impact with the optimized controller. Circular repeat (top) and
+perpendicular trial (bottom).}
 \label{fig:force}
 \end{figure}
 \clearpage
@@ -2033,7 +1945,7 @@ impact. Circular repeat (top) and perpendicular trial (bottom).}
 \small
 \begin{tabular}{lrrrr}
 \toprule
-Online run & QP updates & Rejected & Min.\ margin (rad) & Peak motor limit (\%)\\
+Optimized trial & QP solves & Rejected & Min.\ margin (rad) & Peak motor limit (\%)\\
 \midrule
 Circular & 4412 & 0 & 0.06089 & 78.6\\
 Perpendicular & 570 & 0 & 0.06083 & 77.9\\
@@ -2044,12 +1956,12 @@ nominal motor torque as a percentage of its configured limit.}
 \label{tab:qp}
 \end{table}
 
-Both pairs pass \texttt{compare\_runs}, including its checks on trial
-and first-cycle completion, first-impact metrics and sampled position,
-velocity and torque limits. Every QP solution is accepted, with maximum
+Both comparisons satisfy the specified criteria for trial and first-cycle
+completion, pre-impact velocity, effective mass reduction and sampled
+joint position, velocity and torque limits. Every QP solution is accepted, with maximum
 recorded inequality errors of $2.24\times10^{-5}$ and $2.46\times10^{-5}$
 for the circular and perpendicular trials, respectively, within the
-numerical tolerance. The logs show zero actuator clipping. Both online
+numerical tolerance. No torque command was modified by saturation. Both optimized
 trials approach within 0.001\,rad of the 0.06\,rad operating margin,
 leaving little additional clearance for disturbances.
 
@@ -2059,29 +1971,30 @@ leaving little additional clearance for disturbances.
 \setlength{\tabcolsep}{5pt}
 \begin{tabular}{lrrrrr}
 \toprule
-Run & \shortstack{Update mean\\(ms)} & \shortstack{Update p95\\(ms)}
-& \shortstack{Update max.\\(ms)} & \shortstack{Callback p95\\(ms)}
+Trial & \shortstack{Controller\\mean (ms)} & \shortstack{Controller\\p95 (ms)}
+& \shortstack{Controller\\max. (ms)} & \shortstack{Total\\computation p95\\(ms)}
 & \shortstack{Missed samples\\count (\%)}\\
 \midrule
 Circular baseline & 0.423 & 0.677 & 9.794 & 1.660 & 83 (1.844)\\
-Circular online & 0.902 & 1.457 & 8.266 & 2.545 & 89 (1.977)\\
+Circular optimized & 0.902 & 1.457 & 8.266 & 2.545 & 89 (1.977)\\
 Perpendicular baseline & 0.417 & 0.653 & 11.126 & 1.604 & 3 (0.525)\\
-Perpendicular online & 0.518 & 0.634 & 10.002 & 1.119 & 1 (0.175)\\
+Perpendicular optimized & 0.518 & 0.634 & 10.002 & 1.119 & 1 (0.175)\\
 \bottomrule
 \end{tabular}
-\caption{Wall-clock timing for controller updates and simulator callbacks.
+\caption{Controller computation time and total computation time per sampling instant.
 p95 denotes the 95th percentile. Missed samples are counted against the
 number expected at 1\,kHz over the recorded time span. The percentage
 uses that expected count as its denominator.}
 \label{tab:timing}
 \end{table}
 
-The online update p95 is 1.457\,ms for the circular run and
-0.634\,ms for the perpendicular run. The circular controller therefore
+The p95 computation time of the optimized controller is 1.457\,ms for the
+circular trial and 0.634\,ms for the perpendicular trial. The circular controller therefore
 exceeds the 1\,ms period of a 1\,kHz loop at this percentile.
-The full simulator callback includes controller execution,
-monitoring and publication, and its p95 exceeds 1\,ms in both trials.
-The update maxima exceed even the 5\,ms budget at RTF 0.20. These
+The total computation time per sampling instant includes control,
+observation, contact-force evaluation and data recording. Its p95 exceeds
+1\,ms in both trials.
+The maximum controller computation times exceed the 5\,ms budget at RTF 0.20. These
 measurements describe performance in simulation and show why real-time
 operation needs a timing test of the full control loop.
 
@@ -2090,16 +2003,10 @@ The measured changes in contact loads and tracking reflect the behaviour
 of the two controllers as a whole, including differences in the Jacobian
 pseudoinverse, damping of redundant joint motion and handling of limits.
 
-One earlier controller guided the robot towards a fixed posture chosen for
-its low effective mass, which required a separate optimization for each
-task, and another switched to Cartesian impedance feedback during contact.
-The current controller calculates the mass gradient during motion and uses
-the same tracking law throughout the approach and contact.
-
 The simulation checks clearance with a box around the hand and applies
-the wall force at the fingertip. In the circular online run, the box first
+the wall force at the fingertip. In the circular optimized trial, the box first
 overlaps the wall plane 43\,ms before fingertip contact and reaches a
-maximum overlap of 11.92\,mm. In the perpendicular online run, the overlap
+maximum overlap of 11.92\,mm. In the perpendicular optimized trial, the overlap
 starts 16\,ms before contact and reaches 7.15\,mm.
 
 If the hand touches the wall first on the real robot, both the Jacobian at
@@ -2122,7 +2029,7 @@ and stayed below 0.30\,mm.
 The passive elastic model gives a good estimate of the change in peak
 force, and the way the force changes throughout contact with the controller
 active helps explain the measured duration and impulse. Both circular
-controllers complete two continuous laps, and their primary contact
+controllers complete two continuous laps, and their first contact
 times differ by 1\,ms on each lap.
 
 A first step towards testing robustness in simulation is to repeat the
@@ -2155,13 +2062,13 @@ The observer is enabled in all listed runs.
 \begin{itemize}
 \item Circular baseline:
   \path{runs/circle_baseline_20261203_165603.npz}
-\item Circular online:
+\item Circular optimized:
   \path{runs/optimized_full_online_qp_circular_20261203_165648.npz}
 \item Perpendicular baseline:
   \path{runs/baseline_perp_20261203_170049.npz}
-\item Perpendicular online:
+\item Perpendicular optimized:
   \path{runs/optimized_full_online_qp_perp_20261203_170414.npz}
-\item Circular online repeat (force reconstruction), log identifier
+\item Circular optimized repeat (force reconstruction), log identifier
   \path{20261204_093200}.
 \end{itemize}
 All plots were generated by the project's
