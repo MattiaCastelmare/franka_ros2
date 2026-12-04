@@ -77,22 +77,9 @@ With this choice, the following structural property holds:
 In the following, we use
 $c(q,\dot{q}) = C(q,\dot{q})\dot{q}$.
 
-We denote the desired motor torque by $\tau_d$; both $\tau_d$ and
-$\tau$ include gravity compensation. In Gazebo, the Franka plugin
-provides this compensation, so the controller sends $\tau_d-g(q)$.
-At command application, saturation gives
-\begin{equation}
-    \boxed{\tau=g(q)+\operatorname{sat}_{T}\bigl(\tau_d-g(q)\bigr).}
-    \label{eq:torque_saturation}
-\end{equation}
-Here $T\in\mathbb{R}^{7}$ contains positive command limits, and
-$\operatorname{sat}_{T}$ limits each component to $[-T_i,T_i]$.
-If the command is within these limits, saturation leaves it unchanged
-and $\tau=\tau_d$.
-
-On the real robot, the Franka Control Interface also adds
-gravity compensation to user torque commands
-\cite{franka-fci}.
+We denote the desired total motor torque by $\tau_d$. Both $\tau_d$
+and the applied torque $\tau$ include gravity. When the request is
+applied without saturation, $\tau=\tau_d$.
 
 The fingertip position is $p(q) \in \mathbb{R}^{3}$,
 expressed in the fixed robot base frame. Its translational
@@ -346,10 +333,6 @@ the nominal robot dynamic model, and the applied
 motor torque. No measurement of joint accelerations
 or external contact forces is required.
 
-The applied motor torque is obtained from
-equation~\eqref{eq:torque_saturation}; the observer therefore accounts
-for saturation through $\boldsymbol{\tau}$.
-
 Under the assumption of an exact dynamic model and
 knowledge of the applied motor torque, the residual
 dynamics are obtained as
@@ -582,9 +565,6 @@ computed by inverse dynamics:
     }.
     \label{eq:baseline_torque}
 \end{equation}
-
-The applied motor torque follows
-equation~\eqref{eq:torque_saturation}.
 
 Under nominal free-motion conditions, assuming an
 exact dynamic model, negligible delays and no actuator
@@ -822,16 +802,16 @@ $(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)$. To form the constraints,
 it first predicts the state at which the new command starts acting.
 Let $h$ be the nominal control period, $h_g$ the Gazebo integration step
 and $\Delta$ the command delay. During the delay, the prediction uses
-the preceding command. With $\boldsymbol{\tau}_{d,k-1}$ the previous
-desired motor torque and $\boldsymbol{g}_{a,k-1}$ the gravity term
-used to compute that command, its nominal joint acceleration is
+the preceding command. Let $\boldsymbol{\tau}_k=\boldsymbol{\tau}(t_k)$
+be the total motor torque acting before the new command takes effect.
+The estimated nominal joint acceleration is
 \begin{equation}
     \boldsymbol{u}_{\mathrm{prev}}=
     \boldsymbol{M}(\boldsymbol{q}_k)^{-1}
     \left[
-        \operatorname{sat}_{T}
-        \bigl(\boldsymbol{\tau}_{d,k-1}-\boldsymbol{g}_{a,k-1}\bigr)
+        \boldsymbol{\tau}_k
         -\boldsymbol{c}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)
+        -\boldsymbol{g}(\boldsymbol{q}_k)
     \right].
 \end{equation}
 With semi-implicit Euler integration, the predicted state
@@ -883,8 +863,8 @@ Let $w>0$ be the Cartesian tracking weight,
 $\underline{\boldsymbol{u}},
 \overline{\boldsymbol{u}}\in\mathbb{R}^{7}$
 the lower and upper joint acceleration bounds,
-and $\boldsymbol{T}$ the positive torque limits defined in
-Section~\ref{sec:joint-dynamics}.
+and $\boldsymbol{T}\in\mathbb{R}^{7}$ the vector of positive
+configured torque limits.
 
 The desired motor torque associated with the decision variable is
 \begin{equation}
@@ -897,11 +877,8 @@ The desired motor torque associated with the decision variable is
     \boldsymbol{g}_a.
 \end{equation}
 
-The QP constrains both the command
-$\boldsymbol{\tau}_d(\boldsymbol{u})-\boldsymbol{g}_a$ and the nominal
-motor torque $\boldsymbol{\tau}_d(\boldsymbol{u})$ using the same limits,
-and selects the joint acceleration
-$\boldsymbol{u}_Q$:
+The controller selects $\boldsymbol{u}_Q$ subject to the joint
+acceleration and torque bounds:
 \begin{equation}
 \boxed{
 \begin{aligned}
@@ -941,6 +918,13 @@ $\boldsymbol{u}_Q$:
 }
 \label{eq:optimized_qp}
 \end{equation}
+
+\emph{Implementation note.}
+The simulation interface provides gravity compensation and receives
+$\boldsymbol{\tau}_d-\boldsymbol{g}_a$. Its command limit gives the
+first torque inequality, while the second limits total motor torque.
+Both use the same configured $\boldsymbol{T}$. The Franka Control
+Interface also adds gravity compensation to user commands~\cite{franka-fci}.
 
 The quantities in the objective and constraints are held fixed
 during each QP solve. All inequalities are interpreted componentwise.
@@ -1105,8 +1089,8 @@ that the returned solution $\boldsymbol{u}_Q$
 satisfies all inequality constraints within a
 prescribed numerical tolerance.
 
-If the solution is accepted, the controller sends
-$\boldsymbol{\tau}_d(\boldsymbol{u}_Q)-\boldsymbol{g}_a$.
+Accepted solutions determine the desired motor torque through
+equation~\eqref{eq:optimized_torque}.
 
 If the solver fails to provide an acceptable solution,
 the trial is terminated and a joint damping command
