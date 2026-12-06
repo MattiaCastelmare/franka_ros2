@@ -1524,30 +1524,31 @@ perpendicular trial (bottom).}
 \clearpage
 
 \subsection{Constraint checks and computation time}
+The solver accepted all QP solutions in both optimized trials
+(Table~\ref{tab:qp}). The maximum constraint errors were
+$2.24\times10^{-5}$ for the circular trial and $2.46\times10^{-5}$ for
+the perpendicular trial, both within tolerance. The minimum joint
+clearance stayed above the 0.06\,rad margin in both trials.
+
 \begin{table}[htbp]
 \centering
 \small
 \begin{tabular}{lrrrr}
 \toprule
-Optimized trial & QP solves & Rejected & Min.\ margin (rad) & Peak motor limit (\%)\\
+Optimized trial & QP solves & Rejected & Min.\ clearance (rad) & Peak torque (\% of limit)\\
 \midrule
 Circular & 4412 & 0 & 0.06089 & 78.6\\
 Perpendicular & 570 & 0 & 0.06083 & 77.9\\
 \bottomrule
 \end{tabular}
-\caption{QP acceptance, minimum sampled joint clearance and peak
-nominal motor torque as a percentage of its configured limit.}
+\caption{QP acceptance, minimum joint clearance and peak motor torque.}
 \label{tab:qp}
 \end{table}
 
-Both comparisons satisfy the specified criteria for trial and first-cycle
-completion, pre-impact velocity, effective mass reduction and sampled
-joint position, velocity and torque limits. Every QP solution is accepted, with maximum
-recorded inequality errors of $2.24\times10^{-5}$ and $2.46\times10^{-5}$
-for the circular and perpendicular trials, respectively, within the
-numerical tolerance. Both optimized trials approach within 0.001\,rad
-of the 0.06\,rad operating margin,
-leaving little additional clearance for disturbances.
+Table~\ref{tab:timing} lists computation times and missed samples.
+The 95th percentile (p95) is the time within which 95\% of samples
+were processed. Total time includes control, observation, contact
+force evaluation and data recording.
 
 \begin{table}[htbp]
 \centering
@@ -1565,21 +1566,13 @@ Perpendicular baseline & 0.417 & 0.653 & 11.126 & 1.604 & 3 (0.525)\\
 Perpendicular optimized & 0.518 & 0.634 & 10.002 & 1.119 & 1 (0.175)\\
 \bottomrule
 \end{tabular}
-\caption{Controller computation time and total computation time per sampling instant.
-Missed samples are counted against the
-number expected at 1\,kHz over the recorded time span. The percentage
-uses that expected count as its denominator.}
+\caption{Computation time per sample and missed samples. The percentages
+use the number of samples expected at 1\,kHz over the recorded time span.}
 \label{tab:timing}
 \end{table}
 
-The controller p95 exceeds the 1\,ms period of a 1\,kHz loop only in
-the optimized circular trial.
-The total computation time per sampling instant includes control,
-observation, contact-force evaluation and data recording. Its p95 exceeds
-1\,ms in both trials.
-The maximum controller computation times exceed the 5\,ms budget at RTF 0.20. These
-measurements describe performance in simulation and show why real-time
-operation needs a timing test of the full control loop.
+The controller p95 exceeded 1\,ms only in the optimized circular trial.
+The total computation p95 exceeded 1\,ms in all four trials.
 
 \clearpage
 \section{Circular tracking near a kinematic singularity}
