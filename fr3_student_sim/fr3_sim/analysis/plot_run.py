@@ -20,6 +20,7 @@ detachment or the start of recompression, whichever occurs first.
 Circular runs also produce ``X_all_collisions.png`` with the same quantities
 over the full run, using one cycle per recorded contact. Optimized logs use
 ten main panels. Baseline logs use the generic layout for their user signals.
+The --no-impulse option omits the impulse panel from the first-impact figure.
 Further analyses (detection delay, tracking error ...) can be computed from
 the log. In Python::
 
@@ -300,7 +301,7 @@ def _first_impact_force_figure(run: dict, plt):
     return fig
 
 
-def plot(run: dict, path_png: str, show: bool = True):
+def plot(run: dict, path_png: str, show: bool = True, *, show_impulse: bool = True):
     import matplotlib
     if not show:
         matplotlib.use('Agg')
@@ -315,7 +316,7 @@ def plot(run: dict, path_png: str, show: bool = True):
             'impedance_hqp.py', 'controller_impedance_hqp.py'):
         from fr3_sim.analysis.plot_impedance import impedance_figure
         fig = impedance_figure(run, plt)
-        _save_figures(run, fig, path_png, show, plt)
+        _save_figures(run, fig, path_png, show, plt, show_impulse=show_impulse)
         return
     t = run['t']
     user = [k for k in run if k.startswith('user_') and k not in ('user_p_ref',)]
@@ -349,10 +350,10 @@ def plot(run: dict, path_png: str, show: bool = True):
         _signal_legend(a, secondary=penetration_axis if a is contact_axis else None)
     fig.suptitle(run['meta']['controller'].rsplit('/', 1)[-1])
     fig.tight_layout(rect=(0, 0, 1, 0.975))
-    _save_figures(run, fig, path_png, show, plt)
+    _save_figures(run, fig, path_png, show, plt, show_impulse=show_impulse)
 
 
-def _save_figures(run, fig, path_png, show, plt):
+def _save_figures(run, fig, path_png, show, plt, *, show_impulse=True):
     """Save the tracking, contact and available observer figures for a run."""
     path = Path(path_png)
     fig.savefig(path_png, dpi=110)
@@ -369,7 +370,7 @@ def _save_figures(run, fig, path_png, show, plt):
             force_path = path.with_name(path.stem + '_force_estimation.png')
             force_fig.savefig(force_path, dpi=200)
             print(f'  force estimation plot: {force_path}')
-    collision_fig = collision_figure(run, plt)
+    collision_fig = collision_figure(run, plt, show_impulse=show_impulse)
     collision_path = path.with_name(path.stem + '_collision' + path.suffix)
     collision_fig.savefig(collision_path, dpi=110)
     print(f'  collision plot: {collision_path}')
@@ -390,6 +391,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('logs', nargs='+')
     ap.add_argument('--no-show', action='store_true', help='write figures without opening windows')
+    ap.add_argument('--no-impulse', action='store_true',
+                    help='omit the impulse panel and center energy in the first-impact figure')
     a = ap.parse_args()
     for path in a.logs:
         if not path:
@@ -403,7 +406,7 @@ def main():
             print(f'  {k:30s} {v:.4g}' if isinstance(v, float) else f'  {k:30s} {v}')
         if 'residual' in run:
             print(f'  detection_times_s: {detection_times(run).tolist()}')
-        plot(run, path[:-4] + '.png', show=not a.no_show)
+        plot(run, path[:-4] + '.png', show=not a.no_show, show_impulse=not a.no_impulse)
 
 
 if __name__ == '__main__':

@@ -1582,16 +1582,15 @@ The total computation p95 exceeded 1\,ms in all four trials.
 Both controllers follow two laps of the same $0.04$\,m circle in the
 $x$--$z$ plane. The initial posture places the reference near the workspace
 boundary with the arm extended. The vertical wall lies at the circle
-centre's $x$ coordinate, approximately $0.589$\,m. At the first
-crossing, the reference velocity points along $-n$, so the reference
-approaches the surface normally.
+centre's $x$ coordinate, approximately $0.589$\,m. At the first crossing
+of the wall plane, the reference velocity is normal to the wall.
 
 \subsection{Reduced Cartesian task}
 Both controllers compute the same target $\ddot{\boldsymbol{x}}$ from
 equation~\eqref{eq:cartesian_target}. At a singular configuration,
-$\boldsymbol{J}\boldsymbol{u}$ spans fewer than three Cartesian directions.
-Near such a configuration, inverting a small singular value can produce a
-large joint acceleration for a small Cartesian request.
+the Jacobian loses rank, leaving fewer than three independently
+controllable Cartesian directions. Close to a singularity, inverting a
+small singular value can amplify the required joint acceleration.
 
 The singular value decomposition (SVD)
 $\boldsymbol{J}=\boldsymbol{U}\boldsymbol{\Sigma}\boldsymbol{V}^{T}$
@@ -1619,15 +1618,14 @@ values. The reduced task is
 \end{equation}
 
 \subsection{Baseline controller}
-The baseline uses damped least squares (DLS) to find the tracking
-acceleration. The objective combines the reduced tracking error
-with a penalty on joint acceleration:
+The baseline computes the tracking acceleration by damped least squares
+(DLS) with damping factor $\lambda=0.005$. The objective trades Cartesian
+tracking accuracy for smaller joint accelerations:
 \begin{equation}
     \min_{\boldsymbol{u}}\;
     \tfrac12\|\boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{u}
                -\ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\|_2^2
-    +\tfrac{\lambda^2}{2}\|\boldsymbol{u}\|_2^2,
-    \qquad \lambda=0.005 .
+    +\tfrac{\lambda^2}{2}\|\boldsymbol{u}\|_2^2.
     \label{eq:singular_baseline_ls}
 \end{equation}
 In the coordinates $\boldsymbol{y}=\boldsymbol{V}_r^T\boldsymbol{u}$,
@@ -1712,7 +1710,10 @@ It follows that $\boldsymbol{J}_r\boldsymbol{N}_{M,r}=\boldsymbol{0}$
 and $\boldsymbol{J}_r\boldsymbol{M}^{-1}\boldsymbol{N}_{M,r}^T=\boldsymbol{0}$.
 The first identity is used for joint damping and the second for the mass
 gradient, whose torque contribution is projected before conversion to
-joint acceleration. The resulting preference is
+joint acceleration. The tracking acceleration and null-space projector
+come from the reduced task. The mass gradient uses the full translational
+Jacobian $\boldsymbol{J}(\boldsymbol{q})$ and the wall normal. The resulting
+preferred acceleration is
 \begin{equation}
     \boxed{\begin{aligned}
         \boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
@@ -1725,11 +1726,10 @@ joint acceleration. The resulting preference is
     \end{aligned}}
     \label{eq:singular_optimized_preference}
 \end{equation}
-The mass gradient still uses the physical Jacobian and the wall normal.
-Let $\mathcal{F}_k$ be the feasible set given by the joint and torque
-constraints in equation~\eqref{eq:optimized_qp}. The QP uses the new
-preference and keeps the full Cartesian tracking error. The optimized
-law is
+The QP also uses $\boldsymbol{J}(\boldsymbol{q})$ for Cartesian tracking.
+It selects the joint acceleration from the feasible set $\mathcal{F}_k$
+defined by the joint and torque constraints in
+equation~\eqref{eq:optimized_qp}:
 \begin{equation}
     \boxed{
         \boldsymbol{u}_{Q,k}
@@ -1745,18 +1745,16 @@ The desired motor torque is $\boldsymbol{\tau}_{d,k}(\boldsymbol{u}_{Q,k})$
 from equation~\eqref{eq:optimized_torque}.
 
 \subsection{Tracking and force reconstruction limits}
-Regularization reduces the response in retained directions with small
-singular values. If a direction is discarded at a nonzero singular
-value, the secondary terms can still affect motion along it. At an exact
-rank loss, forces that differ only along a lost Cartesian direction
-produce the same external joint torque, so the full contact force
-becomes ambiguous.
+If a direction is discarded at a nonzero singular value, the secondary
+terms can still affect motion along it. At rank loss, force components
+in the null space of $\boldsymbol{J}^{\mathsf T}$ are unobservable from
+external joint torques.
 
-\subsection{Results and effect of the mass gain}
-All trials completed both laps. The numerical rank stayed at three in
-the recorded samples, so these results describe the regularized controller
-operating at full rank. The normal speed at the first impact was about
-$0.1256$\,m/s in all three trials.
+\subsection{Baseline and optimized results}
+The numerical rank stayed at three in all recorded samples along this
+trajectory near a singular configuration. Both controllers completed
+two laps and reached a normal speed of about $0.1256$\,m/s at first impact.
+The optimized controller used $k_m=4$.
 
 \begin{table}[htbp]
 \centering
@@ -1767,23 +1765,39 @@ Trial & \shortstack{Pre-impact mass\\(kg)}
       & \shortstack{Pre-impact RMS\\error (mm)}\\
 \midrule
 Baseline & 3.460 & -- & 0.0130\\
-Optimized, $k_m=2$ & 3.257 & 5.87 & 0.0171\\
-Optimized, $k_m=4$ & 3.119 & 9.85 & 0.0181\\
+Optimized & 3.119 & 9.85 & 0.0181\\
 \bottomrule
 \end{tabular}
-\caption{First impact in the circular trials with singularity handling.
-Mass reductions are relative to the baseline.}
+\caption{First impact in the circular comparison near a kinematic singularity.}
 \label{tab:singular-circle}
 \end{table}
 
-Increasing only $k_m$ from 2 to 4 improved the first-impact mass
-reduction, with a small increase in pre-impact tracking error
-(Table~\ref{tab:singular-circle}). The second-lap pre-impact mass stayed
-close to $3.03$\,kg for both gains. The higher gain also increased the
-maximum estimated overlap between the hand and wall from $14.9$ to
-$21.8$\,mm, showing that the choice of gain affects hand clearance as
-well as tracking.
+The optimized controller reduces the first-impact effective mass with a
+small increase in pre-impact tracking error (Table~\ref{tab:singular-circle}).
+The maximum estimated overlap between the hand and wall increases from
+$9.40$ to $21.8$\,mm.
 
+Figures~\ref{fig:singular-baseline-collision}
+and~\ref{fig:singular-optimized-collision} show a lower peak force and
+penetration in the optimized trial.
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\linewidth]{fig11_singular_baseline_collision}
+\caption{Circular baseline near a kinematic singularity, first
+compression--release cycle.}
+\label{fig:singular-baseline-collision}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=\linewidth]{fig13_singular_optimized_km4_collision}
+\caption{Circular optimized controller near a kinematic singularity,
+first compression--release cycle.}
+\label{fig:singular-optimized-collision}
+\end{figure}
+
+\clearpage
 \section{Discussion and limits}
 The measured changes in contact loads and tracking reflect the behaviour
 of the two controllers as a whole, including differences in the Jacobian
@@ -1857,17 +1871,16 @@ The observer is enabled in all listed runs.
 \item Circular optimized repeat (force reconstruction), log identifier
   \path{20261204_093200}.
 \end{itemize}
-All plots were generated by the project's
-\texttt{plot\_run} executable using these runs. The circular
+The report figures were generated by the project's
+\texttt{plot\_run} executable. The circular
 force-reconstruction figure uses the repeat. The nominal results and
 timing tables use the four comparison runs.
 
-The circular comparison with singularity handling uses the following logs
-in \path{runs/singular_mass_gain_20261205_xoZu/}.
+The circular comparison with singularity handling and its first-impact
+figures use the following logs in \path{runs/singular_mass_gain_20261205_xoZu/}.
 \begin{itemize}
 \item Baseline: \path{baseline_20261205_110930.npz}
-\item Optimized, $k_m=2$: \path{km2_20261205_110728.npz}
-\item Optimized, $k_m=4$: \path{km4_20261205_110811.npz}
+\item Optimized: \path{km4_20261205_110811.npz}
 \end{itemize}
 
 \clearpage

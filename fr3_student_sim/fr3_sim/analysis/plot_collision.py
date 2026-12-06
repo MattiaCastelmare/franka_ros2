@@ -42,13 +42,14 @@ def _value(value, unit, decimals=3):
     return f'{value:.{decimals}f} {unit}'
 
 
-def collision_figure(run: dict, plt):
+def collision_figure(run: dict, plt, *, show_impulse: bool = True):
     """Show the first compression-release cycle and incoming energy.
 
     Five time panels include 50 ms before recorded contact and stop at the
     selected cycle end. The sixth panel reports the pre-contact energy and
     the mass and speed used to calculate it. Missing/incomplete data are
     labelled explicitly. The normal impulse starts at recorded contact.
+    With show_impulse=False, the energy summary spans the bottom row.
     """
     signals = collision_signals(run)
     summary = signals['metrics']
@@ -177,5 +178,10 @@ def collision_figure(run: dict, plt):
     else:
         subtitle = 'No contact recorded' if signals['normal_force_N'] is not None else 'Contact force not logged'
     fig.text(0.5, 0.955, subtitle, ha='center', va='top', fontsize=9)
+    if not show_impulse:
+        fig.delaxes(impulse_axis)
+        energy_axis.set_subplotspec(grid[2, 0].get_subplotspec().get_gridspec()[2, :])
+        axes[2].tick_params(labelbottom=True)
+        axes[2].set_xlabel(r'$t-t_c$ [s]' if relative else 't [s]')
     fig.tight_layout(rect=(0, 0, 1, 0.90), h_pad=2.0)
     return fig
