@@ -49,7 +49,7 @@ position, velocity and acceleration vectors, respectively.
 The nominal rigid-body dynamics are
 \begin{equation}
     M(q)\ddot{q} + C(q,\dot{q})\dot{q} + g(q)
-    = \tau + \tau_{\mathrm{ext}},
+    = \tau(t) + \tau_{\mathrm{ext}}(t),
 \end{equation}
 where $M(q)$ is the symmetric positive-definite joint inertia
 matrix, $C(q,\dot{q})\dot{q}$ contains the Coriolis and
@@ -71,7 +71,7 @@ symbols of the first kind, namely
 \end{equation}
 With this choice, the following structural property holds:
 \begin{equation}
-    \dot{M}(q) = C(q,\dot{q}) + C^T(q,\dot{q}).
+    \dot{M}(q,\dot q) = C(q,\dot{q}) + C^T(q,\dot{q}).
     \label{eq:inertia-identity}
 \end{equation}
 In the following, we use
@@ -90,16 +90,17 @@ Jacobian is defined as
 \end{equation}
 with the associated differential kinematics
 \begin{equation}
-    \dot{p} = J(q)\dot{q},
+    \dot{p}(q,\dot q) = J(q)\dot{q},
 \end{equation}
 \begin{equation}
-    \ddot{p} = J(q)\ddot{q} + \dot{J}(q,\dot{q})\dot{q}.
+    \ddot{p}(q,\dot q,\ddot q) = J(q)\ddot{q} + \dot{J}(q,\dot{q})\dot{q}.
 \end{equation}
 
 The position task has four redundant degrees of freedom
 when $J(q)$ has full row rank, i.e.,
 $\operatorname{rank}(J(q)) = 3$.
-In the following, we assume this condition.
+The nominal experiments assume this condition. Section~\ref{sec:singular-circle}
+describes the circular variant with singularity handling.
 
 \subsection{Virtual wall contact model}
 The virtual wall is modeled as a plane passing through
@@ -118,7 +119,7 @@ defined as
 The normal velocity toward the wall is given by
 \begin{equation}
     v_n(\boldsymbol{q},\dot{\boldsymbol{q}})
-    = \dot{\delta}
+    = \dot{\delta}(\boldsymbol{q},\dot{\boldsymbol{q}})
     = -\boldsymbol{n}^{T}
     \boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}.
 \end{equation}
@@ -133,9 +134,10 @@ is modeled through a unilateral spring-damper contact law:
 \begin{equation}
     F_n(\boldsymbol{q},\dot{\boldsymbol{q}}) =
     \begin{cases}
-        k_e\delta + b_e\max(\dot{\delta},0),
-        & \delta > 0, \\[2pt]
-        0, & \delta \leq 0,
+        k_e\delta(\boldsymbol{q})
+        + b_e\max\!\bigl(v_n(\boldsymbol{q},\dot{\boldsymbol{q}}),0\bigr),
+        & \delta(\boldsymbol{q}) > 0, \\[2pt]
+        0, & \delta(\boldsymbol{q}) \leq 0,
     \end{cases}
     \label{eq:wall}
 \end{equation}
@@ -152,20 +154,23 @@ remains active until detachment.
 The velocity along the wall is the component of the fingertip
 velocity perpendicular to its normal:
 \begin{equation}
-    \boldsymbol{v}_t
+    \boldsymbol{v}_t(\boldsymbol{q},\dot{\boldsymbol{q}})
     =(\boldsymbol{I}_3-\boldsymbol{n}\boldsymbol{n}^T)
       \boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}
     =\boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}
-      +v_n\boldsymbol{n}.
+      +v_n(\boldsymbol{q},\dot{\boldsymbol{q}})\boldsymbol{n}.
 \end{equation}
 The tangential force is modeled as smooth sliding friction:
 \begin{equation}
-    \boldsymbol{F}_t
-    =-\mu F_n
-      \frac{\boldsymbol{v}_t}
-           {\sqrt{\boldsymbol{v}_t^T\boldsymbol{v}_t+v_s^2}},
-    \qquad
-    \boldsymbol{F}=F_n\boldsymbol{n}+\boldsymbol{F}_t.
+    \begin{aligned}
+    \boldsymbol{F}_t(\boldsymbol{q},\dot{\boldsymbol{q}})
+    &=-\mu F_n(\boldsymbol{q},\dot{\boldsymbol{q}})
+      \frac{\boldsymbol{v}_t(\boldsymbol{q},\dot{\boldsymbol{q}})}
+           {\sqrt{\|\boldsymbol{v}_t(\boldsymbol{q},\dot{\boldsymbol{q}})\|_2^2+v_s^2}},\\
+    \boldsymbol{F}(\boldsymbol{q},\dot{\boldsymbol{q}})
+    &=F_n(\boldsymbol{q},\dot{\boldsymbol{q}})\boldsymbol{n}
+      +\boldsymbol{F}_t(\boldsymbol{q},\dot{\boldsymbol{q}}).
+    \end{aligned}
     \label{eq:tangential-friction}
 \end{equation}
 Here $\mu\geq0$ is the dimensionless friction coefficient and
@@ -173,8 +178,7 @@ $v_s>0$, expressed in m/s, sets the transition near zero sliding speed.
 The force opposes sliding and therefore dissipates energy. Its magnitude
 approaches $\mu F_n$ when $\|\boldsymbol{v}_t\|$ is large compared with
 $v_s$, while the smooth denominator avoids a sudden change in force
-when the sliding direction reverses. At zero sliding speed the
-tangential force is zero. When the fingertip is outside the wall,
+when the sliding direction reverses. When the fingertip is outside the wall,
 $F_n=0$ and both contact-force components vanish.
 
 By the principle of virtual work, the corresponding
@@ -238,13 +242,11 @@ Cartesian acceleration along the outward wall normal is
     \boldsymbol{J}(\boldsymbol{q})
     \boldsymbol{M}^{-1}(\boldsymbol{q})
     \boldsymbol{J}^{T}(\boldsymbol{q})
-    \boldsymbol{n}F_n
+    \boldsymbol{n}F_n(\boldsymbol{q},\dot{\boldsymbol{q}})
     =
-    \frac{F_n}{m_n(\boldsymbol{q})}.
+    \frac{F_n(\boldsymbol{q},\dot{\boldsymbol{q}})}{m_n(\boldsymbol{q})}.
 \end{equation}
 
-Let the superscript $-$ denote quantities evaluated
-at the sample immediately preceding the first contact.
 The equivalent kinetic energy associated with motion
 along the wall normal is defined as
 \begin{equation}
@@ -273,22 +275,22 @@ The generalized momentum of the robot is defined as
     \boldsymbol{M}(\boldsymbol{q})\dot{\boldsymbol{q}}.
 \end{equation}
 
-Differentiating the generalized momentum and using the robot
+Differentiating the momentum and using the robot
 dynamics together with equation~\eqref{eq:inertia-identity} gives
 \begin{equation}
 \begin{aligned}
-    \dot{\boldsymbol{\pi}}
+    \dot{\boldsymbol{\pi}}(t)
     &=
-    \dot{\boldsymbol{M}}(\boldsymbol{q})\dot{\boldsymbol{q}}
+    \dot{\boldsymbol{M}}(\boldsymbol{q},\dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
     +
     \boldsymbol{M}(\boldsymbol{q})\ddot{\boldsymbol{q}}
     \\
     &=
-    \boldsymbol{\tau}
+    \boldsymbol{\tau}(t)
     - \boldsymbol{g}(\boldsymbol{q})
     + \boldsymbol{C}^{T}(\boldsymbol{q},
     \dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
-    + \boldsymbol{\tau}_{\mathrm{ext}}.
+    + \boldsymbol{\tau}_{\mathrm{ext}}(t).
 \end{aligned}
 \end{equation}
 
@@ -296,19 +298,19 @@ The momentum observer estimates the generalized momentum
 $\hat{\boldsymbol{\pi}}$ and computes the residual vector
 $\boldsymbol{r}$ according to
 \begin{equation}
-    \dot{\hat{\boldsymbol{\pi}}}
+    \dot{\hat{\boldsymbol{\pi}}}(t)
     =
-    \boldsymbol{\tau}
+    \boldsymbol{\tau}(t)
     - \boldsymbol{g}(\boldsymbol{q})
     + \boldsymbol{C}^{T}(\boldsymbol{q},
     \dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
-    + \boldsymbol{r},
+    + \boldsymbol{r}(t),
 \end{equation}
 \begin{equation}
-    \boldsymbol{r}
+    \boldsymbol{r}(t)
     =
     \boldsymbol{K}_O
-    \left(\boldsymbol{\pi}-\hat{\boldsymbol{\pi}}\right),
+    \left(\boldsymbol{\pi}(t)-\hat{\boldsymbol{\pi}}(t)\right),
 \end{equation}
 where
 \begin{equation}
@@ -330,27 +332,26 @@ which yields $\boldsymbol{r}(t_0)=\boldsymbol{0}$.
 The observer uses the measured joint positions
 $\boldsymbol{q}$ and velocities $\dot{\boldsymbol{q}}$,
 the nominal robot dynamic model, and the applied
-motor torque. No measurement of joint accelerations
-or external contact forces is required.
+motor torque.
 
 Under the assumption of an exact dynamic model and
 knowledge of the applied motor torque, the residual
 dynamics are obtained as
 \begin{equation}
 \begin{aligned}
-    \dot{\boldsymbol{r}}
+    \dot{\boldsymbol{r}}(t)
     &=
     \boldsymbol{K}_O
     \left(
-        \dot{\boldsymbol{\pi}}
-        - \dot{\hat{\boldsymbol{\pi}}}
+        \dot{\boldsymbol{\pi}}(t)
+        - \dot{\hat{\boldsymbol{\pi}}}(t)
     \right)
     \\
     &=
     \boldsymbol{K}_O
     \left(
-        \boldsymbol{\tau}_{\mathrm{ext}}
-        - \boldsymbol{r}
+        \boldsymbol{\tau}_{\mathrm{ext}}(t)
+        - \boldsymbol{r}(t)
     \right).
 \end{aligned}
     \label{eq:residual-dynamics}
@@ -447,9 +448,8 @@ estimated by least squares:
     \widehat F_{n,k}=\boldsymbol{n}^T\widehat{\boldsymbol{F}}_k.
     \label{eq:force-estimation}
 \end{equation}
-Here $\#$ denotes the Moore--Penrose pseudoinverse. Fitting all three
-components accounts for tangential friction, and the full row rank of
-$\boldsymbol{J}$ makes the fitted force unique.
+Fitting all three components accounts for tangential friction, and
+the full row rank of $\boldsymbol{J}$ makes the fitted force unique.
 
 The reconstruction requires two consecutive
 residual samples and is therefore available from
@@ -471,54 +471,52 @@ model inaccuracies and sampling-time errors.
 
 \subsection{Baseline Cartesian tracking}
 
-Let $\boldsymbol{p}_d(t)$, $\dot{\boldsymbol{p}}_d(t)$
-and $\ddot{\boldsymbol{p}}_d(t)$ be the desired Cartesian
-position, velocity and acceleration, respectively.
+Let $\boldsymbol{p}_d(t)$ be the desired Cartesian position.
 
 The Cartesian tracking error and its time derivative
 are defined as
 \begin{equation}
-    \boldsymbol{e}
+    \boldsymbol{e}(\boldsymbol{q},t)
     =
-    \boldsymbol{p}_d - \boldsymbol{p}(\boldsymbol{q}),
+    \boldsymbol{p}_d(t) - \boldsymbol{p}(\boldsymbol{q}),
     \qquad
-    \dot{\boldsymbol{e}}
+    \dot{\boldsymbol{e}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
-    \dot{\boldsymbol{p}}_d
+    \dot{\boldsymbol{p}}_d(t)
     -
     \boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}.
 \end{equation}
 
-The acceleration-level tracking task is
-$\boldsymbol{J}\boldsymbol{u}=\boldsymbol{a}_d$.
-The target $\boldsymbol{a}_d$ is obtained by subtracting
-$\dot{\boldsymbol{J}}\dot{\boldsymbol{q}}$ from the Cartesian acceleration
-requested by proportional--derivative (PD) feedback and feedforward
-acceleration:
+The requested Cartesian acceleration combines proportional--derivative
+(PD) feedback with feedforward acceleration:
 \begin{equation}
-    \boldsymbol{a}_d
+    \boldsymbol{a}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
-    \ddot{\boldsymbol{p}}_d
+    \ddot{\boldsymbol{p}}_d(t)
     +
-    \boldsymbol{K}_p\boldsymbol{e}
+    \boldsymbol{K}_p\boldsymbol{e}(\boldsymbol{q},t)
     +
-    \boldsymbol{K}_d\dot{\boldsymbol{e}}
-    -
-    \dot{\boldsymbol{J}}(\boldsymbol{q},
-    \dot{\boldsymbol{q}})\dot{\boldsymbol{q}}.
-    \label{eq:cartesian_target}
+    \boldsymbol{K}_d\dot{\boldsymbol{e}}(\boldsymbol{q},\dot{\boldsymbol{q}},t),
+    \label{eq:requested_cartesian_acceleration}
 \end{equation}
 where $\boldsymbol{K}_p,\boldsymbol{K}_d
 \in \mathbb{R}^{3 \times 3}$ are diagonal
 positive-definite feedback gain matrices.
 
-For the baseline controller, we denote the Moore--Penrose
-pseudoinverse of the Jacobian by $\boldsymbol{J}^{\#}(\boldsymbol{q})$.
+The differential kinematics give the acceleration task for the nominal
+joint acceleration $\boldsymbol{u}$:
+\begin{equation}
+    \boldsymbol{J}(\boldsymbol{q})\boldsymbol{u}
+    =\boldsymbol{a}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+     -\dot{\boldsymbol{J}}(\boldsymbol{q},\dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
+    \triangleq\ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
+    \label{eq:cartesian_target}
+\end{equation}
 
 The joint acceleration associated with the secondary
 posture objective is defined as
 \begin{equation}
-    \ddot{\boldsymbol{q}}_N
+    \ddot{\boldsymbol{q}}_N(\boldsymbol{q},\dot{\boldsymbol{q}})
     =
     k_{q,B}(\boldsymbol{q}_0-\boldsymbol{q})
     -
@@ -533,21 +531,15 @@ The attraction toward the initial joint configuration
 limits posture drift, while the damping term
 attenuates redundant joint motion.
 
-The baseline joint acceleration is obtained as
+The baseline adds the projected posture term to the minimum-norm
+tracking solution:
 \begin{equation}
-    \boxed{
-    \boldsymbol{u}_B
-    =
-    \boldsymbol{J}^{\#}(\boldsymbol{q})
-    \left(
-        \boldsymbol{a}_d
-        -
-        \boldsymbol{J}(\boldsymbol{q})
-        \ddot{\boldsymbol{q}}_N
-    \right)
-    +
-    \ddot{\boldsymbol{q}}_N
-    }.
+    \boxed{\begin{aligned}
+    \boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+    &=\boldsymbol{J}^{\#}(\boldsymbol{q})\ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)\\
+    &\quad+\bigl(\boldsymbol{I}_7-\boldsymbol{J}^{\#}(\boldsymbol{q})\boldsymbol{J}(\boldsymbol{q})\bigr)
+       \ddot{\boldsymbol{q}}_N(\boldsymbol{q},\dot{\boldsymbol{q}}).
+    \end{aligned}}
     \label{eq:baseline_acceleration}
 \end{equation}
 
@@ -555,9 +547,9 @@ The corresponding desired motor torque is
 computed by inverse dynamics:
 \begin{equation}
     \boxed{
-    \boldsymbol{\tau}_{d,B}
+    \boldsymbol{\tau}_{d,B}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
-    \boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}_B
+    \boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     +
     \boldsymbol{c}(\boldsymbol{q},\dot{\boldsymbol{q}})
     +
@@ -570,24 +562,25 @@ Under nominal free-motion conditions, assuming an
 exact dynamic model, negligible delays and no actuator
 saturation, the applied joint acceleration satisfies
 \begin{equation}
-    \ddot{\boldsymbol{q}}=\boldsymbol{u}_B.
+    \ddot{\boldsymbol{q}}(t)=\boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t).
 \end{equation}
 
 Since the Jacobian has full row rank, the baseline
 acceleration satisfies
 \begin{equation}
-    \boldsymbol{J}(\boldsymbol{q})\boldsymbol{u}_B
+    \boldsymbol{J}(\boldsymbol{q})\boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
-    \boldsymbol{a}_d,
+    \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t),
 \end{equation}
-so that the Cartesian tracking error dynamics are
+so that the error $\boldsymbol{e}(t)=\boldsymbol{e}(\boldsymbol{q}(t),t)$
+follows
 \begin{equation}
     \boxed{
-    \ddot{\boldsymbol{e}}
+    \ddot{\boldsymbol{e}}(t)
     +
-    \boldsymbol{K}_d\dot{\boldsymbol{e}}
+    \boldsymbol{K}_d\dot{\boldsymbol{e}}(t)
     +
-    \boldsymbol{K}_p\boldsymbol{e}
+    \boldsymbol{K}_p\boldsymbol{e}(t)
     =
     \boldsymbol{0}
     }.
@@ -597,46 +590,39 @@ so that the Cartesian tracking error dynamics are
 Under the same model, delay and saturation assumptions, contact
 introduces an additional acceleration term at the joint level:
 \begin{equation}
-    \ddot{\boldsymbol{q}}
+    \ddot{\boldsymbol{q}}(t)
     =
-    \boldsymbol{u}_B
+    \boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     +
     \boldsymbol{M}^{-1}(\boldsymbol{q})
-    \boldsymbol{\tau}_{\mathrm{ext}}.
+    \boldsymbol{\tau}_{\mathrm{ext}}(t).
 \end{equation}
 
 Consequently, the Cartesian tracking error dynamics
 become
 \begin{equation}
     \boxed{
-    \ddot{\boldsymbol{e}}
+    \ddot{\boldsymbol{e}}(t)
     +
-    \boldsymbol{K}_d\dot{\boldsymbol{e}}
+    \boldsymbol{K}_d\dot{\boldsymbol{e}}(t)
     +
-    \boldsymbol{K}_p\boldsymbol{e}
+    \boldsymbol{K}_p\boldsymbol{e}(t)
     =
     -\boldsymbol{J}(\boldsymbol{q})
     \boldsymbol{M}^{-1}(\boldsymbol{q})
-    \boldsymbol{\tau}_{\mathrm{ext}}
+    \boldsymbol{\tau}_{\mathrm{ext}}(t)
     }.
     \label{eq:contact_tracking_error}
 \end{equation}
 
-Thus, the external joint torque acts as a disturbance
-to the nominal Cartesian tracking error dynamics.
-
 \subsection{Optimized tracking with online mass reduction}
 
-The optimized controller uses the same Cartesian tracking
-target $\boldsymbol{a}_d$ defined in
-equation~\eqref{eq:cartesian_target}, exploiting the robot's
+The optimized controller uses the same acceleration task
+in equation~\eqref{eq:cartesian_target} and exploits the robot's
 kinematic redundancy to reduce its directional effective mass.
 
-To introduce secondary objectives without interfering
-with the nominal Cartesian tracking task, the controller
-uses the inertia-weighted pseudoinverse
-$\boldsymbol{J}_M^{\#}(\boldsymbol{q})$, with metric
-$\boldsymbol{M}(\boldsymbol{q})$. The associated null-space projector is
+The controller projects the secondary objectives into the null space
+of the nominal Cartesian tracking task using
 \begin{equation}
     \boldsymbol{N}_M(\boldsymbol{q})
     =
@@ -648,9 +634,9 @@ $\boldsymbol{M}(\boldsymbol{q})$. The associated null-space projector is
 \end{equation}
 
 Among all joint accelerations $\boldsymbol{u}$ satisfying
-$\boldsymbol{J}\boldsymbol{u}=\boldsymbol{a}_d$,
+$\boldsymbol{J}\boldsymbol{u}=\ddot{\boldsymbol{x}}$,
 the solution
-$\boldsymbol{J}_M^{\#}\boldsymbol{a}_d$
+$\boldsymbol{J}_M^{\#}\ddot{\boldsymbol{x}}$
 minimizes the inertia-weighted quadratic cost
 \begin{equation}
     \frac{1}{2}
@@ -661,12 +647,12 @@ minimizes the inertia-weighted quadratic cost
 
 The properties
 \begin{equation}
-    \boldsymbol{J}\boldsymbol{N}_M
+    \boldsymbol{J}(\boldsymbol{q})\boldsymbol{N}_M(\boldsymbol{q})
     =
     \boldsymbol{0}_{3 \times 7},
     \qquad
-    \boldsymbol{J}\boldsymbol{M}^{-1}
-    \boldsymbol{N}_M^T
+    \boldsymbol{J}(\boldsymbol{q})\boldsymbol{M}^{-1}(\boldsymbol{q})
+    \boldsymbol{N}_M^T(\boldsymbol{q})
     =
     \boldsymbol{0}_{3 \times 7}
     \label{eq:dynamic_null_space_properties}
@@ -690,7 +676,7 @@ Defining the vector
 \end{equation}
 and defining
 \begin{equation}
-    \boldsymbol{x}(\boldsymbol{q})
+    \boldsymbol{\xi}(\boldsymbol{q})
     =
     \boldsymbol{M}^{-1}(\boldsymbol{q})
     \boldsymbol{h}(\boldsymbol{q}),
@@ -710,19 +696,19 @@ Differentiating with respect to each joint coordinate
 $q_i$, for $i=1,\ldots,7$, yields
 \begin{equation}
     \boxed{
-    \frac{\partial m_n}{\partial q_i}
+    \frac{\partial m_n(\boldsymbol{q})}{\partial q_i}
     =
-    m_n^2
+    m_n(\boldsymbol{q})^2
     \left[
-        \boldsymbol{x}^{T}
-        \frac{\partial \boldsymbol{M}}{\partial q_i}
-        \boldsymbol{x}
+        \boldsymbol{\xi}^{T}(\boldsymbol{q})
+        \frac{\partial \boldsymbol{M}(\boldsymbol{q})}{\partial q_i}
+        \boldsymbol{\xi}(\boldsymbol{q})
         -
         2
         \left(
-            \frac{\partial \boldsymbol{h}}{\partial q_i}
+            \frac{\partial \boldsymbol{h}(\boldsymbol{q})}{\partial q_i}
         \right)^T
-        \boldsymbol{x}
+        \boldsymbol{\xi}(\boldsymbol{q})
     \right]
     }.
     \label{eq:effective_mass_gradient}
@@ -736,10 +722,10 @@ tracking and null-space damping gives the preferred acceleration:
 \begin{equation}
 \boxed{
 \begin{aligned}
-    \boldsymbol{u}_{\mathrm{pref}}
+    \boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     ={}&
     \boldsymbol{J}_M^{\#}(\boldsymbol{q})
-    \boldsymbol{a}_d \\
+    \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t) \\
     &-
     k_{\mathrm{ns}}
     \boldsymbol{N}_M(\boldsymbol{q})
@@ -759,9 +745,9 @@ equation~\eqref{eq:dynamic_null_space_properties},
 the preferred joint acceleration satisfies
 \begin{equation}
     \boldsymbol{J}(\boldsymbol{q})
-    \boldsymbol{u}_{\mathrm{pref}}
+    \boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
-    \boldsymbol{a}_d.
+    \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
     \label{eq:preferred-task}
 \end{equation}
 
@@ -774,23 +760,8 @@ contribution at startup, as defined in Section~\ref{sec:trajectories}.
 The analytical mass gradient is evaluated online at the current
 joint configuration at each control step.
 
-The preference is an input to the QP in Section~\ref{sec:qp}.
-Let $(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a)$ denote the joint state
-predicted for command application, as computed in that section.
-The accepted solution $\boldsymbol{u}_Q$ determines the desired
-motor torque by inverse dynamics at this state:
-\begin{equation}
-    \boxed{
-    \boldsymbol{\tau}_{d,Q}
-    =
-    \boldsymbol{M}(\boldsymbol{q}_a)\boldsymbol{u}_Q
-    +
-    \boldsymbol{c}(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a)
-    +
-    \boldsymbol{g}(\boldsymbol{q}_a)
-    }.
-    \label{eq:optimized_torque}
-\end{equation}
+The preference is an input to the QP in Section~\ref{sec:qp}, which
+selects the joint acceleration subject to the limits.
 
 \section{Constrained quadratic program}
 \label{sec:qp}
@@ -798,15 +769,14 @@ motor torque by inverse dynamics at this state:
 
 At time $t_k$, the controller builds the Cartesian tracking objective
 and the preferred acceleration from the measured state
-$(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)$. To form the constraints,
-it first predicts the state at which the new command starts acting.
-Let $h$ be the nominal control period, $h_g$ the Gazebo integration step
-and $\Delta$ the command delay. During the delay, the prediction uses
-the preceding command. Let $\boldsymbol{\tau}_k=\boldsymbol{\tau}(t_k)$
+$(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k)$. Let $h$ be the control period.
+In the reported trials, the new command takes effect at $t_k+h$, so
+the controller predicts the state at that time using the preceding command.
+Let $\boldsymbol{\tau}_k=\boldsymbol{\tau}(t_k)$
 be the total motor torque acting before the new command takes effect.
 The estimated nominal joint acceleration is
 \begin{equation}
-    \boldsymbol{u}_{\mathrm{prev}}=
+    \boldsymbol{u}_{\mathrm{prev},k}=
     \boldsymbol{M}(\boldsymbol{q}_k)^{-1}
     \left[
         \boldsymbol{\tau}_k
@@ -815,21 +785,22 @@ The estimated nominal joint acceleration is
     \right].
 \end{equation}
 With semi-implicit Euler integration, the predicted state
-at $t_k+\Delta$ is
+at $t_k+h$ is
 \begin{equation}
 \begin{aligned}
     \dot{\boldsymbol{q}}_a
-    &= \dot{\boldsymbol{q}}_k + \Delta \boldsymbol{u}_{\mathrm{prev}},\\
+    &= \dot{\boldsymbol{q}}_k + h\boldsymbol{u}_{\mathrm{prev},k},\\
     \boldsymbol{q}_a
-    &= \boldsymbol{q}_k + \Delta \dot{\boldsymbol{q}}_k
-       + \tfrac12\Delta(\Delta+h_g)\boldsymbol{u}_{\mathrm{prev}}.
+    &= \boldsymbol{q}_k + h\dot{\boldsymbol{q}}_a.
 \end{aligned}
 \label{eq:command-application-state}
 \end{equation}
-We write $\boldsymbol{M}_a=\boldsymbol{M}(\boldsymbol{q}_a)$,
-$\boldsymbol{c}_a=\boldsymbol{c}(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a)$
-and $\boldsymbol{g}_a=\boldsymbol{g}(\boldsymbol{q}_a)$ for the model
-used to compute the new torque.
+The model terms evaluated at this predicted state are
+\begin{equation*}
+    \boldsymbol{M}_a=\boldsymbol{M}(\boldsymbol{q}_a),\qquad
+    \boldsymbol{c}_a=\boldsymbol{c}(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a),\qquad
+    \boldsymbol{g}_a=\boldsymbol{g}(\boldsymbol{q}_a).
+\end{equation*}
 
 The decision variable
 $\boldsymbol{u}\in\mathbb{R}^{7}$ represents the
@@ -839,7 +810,7 @@ nominal joint acceleration induced by the controller:
     =
     \boldsymbol{M}_a^{-1}
     \left(
-        \boldsymbol{\tau}_d
+        \boldsymbol{\tau}_{d,k}
         -
         \boldsymbol{g}_a
         -
@@ -851,68 +822,78 @@ nominal joint acceleration induced by the controller:
 At the predicted application state, the nominal dynamics
 with the command applied and no saturation give
 \begin{equation}
-    \ddot{\boldsymbol{q}}
+    \ddot{\boldsymbol{q}}(t_k+h)
     =
     \boldsymbol{u}
     +
     \boldsymbol{M}_a^{-1}
-    \boldsymbol{\tau}_{\mathrm{ext}}.
+    \boldsymbol{\tau}_{\mathrm{ext}}(t_k+h).
 \end{equation}
 
 Let $w>0$ be the Cartesian tracking weight,
-$\underline{\boldsymbol{u}},
-\overline{\boldsymbol{u}}\in\mathbb{R}^{7}$
+$\underline{\boldsymbol{u}}_k,
+\overline{\boldsymbol{u}}_k\in\mathbb{R}^{7}$
 the lower and upper joint acceleration bounds,
 and $\boldsymbol{T}\in\mathbb{R}^{7}$ the vector of positive
 configured torque limits.
 
-The desired motor torque associated with the decision variable is
+At a given predicted state, the desired motor torque associated with the
+decision variable is
 \begin{equation}
-    \boldsymbol{\tau}_d(\boldsymbol{u})
+    \boldsymbol{\tau}_{d,k}(\boldsymbol{u})
     =
     \boldsymbol{M}_a\boldsymbol{u}
     +
     \boldsymbol{c}_a
     +
     \boldsymbol{g}_a.
+    \label{eq:optimized_torque}
 \end{equation}
 
-The controller selects $\boldsymbol{u}_Q$ subject to the joint
+For the tracking terms, the controller evaluates the target and
+preference at the measured state:
+\begin{equation*}
+    \ddot{\boldsymbol{x}}_k=\ddot{\boldsymbol{x}}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k,t_k),
+    \qquad
+    \boldsymbol{u}_{\mathrm{pref},k}
+      =\boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k,t_k).
+\end{equation*}
+The controller selects $\boldsymbol{u}_{Q,k}$ subject to the joint
 acceleration and torque bounds:
 \begin{equation}
 \boxed{
 \begin{aligned}
-    \boldsymbol{u}_Q
+    \boldsymbol{u}_{Q,k}
     = \underset{\boldsymbol{u}\in\mathbb{R}^{7}}
     {\operatorname{argmin}}
     \quad &
     \frac{w}{2}
     \left\|
-        \boldsymbol{J}\boldsymbol{u}
+        \boldsymbol{J}(\boldsymbol{q}_k)\boldsymbol{u}
         -
-        \boldsymbol{a}_d
+        \ddot{\boldsymbol{x}}_k
     \right\|_2^2
     +
     \frac{1}{2}
     \left\|
         \boldsymbol{u}
         -
-        \boldsymbol{u}_{\mathrm{pref}}
+        \boldsymbol{u}_{\mathrm{pref},k}
     \right\|_2^2
     \\
     \text{subject to}\quad &
-    \underline{\boldsymbol{u}}
+    \underline{\boldsymbol{u}}_k
     \leq
     \boldsymbol{u}
     \leq
-    \overline{\boldsymbol{u}},
+    \overline{\boldsymbol{u}}_k,
     \\
     &
-    \left|\boldsymbol{\tau}_d(\boldsymbol{u})-\boldsymbol{g}_a\right|
+    \left|\boldsymbol{\tau}_{d,k}(\boldsymbol{u})-\boldsymbol{g}_a\right|
     \leq \boldsymbol{T},
     \\
     &
-    \left|\boldsymbol{\tau}_d(\boldsymbol{u})\right|
+    \left|\boldsymbol{\tau}_{d,k}(\boldsymbol{u})\right|
     \leq \boldsymbol{T}.
 \end{aligned}
 }
@@ -923,8 +904,7 @@ acceleration and torque bounds:
 The simulation interface provides gravity compensation and receives
 $\boldsymbol{\tau}_d-\boldsymbol{g}_a$. Its command limit gives the
 first torque inequality, while the second limits total motor torque.
-Both use the same configured $\boldsymbol{T}$. The Franka Control
-Interface also adds gravity compensation to user commands~\cite{franka-fci}.
+Both use the same configured $\boldsymbol{T}$~\cite{franka-fci}.
 
 The quantities in the objective and constraints are held fixed
 during each QP solve. All inequalities are interpreted componentwise.
@@ -934,7 +914,7 @@ between the nominal Cartesian acceleration generated
 by $\boldsymbol{u}$ and the Cartesian acceleration
 requested by the PD tracking law, taking into account
 the differential kinematics through
-$\boldsymbol{a}_d$ in
+$\ddot{\boldsymbol{x}}_k$, evaluated from
 equation~\eqref{eq:cartesian_target}.
 
 Since the Jacobian has full row rank, this term is
@@ -958,9 +938,9 @@ Both tracking and acceleration preference errors are
 affine functions of the decision variable. Therefore,
 the objective function is quadratic, with Hessian
 \begin{equation}
-    \boldsymbol{H}
+    \boldsymbol{H}(\boldsymbol{q}_k)
     =
-    w\boldsymbol{J}^{T}\boldsymbol{J}
+    w\boldsymbol{J}^{T}(\boldsymbol{q}_k)\boldsymbol{J}(\boldsymbol{q}_k)
     +
     \boldsymbol{I}_7
     \succ 0.
@@ -970,74 +950,66 @@ The optimization problem is strictly convex and admits
 a unique minimizer whenever its feasible set is
 nonempty.
 
-The preferred acceleration already satisfies the tracking task by
-equation~\eqref{eq:preferred-task}. If it also satisfies the constraints,
-both costs vanish and $\boldsymbol{u}_Q=\boldsymbol{u}_{\mathrm{pref}}$.
+If $\boldsymbol{u}_{\mathrm{pref},k}$ satisfies the constraints,
+both cost terms vanish at that point by equation~\eqref{eq:preferred-task},
+so $\boldsymbol{u}_{Q,k}=\boldsymbol{u}_{\mathrm{pref},k}$.
 Otherwise, provided that the feasible set is nonempty, the QP trades
 tracking accuracy against the acceleration preference according to
 $w$, while keeping the acceleration and torque constraints hard.
+This trade-off can change both the magnitude and the direction of
+the requested Cartesian acceleration.
 
 \subsection{Discrete joint limits and stopping distance}
 \label{sec:discrete-joint-limits}
 
-The discrete bounds restrict the predicted joint positions and
-velocities one control step after the new command starts acting.
-Holding $\boldsymbol{u}_k$ constant for the nominal period $h$ and
-using the same semi-implicit integration as in
-equation~\eqref{eq:command-application-state} gives
+The QP predicts joint position and velocity one period after command
+application. It starts from the state
+$(\boldsymbol{q}_a,\dot{\boldsymbol{q}}_a)$ in
+equation~\eqref{eq:command-application-state} and holds the nominal joint
+acceleration $\boldsymbol{u}_k$ constant over the period $h$.
+One semi-implicit Euler step gives
 \begin{equation}
 \begin{aligned}
     \dot{\boldsymbol{q}}_{k+1|k}
     &= \dot{\boldsymbol{q}}_a + h\boldsymbol{u}_k,\\
     \boldsymbol{q}_{k+1|k}
     &= \boldsymbol{q}_a + h\dot{\boldsymbol{q}}_a
-       + \tfrac12 h(h+h_g)\boldsymbol{u}_k .
+       + h^2\boldsymbol{u}_k .
 \end{aligned}
 \label{eq:joint_state_prediction}
 \end{equation}
-Here $k+1|k$ denotes the prediction made at sample $k$ for
-time $t_k+\Delta+h$. At 1\,kHz, $h=h_g=\Delta=1$\,ms, so this state
-is 2\,ms ahead of the measurement.
+The predicted state is two periods ahead of the measurement.
 
-Let $Q_{\min,i}$ and $Q_{\max,i}$ be the physical position limits of
-joint $i$, and $V_i>0$ its speed limit. The prediction uses the joint
-interval
-\begin{equation}
-    q_{L,i}=Q_{\min,i}+m_h+\rho_q,\qquad
-    q_{U,i}=Q_{\max,i}-m_h-\rho_q.
-\end{equation}
-The simulation stops when a joint is within 0.05\,rad of a physical
-position limit. The operating margin $m_h=0.06$\,rad leaves an additional
-clearance of 0.01\,rad. The additional position margin
-$\rho_q=0.001$\,rad accounts for small prediction errors.
+Let $Q_{\min,i}$ and $Q_{\max,i}$ be the position bounds used by the QP
+for joint $i$, and $V_i>0$ its speed limit. The position bounds include a
+margin from the physical joint limits.
 
 The next state must lie inside this interval and leave enough space
 for the joint to stop. For each end of the interval, let $d^+$ be the
-predicted clearance. It is $q_{U,i}-q_{k+1|k,i}$ at the upper end and
-$q_{k+1|k,i}-q_{L,i}$ at the lower end. With $\sigma=+1$ for the upper
+predicted clearance. It is $Q_{\max,i}-q_{k+1|k,i}$ at the upper end and
+$q_{k+1|k,i}-Q_{\min,i}$ at the lower end. With $\sigma=+1$ for the upper
 end and $\sigma=-1$ for the lower end, the predicted speed towards
-that end is $s=\sigma\dot q_{k+1|k,i}$. The requirements are
-\begin{equation}
-    |\dot q_{k+1|k,i}|\leq V_i,\qquad
-    d^+ \geq D_{h,h_g}\bigl(\max(s,0);a_i\bigr)
-    \quad \text{at both ends}.
-\label{eq:discrete-state-constraints}
-\end{equation}
-Here $a_i>0$ is the assumed braking deceleration of joint $i$ and
-$D_{h,h_g}$ is the distance covered while stopping. When the joint
-moves away from the limit, the stopping distance for that side is
-zero and the inequality reduces to $d^+\geq 0$.
+that end is $s=\sigma\dot q_{k+1|k,i}$.
 
-To compute the stopping distance from $s_+=\max(s,0)$, apply
-$N_b=\lfloor s_+/(a_i h)\rfloor$ periods at full deceleration, leaving
-speed $r=s_+-N_b a_i h$. A final period at deceleration $r/h$ brings
-the speed to zero. Summing the displacements with the same integration
-rule gives
+Let $a_i>0$ be the assumed braking deceleration of joint $i$ and
+$s_+=\max(s,0)$ the outward speed used to calculate the stopping distance.
+Apply $N_b=\lfloor s_+/(a_i h)\rfloor$ periods at full deceleration.
+If needed, one final period brings the remaining speed to zero.
+Summing the displacements gives the stopping distance
 \begin{equation}
-    D_{h,h_g}(s_+;a_i)
-    = \tfrac{h}{2}\bigl[N_b(s_++r)+r\bigr]-\tfrac{h_g}{2}s_+.
+    D_h(s_+;a_i)
+    = h\left[N_b s_+-\tfrac12 a_i h N_b(N_b+1)\right].
 \label{eq:discrete-stopping-distance}
 \end{equation}
+The predicted speed must respect its limit, and the predicted clearance
+must cover the stopping distance at both ends:
+\begin{equation}
+    |\dot q_{k+1|k,i}|\leq V_i,\qquad
+    d^+\geq D_h(s_+;a_i).
+\label{eq:discrete-state-constraints}
+\end{equation}
+When the joint moves away from a limit, the stopping distance for that
+side is zero and the clearance condition reduces to $d^+\geq 0$.
 Both current QP configurations use the decelerations
 $(9,8,8,15,10,23,46)$\,rad/s$^2$, checked offline on representative
 states and braking motions with the nominal model.
@@ -1048,22 +1020,22 @@ end, let $d$ be the clearance at $\boldsymbol{q}_a$ and
 $v=\sigma\dot q_{a,i}$ the speed towards the limit. Substituting
 equation~\eqref{eq:joint_state_prediction} gives
 \begin{equation}
-    \tfrac12(h+h_g)s+D_{h,h_g}\bigl(\max(s,0);a_i\bigr)
-    \leq d-\tfrac12(h-h_g)v,\qquad s=v+h\sigma u_{k,i}.
+    hs+D_h\bigl(\max(s,0);a_i\bigr)\leq d,
+    \qquad s=v+h\sigma u_{k,i}.
 \label{eq:discrete-outward-speed}
 \end{equation}
 The left side is piecewise linear and increasing in $s$. Inverting it
 gives the largest admissible speed $s_{\max}$ for that side. The
 corresponding upper bound on acceleration towards that limit is
-$A_{i,\sigma}=(s_{\max}-v)/h$. Combining both caps with the speed
+$A_{k,i,\sigma}=(s_{\max}-v)/h$. Combining both caps with the speed
 limit in equation~\eqref{eq:discrete-state-constraints} gives the
 interval used in the QP:
 \begin{equation}
 \begin{aligned}
-    \underline{u}_i &=
-        \max\left\{-A_{i,-1},\frac{-V_i-\dot q_{a,i}}{h}\right\},\\
-    \overline{u}_i &=
-        \min\left\{ A_{i,+1},\frac{ V_i-\dot q_{a,i}}{h}\right\}.
+    \underline{u}_{k,i} &=
+        \max\left\{-A_{k,i,-1},\frac{-V_i-\dot q_{a,i}}{h}\right\},\\
+    \overline{u}_{k,i} &=
+        \min\left\{ A_{k,i,+1},\frac{ V_i-\dot q_{a,i}}{h}\right\}.
 \end{aligned}
 \label{eq:joint_acceleration_bounds}
 \end{equation}
@@ -1089,7 +1061,8 @@ that the returned solution $\boldsymbol{u}_Q$
 satisfies all inequality constraints within a
 prescribed numerical tolerance.
 
-Accepted solutions determine the desired motor torque through
+For an accepted solution, the desired motor torque is
+$\boldsymbol{\tau}_{d,k}(\boldsymbol{u}_{Q,k})$ from
 equation~\eqref{eq:optimized_torque}.
 
 If the solver fails to provide an acceptable solution,
@@ -1282,7 +1255,7 @@ during the short approach before contact.
 \centering
 \begin{tabular}{rrrrr}
 \toprule
-Joint & $Q_{\min}$ (rad) & $Q_{\max}$ (rad) & $V$ (rad/s) & $T$ (N\,m)\\
+Joint & Min. position (rad) & Max. position (rad) & $V$ (rad/s) & $T$ (N\,m)\\
 \midrule
 1 & $-2.7437$ & $2.7437$ & 2.62 & 87\\
 2 & $-1.7837$ & $1.7837$ & 2.62 & 87\\
@@ -1298,8 +1271,8 @@ Joint & $Q_{\min}$ (rad) & $Q_{\max}$ (rad) & $V$ (rad/s) & $T$ (N\,m)\\
 \end{table}
 
 OSQP uses absolute and relative tolerances of $10^{-6}$, at most 1000
-iterations per solve, termination checks every ten iterations, adaptive
-penalty updates and polishing disabled. The independent inequality check
+iterations per solve, termination checks every ten iterations and adaptive
+penalty updates. The independent inequality check
 allows a maximum error of $2\times10^{-4}$ for each acceleration or
 torque constraint, in the units of that constraint.
 
@@ -1434,16 +1407,16 @@ and~\ref{fig:perpendicular-online} show the separate force histories.
 With no actuator input, a constant mass $\ms$ meets an undamped spring of
 stiffness $k_e$ at $t=0$. Its compression $\delta$ satisfies
 \begin{equation}
- \ms\ddot\delta+k_e\delta=0,\qquad
+ \ms\ddot\delta(t)+k_e\delta(t)=0,\qquad
  \delta(0)=0,\quad\dot\delta(0)=\vs .
 \end{equation}
 The solution $\delta(t)=(\vs/\omega)\sin(\omega t)$ with
 $\omega=\sqrt{k_e/\ms}$ returns to zero at detachment, at time $T_{\mathrm{el}}$.
 The peak force and impulse follow from this solution.
 \begin{equation}
- F_{\mathrm{peak,el}}=\vs\sqrt{k_e\ms},\qquad
- I_{\mathrm{el}}=2\ms\vs,\qquad
- T_{\mathrm{el}}=\pi\sqrt{\ms/k_e}.
+ F_{\mathrm{peak,el}}(\ms,\vs,k_e)=\vs\sqrt{k_e\ms},\qquad
+ I_{\mathrm{el}}(\ms,\vs)=2\ms\vs,\qquad
+ T_{\mathrm{el}}(\ms,k_e)=\pi\sqrt{\ms/k_e}.
  \label{eq:elastic}
 \end{equation}
 At equal velocity, a 30\% effective mass reduction predicts a peak-force
@@ -1574,8 +1547,8 @@ completion, pre-impact velocity, effective mass reduction and sampled
 joint position, velocity and torque limits. Every QP solution is accepted, with maximum
 recorded inequality errors of $2.24\times10^{-5}$ and $2.46\times10^{-5}$
 for the circular and perpendicular trials, respectively, within the
-numerical tolerance. No torque command was modified by saturation. Both optimized
-trials approach within 0.001\,rad of the 0.06\,rad operating margin,
+numerical tolerance. Both optimized trials approach within 0.001\,rad
+of the 0.06\,rad operating margin,
 leaving little additional clearance for disturbances.
 
 \begin{table}[htbp]
@@ -1595,7 +1568,7 @@ Perpendicular optimized & 0.518 & 0.634 & 10.002 & 1.119 & 1 (0.175)\\
 \bottomrule
 \end{tabular}
 \caption{Controller computation time and total computation time per sampling instant.
-p95 denotes the 95th percentile. Missed samples are counted against the
+Missed samples are counted against the
 number expected at 1\,kHz over the recorded time span. The percentage
 uses that expected count as its denominator.}
 \label{tab:timing}
@@ -1610,13 +1583,221 @@ The maximum controller computation times exceed the 5\,ms budget at RTF 0.20. Th
 measurements describe performance in simulation and show why real-time
 operation needs a timing test of the full control loop.
 
+\clearpage
+\section{Circular tracking near a kinematic singularity}
+\label{sec:singular-circle}
+
+\subsection{Simulation setup}
+Both controllers follow two laps of the same $0.04$\,m circle in the
+$x$--$z$ plane. The initial posture places the reference near the workspace
+boundary with the arm extended. The vertical wall lies at the circle
+centre's $x$ coordinate, approximately $0.589$\,m. At the first
+crossing, the reference velocity points along $-n$, so the reference
+approaches the surface normally.
+
+\subsection{Reduced Cartesian task}
+Both controllers compute the same target $\ddot{\boldsymbol{x}}$ from
+equation~\eqref{eq:cartesian_target}. At a singular configuration,
+$\boldsymbol{J}\boldsymbol{u}$ spans fewer than three Cartesian directions.
+Near such a configuration, inverting a small singular value can produce a
+large joint acceleration for a small Cartesian request.
+
+The singular value decomposition (SVD)
+$\boldsymbol{J}=\boldsymbol{U}\boldsymbol{\Sigma}\boldsymbol{V}^{T}$
+expresses the task in the Cartesian directions given by the columns of
+$\boldsymbol{U}$. The singular value $\sigma_i$ measures how effectively
+joint motion produces Cartesian motion in direction $i$. Both controllers
+retain the directions with $\sigma_i>\epsilon\sigma_{\max}$, where
+$\epsilon=0.005$ and $\sigma_{\max}$ is the largest singular value.
+Let $r$ be the number of retained directions, which is the numerical rank.
+If $\boldsymbol{U}_r$ and $\boldsymbol{V}_r$ contain the corresponding
+columns of $\boldsymbol{U}$ and $\boldsymbol{V}$, the reduced task is
+\begin{equation}
+    \begin{aligned}
+    \boldsymbol{J}_r(\boldsymbol{q})
+        &=\boldsymbol{U}_r^T(\boldsymbol{q})\boldsymbol{J}(\boldsymbol{q})
+         =\boldsymbol{\Sigma}_r(\boldsymbol{q})\boldsymbol{V}_r^T(\boldsymbol{q}),\\
+    \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+        &=\boldsymbol{U}_r^T(\boldsymbol{q})
+          \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t),
+    \end{aligned}
+    \label{eq:singular_task}
+\end{equation}
+where $\boldsymbol{\Sigma}_r$ contains the retained singular values.
+
+\subsection{Baseline controller}
+The baseline uses damped least squares (DLS) to find the tracking
+acceleration. The objective combines the reduced tracking error
+with a penalty on joint acceleration:
+\begin{equation}
+    \min_{\boldsymbol{u}}\;
+    \tfrac12\|\boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{u}
+               -\ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\|_2^2
+    +\tfrac{\lambda^2}{2}\|\boldsymbol{u}\|_2^2,
+    \qquad \lambda=0.005 .
+    \label{eq:singular_baseline_ls}
+\end{equation}
+In the coordinates $\boldsymbol{y}=\boldsymbol{V}_r^T\boldsymbol{u}$,
+each tracking term depends on one component $y_i$. The penalty makes
+the component orthogonal to $\boldsymbol{V}_r$ zero in the tracking
+solution. Setting the derivative of
+$\tfrac12(\sigma_i y_i-\ddot{x}_{r,i})^2+\tfrac{\lambda^2}{2}y_i^2$ to zero gives
+\begin{equation}
+    \begin{aligned}
+    \bigl(\sigma_i(\boldsymbol{q})^2+\lambda^2\bigr)y_i
+      &=\sigma_i(\boldsymbol{q})\ddot{x}_{r,i}(\boldsymbol{q},\dot{\boldsymbol{q}},t),\\
+    \boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
+      &=\boldsymbol{V}_r(\boldsymbol{q})\diag\!\left(
+           \frac{\sigma_i(\boldsymbol{q})}{\sigma_i(\boldsymbol{q})^2+\lambda^2}\right).
+    \end{aligned}
+    \label{eq:singular_baseline_inverse}
+\end{equation}
+The posture and damping terms use the exact projector
+$\boldsymbol{N}_{B,r}=\boldsymbol{I}_7-\boldsymbol{V}_r\boldsymbol{V}_r^T$
+onto the null space of $\boldsymbol{J}_r$. It satisfies
+$\boldsymbol{J}_r\boldsymbol{N}_{B,r}=\boldsymbol{0}$ because
+$\boldsymbol{V}_r$ has orthonormal columns. Subtracting the damped inverse
+times $\boldsymbol{J}_r$ from the identity would leave a component in the
+retained directions because
+$\boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}\boldsymbol{J}_r$ scales those directions
+by $\sigma_i^2/(\sigma_i^2+\lambda^2)$.
+
+The joint acceleration and desired motor torque are then
+\begin{equation}
+    \boxed{\begin{aligned}
+        \boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+        &=\boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
+          \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\\
+        &\quad+\boldsymbol{N}_{B,r}(\boldsymbol{q})
+              \bigl[k_{q,B}(\boldsymbol{q}_0-\boldsymbol{q})
+                     -k_{\mathrm{ns},B}\dot{\boldsymbol{q}}\bigr],\\
+        \boldsymbol{\tau}_{d,B}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+        &=\boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+          +\boldsymbol{c}(\boldsymbol{q},\dot{\boldsymbol{q}})+\boldsymbol{g}(\boldsymbol{q}).
+    \end{aligned}}
+    \label{eq:singular_baseline_law}
+\end{equation}
+
+\subsection{Optimized controller}
+The optimized controller replaces the acceleration penalty in
+equation~\eqref{eq:singular_baseline_ls} with
+$\tfrac{\lambda^2}{2}\boldsymbol{u}^T\boldsymbol{M}\boldsymbol{u}$.
+With the Cholesky factorization $\boldsymbol{M}=\boldsymbol{L}\boldsymbol{L}^T$
+and the coordinates $\boldsymbol{z}=\boldsymbol{L}^T\boldsymbol{u}$,
+this penalty becomes $\tfrac{\lambda^2}{2}\|\boldsymbol{z}\|_2^2$.
+The tracking error becomes
+$\boldsymbol{A}_r\boldsymbol{z}-\ddot{\boldsymbol{x}}_r$ with
+$\boldsymbol{A}_r=\boldsymbol{J}_r\boldsymbol{L}^{-T}$.
+
+Taking the SVD
+$\boldsymbol{A}_r=\widetilde{\boldsymbol{U}}
+\widetilde{\boldsymbol{\Sigma}}\widetilde{\boldsymbol{V}}^T$
+reduces the problem to the same scalar equations as for the baseline,
+using singular values $\tilde{\sigma}_i$ and target components
+$\widetilde{\boldsymbol{U}}^T\ddot{\boldsymbol{x}}_r$. Returning to joint
+coordinates gives the inertia-weighted DLS inverse:
+\begin{equation}
+    \boldsymbol{J}_{M,r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
+      =\boldsymbol{L}^{-T}(\boldsymbol{q})\widetilde{\boldsymbol{V}}(\boldsymbol{q})
+        \diag\!\left(
+        \frac{\tilde{\sigma}_i(\boldsymbol{q})}{\tilde{\sigma}_i(\boldsymbol{q})^2+\lambda^2}\right)
+        \widetilde{\boldsymbol{U}}^T(\boldsymbol{q}).
+    \label{eq:singular_weighted_inverse}
+\end{equation}
+In $\boldsymbol{z}$ coordinates, the null-space projector is
+$\boldsymbol{I}_7-\widetilde{\boldsymbol{V}}\widetilde{\boldsymbol{V}}^T$.
+Transforming it back gives
+\begin{equation}
+    \boldsymbol{N}_{M,r}(\boldsymbol{q})
+      =\boldsymbol{L}^{-T}(\boldsymbol{q})
+        \bigl(\boldsymbol{I}_7-\widetilde{\boldsymbol{V}}(\boldsymbol{q})
+                    \widetilde{\boldsymbol{V}}^T(\boldsymbol{q})\bigr)
+        \boldsymbol{L}^{T}(\boldsymbol{q}).
+    \label{eq:singular_weighted_projector}
+\end{equation}
+It follows that $\boldsymbol{J}_r\boldsymbol{N}_{M,r}=\boldsymbol{0}$
+and $\boldsymbol{J}_r\boldsymbol{M}^{-1}\boldsymbol{N}_{M,r}^T=\boldsymbol{0}$.
+The first identity is used for joint damping and the second for the mass
+gradient, whose torque contribution is projected before conversion to
+joint acceleration. The resulting preference is
+\begin{equation}
+    \boxed{\begin{aligned}
+        \boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+        ={}&\boldsymbol{J}_{M,r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
+            \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\\
+           &-k_{\mathrm{ns}}\boldsymbol{N}_{M,r}(\boldsymbol{q})\dot{\boldsymbol{q}}\\
+           &-\alpha(t)k_m\boldsymbol{M}^{-1}(\boldsymbol{q})
+                       \boldsymbol{N}_{M,r}^T(\boldsymbol{q})
+                       \nabla_{\boldsymbol{q}}m_n(\boldsymbol{q}).
+    \end{aligned}}
+    \label{eq:singular_optimized_preference}
+\end{equation}
+The mass gradient still uses the physical Jacobian and the wall normal.
+Let $\mathcal{F}_k$ be the feasible set given by the joint and torque
+constraints in equation~\eqref{eq:optimized_qp}. The QP uses the new
+preference and keeps the full Cartesian tracking error. The optimized
+law is
+\begin{equation}
+    \boxed{
+        \boldsymbol{u}_{Q,k}
+        =\underset{\boldsymbol{u}\in\mathcal{F}_k}{\operatorname{argmin}}
+          \left\{
+          \tfrac{w}{2}\|\boldsymbol{J}(\boldsymbol{q}_k)\boldsymbol{u}-\ddot{\boldsymbol{x}}_k\|_2^2
+          +\tfrac12\|\boldsymbol{u}-\boldsymbol{u}_{\mathrm{pref},k}\|_2^2
+          \right\}.
+    }
+    \label{eq:singular_optimized_law}
+\end{equation}
+The desired motor torque is $\boldsymbol{\tau}_{d,k}(\boldsymbol{u}_{Q,k})$
+from equation~\eqref{eq:optimized_torque}.
+
+\subsection{Tracking and force reconstruction limits}
+Regularization reduces the response in retained directions with small
+singular values. If a direction is discarded at a nonzero singular
+value, the secondary terms can still affect motion along it. At an exact
+rank loss, forces that differ only along a lost Cartesian direction
+produce the same external joint torque, so the full contact force
+becomes ambiguous.
+
+\subsection{Results and effect of the mass gain}
+All trials completed both laps. The numerical rank stayed at three in
+the recorded samples, so these results describe the regularized controller
+operating at full rank. The normal speed at the first impact was about
+$0.1256$\,m/s in all three trials.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lrrr}
+\toprule
+Trial & \shortstack{Pre-impact mass\\(kg)}
+      & \shortstack{Mass reduction\\(\%)}
+      & \shortstack{Pre-impact RMS\\error (mm)}\\
+\midrule
+Baseline & 3.460 & -- & 0.0130\\
+Optimized, $k_m=2$ & 3.257 & 5.87 & 0.0171\\
+Optimized, $k_m=4$ & 3.119 & 9.85 & 0.0181\\
+\bottomrule
+\end{tabular}
+\caption{First impact in the circular trials with singularity handling.
+Mass reductions are relative to the baseline.}
+\label{tab:singular-circle}
+\end{table}
+
+Increasing only $k_m$ from 2 to 4 improved the first-impact mass
+reduction, with a small increase in pre-impact tracking error
+(Table~\ref{tab:singular-circle}). The second-lap pre-impact mass stayed
+close to $3.03$\,kg for both gains. The higher gain also increased the
+maximum estimated overlap between the hand and wall from $14.9$ to
+$21.8$\,mm, showing that the choice of gain affects hand clearance as
+well as tracking.
+
 \section{Discussion and limits}
 The measured changes in contact loads and tracking reflect the behaviour
 of the two controllers as a whole, including differences in the Jacobian
 pseudoinverse, damping of redundant joint motion and handling of limits.
 
 The simulation checks clearance with a box around the hand and applies
-the wall force at the fingertip. In the circular optimized trial, the box first
+the wall force at the fingertip. In the nominal circular optimized trial, the box first
 overlaps the wall plane 43\,ms before fingertip contact and reaches a
 maximum overlap of 11.92\,mm. In the perpendicular optimized trial, the overlap
 starts 16\,ms before contact and reaches 7.15\,mm.
@@ -1632,7 +1813,7 @@ torque command. Contact forces can change the actual motion.
 
 \section{Conclusions and future work}
 With a single weighted QP, the effective mass before impact fell by
-41.56\% in the circular trial and 41.12\% in the perpendicular trial, at
+41.56\% in the nominal circular trial and 41.12\% in the perpendicular trial, at
 entry speeds close to the baselines. Peak force fell by
 23.72\% and 20.75\%, respectively, and first-cycle impulse by 45.51\% and
 28.73\%. The pre-impact RMS tracking error increased in both experiments
@@ -1684,9 +1865,17 @@ The observer is enabled in all listed runs.
   \path{20261204_093200}.
 \end{itemize}
 All plots were generated by the project's
-\texttt{plot\_run} executable using the listed runs. The circular
-force-reconstruction figure uses the repeat. The results and timing
-tables use the four comparison runs.
+\texttt{plot\_run} executable using these runs. The circular
+force-reconstruction figure uses the repeat. The nominal results and
+timing tables use the four comparison runs.
+
+The circular comparison with singularity handling uses the following logs
+in \path{runs/singular_mass_gain_20261205_xoZu/}.
+\begin{itemize}
+\item Baseline: \path{baseline_20261205_110930.npz}
+\item Optimized, $k_m=2$: \path{km2_20261205_110728.npz}
+\item Optimized, $k_m=4$: \path{km4_20261205_110811.npz}
+\end{itemize}
 
 \clearpage
 
