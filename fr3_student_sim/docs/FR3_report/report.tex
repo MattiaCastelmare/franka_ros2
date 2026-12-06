@@ -46,17 +46,16 @@ The target is a reduction of at least 30\% in effective mass immediately before 
 \label{sec:joint-dynamics}
 Let $q, \dot{q}, \ddot{q} \in \mathbb{R}^{7}$ be the joint
 position, velocity and acceleration vectors, respectively.
+The matrix $M(q)$ is the symmetric positive-definite joint inertia
+matrix, $C(q,\dot{q})\dot{q}$ contains the Coriolis and
+centrifugal terms, and $g(q)$ is the gravity torque vector.
+The vectors $\tau$ and $\tau_{\mathrm{ext}}$ denote the applied
+motor torque and the joint torque due to external contact, respectively.
 The nominal rigid-body dynamics are
 \begin{equation}
     M(q)\ddot{q} + C(q,\dot{q})\dot{q} + g(q)
-    = \tau(t) + \tau_{\mathrm{ext}}(t),
+    = \tau(t) + \tau_{\mathrm{ext}}(t).
 \end{equation}
-where $M(q)$ is the symmetric positive-definite joint inertia
-matrix, $C(q,\dot{q})\dot{q}$ contains the Coriolis and
-centrifugal terms, $g(q)$ is the gravity torque vector,
-$\tau$ is the applied motor torque vector, and
-$\tau_{\mathrm{ext}}$ is the joint torque vector due to
-external contact.
 
 The matrix $C(q,\dot{q})$ is defined using the Christoffel
 symbols of the first kind, namely
@@ -130,20 +129,20 @@ corresponds to free motion. The condition $\delta = 0$
 defines the contact surface.
 
 The interaction between the fingertip and the virtual wall
-is modeled through a unilateral spring-damper contact law:
+is modeled through a unilateral spring-damper contact law.
+Let $k_e > 0$ be the wall stiffness in $\mathrm{N/m}$ and
+$b_e \geq 0$ the damping coefficient in $\mathrm{N\,s/m}$.
+The normal contact force is then
 \begin{equation}
     F_n(\boldsymbol{q},\dot{\boldsymbol{q}}) =
     \begin{cases}
         k_e\delta(\boldsymbol{q})
         + b_e\max\!\bigl(v_n(\boldsymbol{q},\dot{\boldsymbol{q}}),0\bigr),
         & \delta(\boldsymbol{q}) > 0, \\[2pt]
-        0, & \delta(\boldsymbol{q}) \leq 0,
+        0, & \delta(\boldsymbol{q}) \leq 0.
     \end{cases}
     \label{eq:wall}
 \end{equation}
-where $k_e > 0$ is the wall stiffness, expressed in
-$\mathrm{N/m}$, and $b_e \geq 0$ is the damping coefficient,
-expressed in $\mathrm{N\,s/m}$.
 
 The elastic term $k_e\delta$ accounts for the deformation
 of the virtual wall, while the damping term
@@ -160,7 +159,11 @@ velocity perpendicular to its normal:
     =\boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}
       +v_n(\boldsymbol{q},\dot{\boldsymbol{q}})\boldsymbol{n}.
 \end{equation}
-The tangential force is modeled as smooth sliding friction:
+Let $\mu\geq0$ be the dimensionless friction coefficient and
+$v_s>0$ the velocity scale in m/s that sets the transition near
+zero sliding speed. The smooth sliding-friction model gives the
+tangential force $\boldsymbol{F}_t$ and the total contact force
+$\boldsymbol{F}$ as
 \begin{equation}
     \begin{aligned}
     \boldsymbol{F}_t(\boldsymbol{q},\dot{\boldsymbol{q}})
@@ -173,9 +176,7 @@ The tangential force is modeled as smooth sliding friction:
     \end{aligned}
     \label{eq:tangential-friction}
 \end{equation}
-Here $\mu\geq0$ is the dimensionless friction coefficient and
-$v_s>0$, expressed in m/s, sets the transition near zero sliding speed.
-The force opposes sliding and therefore dissipates energy. Its magnitude
+The tangential force opposes sliding and therefore dissipates energy. Its magnitude
 approaches $\mu F_n$ when $\|\boldsymbol{v}_t\|$ is large compared with
 $v_s$, while the smooth denominator avoids a sudden change in force
 when the sliding direction reverses. When the fingertip is outside the wall,
@@ -247,18 +248,20 @@ Cartesian acceleration along the outward wall normal is
     \frac{F_n(\boldsymbol{q},\dot{\boldsymbol{q}})}{m_n(\boldsymbol{q})}.
 \end{equation}
 
-The equivalent kinetic energy associated with motion
-along the wall normal is defined as
-\begin{equation}
-    E_n^- = \frac{1}{2}m_n^-(v_n^-)^2,
-    \label{eq:entry-energy}
-\end{equation}
-where
+Let $(\boldsymbol{q}^-,\dot{\boldsymbol{q}}^-)$ denote the joint
+state immediately before impact. The directional effective mass
+and normal velocity at that state are
 \begin{equation}
     m_n^- = m_n(\boldsymbol{q}^-),
     \qquad
     v_n^- = v_n(\boldsymbol{q}^-,
     \dot{\boldsymbol{q}}^-).
+\end{equation}
+The equivalent pre-impact kinetic energy associated with motion
+along the wall normal is
+\begin{equation}
+    E_n^- = \frac{1}{2}m_n^-(v_n^-)^2.
+    \label{eq:entry-energy}
 \end{equation}
 
 For a given pre-impact normal velocity, reducing the
@@ -294,6 +297,13 @@ dynamics together with equation~\eqref{eq:inertia-identity} gives
 \end{aligned}
 \end{equation}
 
+The observer uses the diagonal positive-definite gain matrix
+\begin{equation}
+    \boldsymbol{K}_O
+    =
+    \operatorname{diag}(k_{O,1},\ldots,k_{O,7})
+    > 0.
+\end{equation}
 The momentum observer estimates the generalized momentum
 $\hat{\boldsymbol{\pi}}$ and computes the residual vector
 $\boldsymbol{r}$ according to
@@ -310,16 +320,8 @@ $\boldsymbol{r}$ according to
     \boldsymbol{r}(t)
     =
     \boldsymbol{K}_O
-    \left(\boldsymbol{\pi}(t)-\hat{\boldsymbol{\pi}}(t)\right),
+    \left(\boldsymbol{\pi}(t)-\hat{\boldsymbol{\pi}}(t)\right).
 \end{equation}
-where
-\begin{equation}
-    \boldsymbol{K}_O
-    =
-    \operatorname{diag}(k_{O,1},\ldots,k_{O,7})
-    > 0
-\end{equation}
-is a diagonal positive-definite observer gain matrix.
 
 At the initial time $t_0$, the observer is initialized as
 \begin{equation}
@@ -386,6 +388,7 @@ external joint torque, but may also increase the
 sensitivity to measurement errors, dynamic model
 inaccuracies and delays in the applied motor torque.
 \subsection{Collision detection}
+Let $\theta_i>0$ be the torque threshold for joint $i$.
 The binary collision detection flag is defined as
 \begin{equation}
     d(t) =
@@ -395,7 +398,6 @@ The binary collision detection flag is defined as
         0, & \text{otherwise}.
     \end{cases}
 \end{equation}
-where $\theta_i>0$ is the torque threshold for joint $i$.
 A detection event occurs when the flag changes from zero to one.
 
 For a single contact on link $j$, the induced torques vanish at
@@ -408,7 +410,8 @@ not needed for force reconstruction.
 
 \subsection{Offline contact-force reconstruction}
 The recorded residual and joint positions are used to reconstruct the
-force at the known fingertip contact. Applying implicit Euler to
+force at the known fingertip contact. Let $\Delta t_k = t_k - t_{k-1}$
+be the interval between consecutive samples. Applying implicit Euler to
 equation~\eqref{eq:residual-dynamics} gives
 \begin{equation}
     \frac{
@@ -420,10 +423,8 @@ equation~\eqref{eq:residual-dynamics} gives
         \boldsymbol{\tau}_{\mathrm{ext},k}
         -
         \boldsymbol{r}_k
-    \right),
+    \right).
 \end{equation}
-where $\Delta t_k = t_k - t_{k-1}$ is the sampling
-interval.
 
 By rearranging the discrete-time residual equation,
 the external joint torque vector is reconstructed as
@@ -487,8 +488,11 @@ are defined as
     \boldsymbol{J}(\boldsymbol{q})\dot{\boldsymbol{q}}.
 \end{equation}
 
-The requested Cartesian acceleration combines proportional--derivative
-(PD) feedback with feedforward acceleration:
+Let $\boldsymbol{K}_p,\boldsymbol{K}_d\in \mathbb{R}^{3 \times 3}$
+be the diagonal positive-definite proportional and derivative feedback
+gain matrices, respectively. The requested Cartesian acceleration
+combines proportional--derivative (PD) feedback with feedforward
+acceleration according to
 \begin{equation}
     \boldsymbol{a}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
@@ -496,12 +500,9 @@ The requested Cartesian acceleration combines proportional--derivative
     +
     \boldsymbol{K}_p\boldsymbol{e}(\boldsymbol{q},t)
     +
-    \boldsymbol{K}_d\dot{\boldsymbol{e}}(\boldsymbol{q},\dot{\boldsymbol{q}},t),
+    \boldsymbol{K}_d\dot{\boldsymbol{e}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
     \label{eq:requested_cartesian_acceleration}
 \end{equation}
-where $\boldsymbol{K}_p,\boldsymbol{K}_d
-\in \mathbb{R}^{3 \times 3}$ are diagonal
-positive-definite feedback gain matrices.
 
 The differential kinematics give the acceleration task for the nominal
 joint acceleration $\boldsymbol{u}$:
@@ -513,19 +514,17 @@ joint acceleration $\boldsymbol{u}$:
     \label{eq:cartesian_target}
 \end{equation}
 
-The joint acceleration associated with the secondary
-posture objective is defined as
+For the secondary posture objective, let $\boldsymbol{q}_0$ be the
+initial joint configuration, $k_{q,B}>0$ the posture feedback gain,
+and $k_{\mathrm{ns},B}>0$ the damping gain. The corresponding joint
+acceleration is
 \begin{equation}
     \ddot{\boldsymbol{q}}_N(\boldsymbol{q},\dot{\boldsymbol{q}})
     =
     k_{q,B}(\boldsymbol{q}_0-\boldsymbol{q})
     -
-    k_{\mathrm{ns},B}\dot{\boldsymbol{q}},
+    k_{\mathrm{ns},B}\dot{\boldsymbol{q}}.
 \end{equation}
-where $\boldsymbol{q}_0$ is the initial joint
-configuration, $k_{q,B}>0$ is the posture feedback
-gain, and $k_{\mathrm{ns},B}>0$ is the damping gain
-associated with the secondary objective.
 
 The attraction toward the initial joint configuration
 limits posture drift, while the damping term
@@ -717,8 +716,13 @@ $q_i$, for $i=1,\ldots,7$, yields
 The negative mass gradient defines a torque contribution that promotes
 motion towards configurations with lower directional effective mass.
 It is projected by $\boldsymbol{N}_M^{T}$ and converted to joint
-acceleration by $\boldsymbol{M}^{-1}$. Combining this term with
-tracking and null-space damping gives the preferred acceleration:
+acceleration by $\boldsymbol{M}^{-1}$. The gain $k_m>0$ determines
+the contribution of the effective mass gradient, while
+$k_{\mathrm{ns}}>0$ provides damping for redundant joint motion.
+The coefficient $\alpha(t)\in[0,1]$ gradually activates the mass
+contribution at startup, as defined in Section~\ref{sec:trajectories}.
+Combining the mass term with tracking and null-space damping gives
+the preferred acceleration
 \begin{equation}
 \boxed{
 \begin{aligned}
@@ -750,12 +754,6 @@ the preferred joint acceleration satisfies
     \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
     \label{eq:preferred-task}
 \end{equation}
-
-The gain $k_m>0$ determines the contribution of the
-effective mass gradient, while $k_{\mathrm{ns}}>0$
-provides damping for redundant joint motion.
-The coefficient $\alpha(t)\in[0,1]$ gradually activates the mass
-contribution at startup, as defined in Section~\ref{sec:trajectories}.
 
 The analytical mass gradient is evaluated online at the current
 joint configuration at each control step.
@@ -1075,15 +1073,17 @@ width for every joint.
 \section{Trajectory execution and startup ramps}
 \label{sec:trajectories}
 
+Let $T_m>0$ be the duration of the startup ramp for the mass objective.
 For both trajectories, the optimized controller activates the mass
-term in equation~\eqref{eq:preferred_acceleration} using
+term in equation~\eqref{eq:preferred_acceleration} by applying the
+smoothstep function $\sigma$ to the normalized time $s(t)$, clipped
+to $[0,1]$ according to
 \begin{equation}
     \alpha(t)=\sigma(s(t)),\qquad
     \sigma(s)=3s^2-2s^3,\qquad
-    s(t)=\min\{1,\max\{0,t/T_m\}\},
+    s(t)=\min\{1,\max\{0,t/T_m\}\}.
     \label{eq:smoothstep}
 \end{equation}
-where $T_m>0$ is the startup duration for the mass objective.
 The ramp reduces the initial change in the torque contribution.
 Smooth startup reduces numerical transients that can increase the
 observer residual without contact, while collision detection continues
@@ -1606,12 +1606,15 @@ The singular value decomposition (SVD)
 $\boldsymbol{J}=\boldsymbol{U}\boldsymbol{\Sigma}\boldsymbol{V}^{T}$
 expresses the task in the Cartesian directions given by the columns of
 $\boldsymbol{U}$. The singular value $\sigma_i$ measures how effectively
-joint motion produces Cartesian motion in direction $i$. Both controllers
-retain the directions with $\sigma_i>\epsilon\sigma_{\max}$, where
-$\epsilon=0.005$ and $\sigma_{\max}$ is the largest singular value.
+joint motion produces Cartesian motion in direction $i$. Let
+$\sigma_{\max}$ be the largest singular value and $\epsilon=0.005$
+the relative threshold. Both controllers retain the directions with
+$\sigma_i>\epsilon\sigma_{\max}$.
 Let $r$ be the number of retained directions, which is the numerical rank.
-If $\boldsymbol{U}_r$ and $\boldsymbol{V}_r$ contain the corresponding
-columns of $\boldsymbol{U}$ and $\boldsymbol{V}$, the reduced task is
+The matrices $\boldsymbol{U}_r$ and $\boldsymbol{V}_r$ contain the
+corresponding columns of $\boldsymbol{U}$ and $\boldsymbol{V}$, and
+$\boldsymbol{\Sigma}_r$ is the diagonal matrix of the retained singular
+values. The reduced task is
 \begin{equation}
     \begin{aligned}
     \boldsymbol{J}_r(\boldsymbol{q})
@@ -1619,11 +1622,10 @@ columns of $\boldsymbol{U}$ and $\boldsymbol{V}$, the reduced task is
          =\boldsymbol{\Sigma}_r(\boldsymbol{q})\boldsymbol{V}_r^T(\boldsymbol{q}),\\
     \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)
         &=\boldsymbol{U}_r^T(\boldsymbol{q})
-          \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t),
+          \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
     \end{aligned}
     \label{eq:singular_task}
 \end{equation}
-where $\boldsymbol{\Sigma}_r$ contains the retained singular values.
 
 \subsection{Baseline controller}
 The baseline uses damped least squares (DLS) to find the tracking
