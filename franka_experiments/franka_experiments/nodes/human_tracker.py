@@ -39,6 +39,7 @@ from franka_experiments.utils.human_utils import (
 from franka_experiments.utils.human_validation import (
     DepthBackground, HumanValidator, landmark_regions,
 )
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class HumanTracker(Node):
@@ -621,15 +622,9 @@ def main(args=None):
     rclpy.init(args=args)
     node = HumanTracker()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        spin_quietly(node)
     finally:
-        node.stop_worker()
-        node.pose.close()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        teardown(node, before=lambda: (node.stop_worker(), node.pose.close()))
 
 if __name__ == "__main__":
     main()

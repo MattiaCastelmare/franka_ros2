@@ -88,6 +88,7 @@ from franka_experiments.utils.perception_msgs import (
     annotate_track_fields, build_cp_messages)
 from franka_experiments.utils.tf_manager import TFManager
 from franka_experiments.utils.visualization import VisFrame, draw_overlay
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class RealTimeDistance(Node):
@@ -1124,10 +1125,10 @@ class RealTimeDistance(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = RealTimeDistance()
-    rclpy.spin(node)
-    node.destroy_node()
-    cv2.destroyAllWindows()
-    rclpy.shutdown()
+    try:
+        spin_quietly(node)
+    finally:
+        teardown(node, before=cv2.destroyAllWindows)
 
 
 if __name__ == '__main__':

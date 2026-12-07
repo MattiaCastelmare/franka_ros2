@@ -29,6 +29,7 @@ from franka_msgs.msg import (
 from franka_experiments.utils.distance_utils import load_robot_config
 from franka_experiments.utils.human_utils import ee_trajectory_arrays, format_topic, stamp_to_ns
 from franka_experiments.utils.constants import FR3_JOINT_NAMES
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class BaseLogger:
@@ -526,13 +527,9 @@ def main(args=None):
     rclpy.init(args=args)
     node = ExperimentLoggerNode()
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
-        node.get_logger().info("Experiment logger stopped by user.")
+        spin_quietly(node)
     finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        teardown(node)
 
 if __name__ == '__main__':
     main()

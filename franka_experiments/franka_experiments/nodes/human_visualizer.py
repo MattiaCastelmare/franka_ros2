@@ -47,6 +47,7 @@ from franka_experiments.utils.human_overlay import (
 )
 from franka_experiments.utils.human_utils import ee_trajectory_arrays, format_topic, stamp_to_ns
 from franka_experiments.utils.trajectory_trace import TraceBuffer
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class HumanArmVisualizer(Node):
@@ -411,13 +412,9 @@ def main(args=None) -> None:
     rclpy.init(args=args)
     node = HumanArmVisualizer()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        spin_quietly(node)
     finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        teardown(node)
 
 if __name__ == '__main__':
     main()

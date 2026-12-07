@@ -77,7 +77,9 @@ def build_worker_main(conn, overrides):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     apply_cpu_policy(parse_cpus(overrides.get('cpus', '')), int(overrides.get('nice', 0)), None)
     ctx = rclpy.Context()
-    rclpy.init(context=ctx, domain_id=231)
+    # without rclpy's signal handlers: they would replace the SIG_IGN above, and a Ctrl-C would shut this
+    # context down before the node, which then logged 'no answer' at every stop (7/12/2026 twin)
+    rclpy.init(context=ctx, domain_id=231, signal_handler_options=rclpy.SignalHandlerOptions.NO)
     from franka_experiments.nodes.mpc_commander import MPCCommander
     node = MPCCommander(context=ctx, parameter_overrides=[Parameter(k, value=v) for k, v in overrides.items()
                                                           if k != 'use_sim_time'])

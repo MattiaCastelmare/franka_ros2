@@ -112,6 +112,7 @@ from franka_experiments.utils.logging_utils import (
 )
 from franka_experiments.utils.perception_msgs import labelled_links
 from franka_experiments.utils.rate_scaling import FrameRateEstimator
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 #: Slack price of the task-space speed family once the SSM rows drive it
@@ -1670,10 +1671,9 @@ def main(args=None):
     executor = MultiThreadedExecutor(num_threads=3)
     executor.add_node(node)
     try:
-        executor.spin()
+        spin_quietly(node, executor)
     finally:
-        node.destroy_node()
-        rclpy.shutdown()
+        teardown(node)
 
 
 if __name__ == '__main__':

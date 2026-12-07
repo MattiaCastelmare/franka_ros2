@@ -20,6 +20,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 
 from franka_msgs.msg import HumanArmState
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 def min_jerk(s):
@@ -157,15 +158,9 @@ def main(args=None):
     rclpy.init(args=args)
     node = SyntheticHuman()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        spin_quietly(node)
     finally:
-        try:            # a second Ctrl-C (launch escalating) must not print a traceback here
-            node.destroy_node()
-            rclpy.try_shutdown()
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass
+        teardown(node)
 
 
 if __name__ == '__main__':

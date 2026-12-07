@@ -36,6 +36,7 @@ from std_srvs.srv import Trigger
 from franka_experiments.twin.arm import ARM_JOINTS, ARMATURE, Q_NEUTRAL, FR3Twin, arm_model
 from franka_experiments.twin.torque_law import DEFAULTS, RtTorqueLaw
 from franka_experiments.utils.kinematics import generate_urdf_from_xacro
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class TorqueSimulator(Node):
@@ -168,15 +169,9 @@ def main(args=None):
     rclpy.init(args=args)
     node = TorqueSimulator()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        spin_quietly(node)
     finally:
-        try:            # a second Ctrl-C (launch escalating) must not print a traceback here
-            node.destroy_node()
-            rclpy.try_shutdown()
-        except (KeyboardInterrupt, ExternalShutdownException):
-            pass
+        teardown(node)
 
 
 if __name__ == '__main__':

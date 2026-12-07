@@ -31,6 +31,7 @@ from franka_experiments.utils.human_utils import (
     extract_human_keypoints, extract_human_covariances, init_pinocchio_from_xacro,
     define_control_points, format_topic, get_side, fill_track_fields
 )
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class HumanDistance(Node):
@@ -288,13 +289,9 @@ def main(args=None):
     rclpy.init(args=args)
     node = HumanDistance()
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        spin_quietly(node)
     finally:
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        teardown(node)
 
 if __name__ == '__main__':
     main()
