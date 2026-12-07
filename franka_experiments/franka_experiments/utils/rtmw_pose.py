@@ -139,18 +139,111 @@ def choose_person(centres, humans, areas, tracked, rejected, track_px, min_human
     return int(max(ok, key=lambda i: areas[i])) if ok else None
 
 
+def nms_numpy(boxes, scores, iou_threshold, score_threshold, max_boxes):
+    """ONNX NonMaxSuppression of one class: indices of the kept boxes, best score first. boxes (K, 4) as two
+    corners (either order of the axes: the IoU is the same), scores (K,); kept: score > score_threshold, greedy,
+    IoU > iou_threshold with a kept one suppresses, at most max_boxes."""
+    order = np.argsort(-scores, kind='stable')
+    order = order[scores[order] > score_threshold]
+    if not len(order):
+        return order
+    b = boxes[order]
+    lo, hi = np.minimum(b[:, :2], b[:, 2:]), np.maximum(b[:, :2], b[:, 2:])
+    area = np.prod(hi - lo, axis=1)
+    keep, alive = [], np.ones(len(order), bool)
+    for i in range(len(order)):
+        if not alive[i]:
+            continue
+        keep.append(i)
+        if len(keep) == max_boxes:
+            break
+        inter = np.prod(np.clip(np.minimum(hi[i], hi[i + 1:]) - np.maximum(lo[i], lo[i + 1:]), 0.0, None), axis=1)
+        iou = inter / np.maximum(area[i] + area[i + 1:] - inter, 1e-12)
+        alive[i + 1:] &= iou <= iou_threshold
+    return order[keep]
+
+
+class HostNmsSession:
+    """An onnxruntime session of the person detector with its NonMaxSuppression on the host (7/12/2026).
+
+    On CUDA (RTX 5080 Laptop, onnxruntime-gpu 1.23.2) the NonMaxSuppression node of YOLOX's graph takes ~142 ms
+    (80 classes x 3549 boxes), the network ~10 ms. This runs the graph up to the NMS inputs (boxes (1, K, 4), scores (1, C, K))
+    on the session's providers and the NMS (nms_numpy, the node's own thresholds) in numpy, and returns the
+    graph's outputs: dets (1, n, 5) = box and score, best first, and labels (1, n): the same as the full model.
+    The cut model is written once next to the original (<name>_host_nms.onnx; needs the onnx package then).
+    """
+
+    # rtmlib keeps only the dets scoring > 0.3 (YOLOX.postprocess): boxes below it are left out of the NMS too.
+    # The result is the same (the NMS goes best first: a box below 0.3 never suppresses one above), the greedy
+    # loop meets a handful of boxes
+    MIN_SCORE = 0.3
+
+    def __init__(self, ort, model_path, sess_options, providers):
+        cut_path, params = self._cut(model_path)
+        self.iou, self.score_thr, self.max_boxes = params
+        self.score_thr = max(self.score_thr, self.MIN_SCORE)
+        self.session = ort.InferenceSession(cut_path, sess_options=sess_options, providers=providers)
+        self._outputs = [o.name for o in self.session.get_outputs()]
+        self._names = [SimpleNamespace(name='dets'), SimpleNamespace(name='labels')]
+
+    @staticmethod
+    def _cut(model_path):
+        """(path of the model cut at the NMS inputs, (iou, score threshold, max boxes per class))."""
+        cut_path = model_path[:-5] + '_host_nms.onnx'
+        params_path = cut_path + '.params.npy'
+        if not (os.path.exists(cut_path) and os.path.exists(params_path)):
+            import onnx
+            from onnx import numpy_helper
+            model = onnx.load(model_path)
+            graph = model.graph
+            (nms,) = [n for n in graph.node if n.op_type == 'NonMaxSuppression']
+            values = {i.name: numpy_helper.to_array(i) for i in graph.initializer}
+            for n in graph.node:
+                if n.op_type == 'Constant':
+                    values[n.output[0]] = numpy_helper.to_array(n.attribute[0].t)
+            max_boxes, iou, score = (float(np.ravel(values[name])[0]) for name in nms.input[2:5])
+            onnx.utils.extract_model(model_path, cut_path, [graph.input[0].name], list(nms.input[:2]))
+            np.save(params_path, np.array([iou, score, max_boxes]))
+        iou, score, max_boxes = np.load(params_path)
+        return cut_path, (float(iou), float(score), int(max_boxes))
+
+    def get_inputs(self):
+        return self.session.get_inputs()
+
+    def get_outputs(self):
+        return self._names
+
+    def get_providers(self):
+        return self.session.get_providers()
+
+    def run(self, output_names, feed):
+        boxes, scores = self.session.run(self._outputs, feed)
+        boxes, scores = boxes[0], scores[0]                 # (K, 4), (C, K)
+        rows = []
+        # Per class as the node (YOLOX here has COCO's 80 classes over 3549 boxes), only on the boxes above the
+        # threshold: a handful
+        classes, index = np.nonzero(scores > self.score_thr)
+        for c in np.unique(classes):
+            sel = index[classes == c]
+            for k in sel[nms_numpy(boxes[sel], scores[c, sel], self.iou, self.score_thr, self.max_boxes)]:
+                rows.append((*boxes[k], scores[c, k], c))
+        rows.sort(key=lambda r: -r[4])
+        out = np.array(rows, dtype=np.float32).reshape(-1, 6)
+        return [out[None, :, :5], out[None, :, 5].astype(np.int64)]
+
+
 class RtmwPose:
     """RTMW on the GPU with MediaPipe Pose's process / reset / close (see the module doc)."""
 
     def __init__(self, env_dir, det_every=10, min_human=0.5, max_people=3, track_frac=0.15,
                  reject_frames=0, hand_point='index_tip', wrist='hand', score_low=0.4,
-                 score_high=0.9, tensorrt=False, cpu_threads=2, det_device='cpu', det_threads=4):
+                 score_high=0.9, tensorrt=False, cpu_threads=2, det_device='cuda', det_threads=4):
         if hand_point not in HAND_POINTS:
             raise ValueError(f'hand_point must be one of {tuple(HAND_POINTS)}')
         if wrist not in ('hand', 'body'):
             raise ValueError("wrist must be 'hand' or 'body'")
-        if det_device not in ('cpu', 'cuda'):
-            raise ValueError("det_device must be 'cpu' or 'cuda'")
+        if det_device not in ('cpu', 'cuda', 'cuda_full'):
+            raise ValueError("det_device must be 'cuda', 'cpu' or 'cuda_full'")
         ort, RTMPose, YOLOX, self._pose_to_bbox = import_runtime(env_dir)
         models = os.path.join(env_dir, 'checkpoints')
         self.det = YOLOX(os.path.join(models, DET_MODEL), model_input_size=(416, 416),
@@ -170,11 +263,13 @@ class RtmwPose:
                 'trt_fp16_enable': True, 'trt_engine_cache_enable': True,
                 'trt_engine_cache_path': cache, 'trt_timing_cache_enable': True}))
         self.pose.session = ort.InferenceSession(self.pose.onnx_model, sess_options=options, providers=providers)
-        # The person detector on the CPU by default (7/12/2026, RTX 5080 Laptop, onnxruntime-gpu 1.23.2): the
-        # NonMaxSuppression node inside YOLOX's graph takes 142 ms on CUDA (the convolutions < 2 ms), on the CPU
-        # the whole model 17.5 / 33 ms with 8 / 2 threads. It runs one frame in det_every: on CUDA every 10th
-        # frame took ~150 ms (the same in kuka-thales' image)
-        if det_device == 'cpu':
+        # The person detector (7/12/2026, RTX 5080 Laptop, onnxruntime-gpu 1.23.2): the NonMaxSuppression node
+        # inside YOLOX's graph takes 142 ms on CUDA (the network < 2 ms), so every det_every-th frame took ~150 ms
+        # (the same in kuka-thales' image). cuda (default): the network on CUDA, the NMS in numpy (HostNmsSession);
+        # cpu: the whole model on the CPU (17.5 / 33 ms with 8 / 2 threads); cuda_full: as rtmlib, NMS on CUDA
+        if det_device == 'cuda':
+            self.det.session = HostNmsSession(ort, self.det.onnx_model, options, providers)
+        elif det_device == 'cpu':
             det_options = ort.SessionOptions()
             det_options.intra_op_num_threads = int(det_threads)
             det_options.inter_op_num_threads = 1

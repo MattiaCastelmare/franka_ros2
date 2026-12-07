@@ -38,9 +38,11 @@ human_tracker:
     # TensorRT FP16: NOT in the image (onnxruntime would fall back to the CPU, ~49 ms a frame): keep false
     tensorrt: false
     cpu_threads: 2
-    # Person detector (every det_every frames): cpu (default) or cuda. On CUDA the NonMaxSuppression in its graph
-    # takes ~142 ms (RTX 5080 Laptop, onnxruntime-gpu 1.23.2): on the CPU ~20-35 ms with det_threads 4
-    det_device: cpu
+    # Person detector (every det_every frames, YOLOX with COCO's 80 classes): cuda = the network on the GPU and its
+    # NonMaxSuppression in numpy (rtmw_pose.HostNmsSession: ~16 ms with the transfer, the same boxes); cuda_full =
+    # rtmlib's, the NMS node on CUDA too: ~150 ms (RTX 5080 Laptop, onnxruntime-gpu 1.23.2); cpu = the whole
+    # model on the CPU, ~20-35 ms with det_threads 4
+    det_device: cuda
     det_threads: 4
 
   # MediaPipe (pose_model: mediapipe) and RGB-D
