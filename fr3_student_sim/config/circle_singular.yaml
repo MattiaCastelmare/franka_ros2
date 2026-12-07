@@ -11,7 +11,7 @@ singularity:
   rcond: 0.005
   damping: 0.005
 mass_minimization:
-  gain: 4.0  # Override only the optimized singular trial; normal tracking keeps its own gain.
+  gain: 2.0  # Same mass gain as the normal circular experiment.
 wall:
   point: [0.4950063112312334, -0.8273760811197493, 0.333000000000214]
   normal: [-1.0, 0.0, 0.0]
