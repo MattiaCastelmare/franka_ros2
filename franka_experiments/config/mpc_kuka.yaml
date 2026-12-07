@@ -4,12 +4,7 @@
 # mpc.yaml's. Untested on the FR3: compare it with the default in the twin (simulator:=python) first.
 /**:   # passed only to mpc_commander (which runs in the robot namespace)
   ros__parameters:
-    # Timing: 50 Hz builds in a child process, 250 Hz re-solves of the last build from the state of now
-    fast_rate_hz: 250.0
-    build_rate_hz: 50.0
-    build_process: true
-    fresh_arm_rows: true     # the re-solves see each newer arm state (robot 3/12: evasion ~40 ms earlier)
-    arm_d_rate: true         # the arm rows move with the arm during the re-solves
+    # (the timing, 250 Hz re-solves of 50 Hz builds in a child process with fresh arm rows, is mpc.yaml's default)
     # Smoothness: a new plan stays within 1 rad/s² of the previous one, the command slews at most 20 rad/s³
     # (soft), a more quadratic slack price (plan jumps between active sets with a hand in the margin, run C2d)
     trust_region: 1.0

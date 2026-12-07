@@ -45,9 +45,10 @@ and the MPC publishes /NS_1/qddot_nom. With control_mode:=cbf the CBF filters it
 reactive (the forecast lives in the MPC), without the layers that shape the motion of the
 CBF alone. mpc_human_mode:=static freezes the arm in the MPC's rows (ablation;
 scripts/mpc_prediction_ablation.sh, scripts/mpc_human_replay.py).
-mpc_profile:=kuka loads config/mpc_kuka.yaml on top of mpc.yaml: the MPC settings tested on
-the KUKA (250 Hz re-solve, 50 Hz builds in a child process, slew, early push, ...);
-mpc_fast_hz / mpc_build_hz / mpc_build_process / mpc_cpus / mpc_nice / mpc_rt set them one by one.
+The MPC builds its QP at 50 Hz in a child process and re-solves it at 250 Hz (defaults of
+mpc_fast_hz / mpc_build_hz / mpc_build_process; '' = mpc.yaml: one solve per 50 ms build).
+mpc_profile:=kuka loads config/mpc_kuka.yaml on top of mpc.yaml: the rest of the MPC settings
+tested on the KUKA (slew, trust region, early push, 1 s lookahead, ...).
 Logs go to experiment_logs/<nominal|cbf|mpc|mpc_cbf>/<run_name>.
 """
 
@@ -569,7 +570,9 @@ def _commander_nodes(p, use_sim_time):
                          **({'transit_scale': float(p['mpc_transit_scale'])} if p['mpc_transit_scale'] else {}),
                          **({'fast_rate_hz': float(p['mpc_fast_hz'])} if p['mpc_fast_hz'] else {}),
                          **({'build_rate_hz': float(p['mpc_build_hz'])} if p['mpc_build_hz'] else {}),
-                         **({'build_process': _as_bool(p['mpc_build_process'])} if p['mpc_build_process'] else {}),
+                         # the build process needs the re-solve (it publishes); old timing: mpc_fast_hz:=0 mpc_build_hz:=0
+                         **({'build_process': _as_bool(p['mpc_build_process']) and p['mpc_fast_hz'] not in ('0', '0.0')}
+                            if p['mpc_build_process'] else {}),
                          **({'cpus': p['mpc_cpus']} if p['mpc_cpus'] else {}),
                          **({'nice': int(p['mpc_nice'])} if p['mpc_nice'] else {}),
                          **({'rt_priority': int(p['mpc_rt'])} if p['mpc_rt'] else {})}],
@@ -828,23 +831,23 @@ def generate_launch_description():
                 'mpc_profile',
                 default_value='full',
                 description="config/mpc_<name>.yaml on top of mpc.yaml: kuka = the settings tested on the KUKA "
-                            "(250 Hz re-solve, 50 Hz builds in a child process, slew, push, ...); full = mpc.yaml alone"
+                            "(slew, trust region, early push, 1 s lookahead, ...); full = mpc.yaml alone"
             ),
             DeclareLaunchArgument(
                 'mpc_fast_hz',
-                default_value='',
+                default_value='250',
                 description="mpc_commander fast_rate_hz: re-solve the QP at this rate between its builds "
                             "(e.g. 250); 0 = off; '' = mpc.yaml / profile"
             ),
             DeclareLaunchArgument(
                 'mpc_build_hz',
-                default_value='',
+                default_value='50',
                 description="mpc_commander build_rate_hz: build the QP at this rate on the same dt grid "
                             "(e.g. 50); '' = mpc.yaml / profile"
             ),
             DeclareLaunchArgument(
                 'mpc_build_process',
-                default_value='',
+                default_value='true',
                 description="mpc_commander build_process: true = the build in a child process (needs "
                             "mpc_fast_hz > 0); '' = mpc.yaml / profile"
             ),

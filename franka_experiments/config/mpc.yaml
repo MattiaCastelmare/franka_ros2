@@ -3,8 +3,11 @@
 # utils/mpc_problem.MPCSettings: see its comments, and "MPC per la tesi — guida di studio".
 #
 # 7/12/2026: the engine is kuka-thales' (utils/mpc_problem.py, mpc_rows.py, mpc_model.py, ...). Every key it
-# added is here with the value that keeps the FR3's previous behaviour (feature off); the FR3's own values are
-# unchanged. config/mpc_kuka.yaml (easy_torque mpc_profile:=kuka) turns on what was tested on the KUKA.
+# added is here with the value that keeps the FR3's previous behaviour (feature off). The timing of a launched run
+# is easy_torque's (mpc_fast_hz 250, mpc_build_hz 50, mpc_build_process true since 7/12/2026, as on the KUKA): the
+# values here (one solve per 50 ms build) are those of the tests and the offline replays. The FR3's own values are
+# unchanged. config/mpc_kuka.yaml (easy_torque mpc_profile:=kuka) turns on
+# the rest of what was tested on the KUKA.
 
 io:
   joint_state_topic:     __auto__            # joint_states_fast of fr3_control.yaml (1 kHz)
@@ -35,16 +38,18 @@ safety_io:
 horizon:
   dt:             0.05     # [s] also the period of the control loop
   # Fast re-solve (KUKA 17/11/2026): between two builds of the QP (every dt) the same QP is re-solved at this rate
-  # from the state of now (MPCProblem.refresh, as the CBF's QP over its geometry). 0 = off. easy_torque mpc_fast_hz:=250
-  fast_rate_hz:   0.0      # [Hz] > 1/dt
+  # from the state of now (MPCProblem.refresh, as the CBF's QP over its geometry): the 1 kHz torque loop gets a new q̈
+  # every 4 ms instead of a step every 50 ms. 0 = off (one solve per build, the FR3's behaviour until 7/12/2026)
+  fast_rate_hz:   0.0      # [Hz] > build_rate_hz (easy_torque: 250)
   # [s] input_delay_s of a fast tick: its ~3 ms of work + ~2 ms to the torque (to re-measure on the FR3)
   fast_input_delay_s: 0.005
   # Build rate (KUKA 20/11/2026): the QP is built every 1/build_rate_hz on the same dt grid, so the newest arm state
-  # enters it sooner. 0 = every dt (20 Hz). easy_torque mpc_build_hz:=50
-  build_rate_hz:  0.0
+  # enters it sooner. 0 = every dt (20 Hz)
+  build_rate_hz:  0.0      # (easy_torque: 50)
   # The build in a child process (its own interpreter and GIL): this node keeps ROS, the fast re-solve (needed:
-  # it publishes the commands) and the publications. easy_torque mpc_build_process:=true
-  build_process:  false
+  # it publishes the commands) and the publications. Twin 7/12/2026: build ~7-11 ms, round trip ~13-17 ms median.
+  # Pin it (mpc_cpus) off the core of libfranka's FCI thread on the lab PC
+  build_process:  false    # (easy_torque: true)
   # Fast re-solves on one DAQP workspace per build (H, A fixed; g and bounds updated, warm active set)
   fast_hot_start: true
   # DAQP only on the rows near binding (within screen_margin rad/s² in U of the shifted plan), the solution checked on
@@ -169,8 +174,9 @@ human:
   conformal_min_scores: 30        # k_sigma until this many plans
   max_state_age_s:   0.3          # [s] older arm state: its capsules are dropped
   # Fresh distances on the fast ticks (fast_rate_hz > 0): the re-solves move the arm rows of the build by what each
-  # newer arm state says, instead of waiting for the next build; fresh_max_m caps one shift. false = off
-  fresh_arm_rows: false
+  # newer arm state says, instead of waiting for the next build (KUKA 3/12: evasion ~40 ms earlier); fresh_max_m caps
+  # one shift. false = off
+  fresh_arm_rows: true
   fresh_max_m:    0.15     # [m]
   d_activate:        0.40         # [m] only pairs closer than this become rows
   # Depth obstacles: real_time_distance's closest obstacle point per robot control point, each a point at rest in
@@ -205,8 +211,8 @@ obstacles:
   sphere_topic: ''
   sphere_prediction: true    # node k plans against the sphere where it will be, c + v·k·dt
   # true = the arms' rows also move with the arm during the fast re-solves: d_rate = −n̂ᵀv of the capsule point,
-  # v from the forecast. false = an arm row stays where the last build put it
-  arm_d_rate: false
+  # v from the forecast. false = an arm row stays where the last build put it (at 1.5 m/s up to 7 cm late)
+  arm_d_rate: true
 
 # Shield-aware MPC (utils/shield_rows.py): the CBF behind the MPC publishes its rows and the MPC holds u_0 to them.
 # NOT on the FR3 yet: its cbf_safety_filter does not publish /cbf/shield_rows. Keep 0
