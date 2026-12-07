@@ -57,15 +57,21 @@ task_clock:
   recovery_speed:       0.2    # [m/s] peak speed of the offset's decay (move_to_pick ~0.19)
   recovery_min_time:    1.0    # [s]
 
-# Task geometry, in fr3_link0 (+y = robot left, +z = up), relative to the EE home pose
+# Task geometry, in fr3_link0 (+y = robot left, +z = up), relative to the task home
 geometry:
   lateral_offset: 0.28   # [m] ±y of pick / place
   down_offset:    0.14   # [m] pick / place height below home
   drop_offset:    0.08   # [m] small descent at pick / place
-  # [m] the whole task (home, pick, place, descents) this much above 
-  # the start pose, to keep away from the table: the commander first 
-  # rises to the shifted home (RISE_TO_HOME, move_time) and cycles there
+  # [m] the whole task (home, pick, place, descents) this much above
+  # the TCP at null_space.q_home, to keep away from the table: the commander
+  # first moves from where the arm is to the shifted home (RISE_TO_HOME,
+  # move_time) and cycles there
   z_offset:       0.15
+  # [m] The task home is the TCP at null_space.q_home (+ z_offset), not where the arm happens to
+  # be (kuka-thales 9/11/2026: anchored to the start pose, the task drifted with wherever the
+  # previous run left the arm). Farther than this at the start and the commander refuses to
+  # start: bring the arm to q_home first
+  max_start_gap:  0.25
 
 # Phase durations [s]
 timing:

@@ -66,30 +66,43 @@ class PickPlaceTrajectory:
         wait_drop: float,
         wait_transfer: float,
         wait_home: float,
+        lateral_axis=(0.0, 1.0, 0.0),
         home_checkpoint: bool = True,
         recovery_speed: float = 0.2,
         recovery_min_time: float = 1.0,
         z_offset: float = 0.0,
         rise_time: float = 0.0,
         descent_from_top: bool = False,
+        start=None,
     ) -> None:
-        # The task runs z_offset above `home` (the TCP when it begins), to keep away from the
-        # table: the trajectory then opens with RISE_TO_HOME, ONCE, from `home` to the shifted
-        # home, and every cycle starts and ends there (as in kuka-thales).
-        start = np.asarray(home, dtype=float).copy()
-        home = start + np.array([0.0, 0.0, float(z_offset)])
+        # The task runs z_offset above `home`: higher over the table the gripper keeps the full
+        # d_safe from it. `start` is where the TCP is when the task begins (default: home); if it
+        # is not the shifted home the trajectory opens with RISE_TO_HOME, ONCE, from start to the
+        # shifted home; every cycle then starts and ends there.
+        # The commander passes home = TCP at q_home and start = the measured TCP (9/11/2026):
+        # anchoring home to the start pose made the task drift with wherever the previous run
+        # left the arm (KUKA bench): 3.3 cm higher put joint_5 at 107 deg, 3 deg from its limit, and the
+        # joint-limit row made it oscillate at the apex of the task.
+        home = np.asarray(home, dtype=float) + np.array([0.0, 0.0, float(z_offset)])
+        start = home.copy() - np.array([0.0, 0.0, float(z_offset)]) if start is None \
+            else np.asarray(start, dtype=float).copy()
+        self.start = start
         self.prefix = None
-        if abs(z_offset) > 1e-9:
+        if np.linalg.norm(home - start) > 1e-3:
             if rise_time <= 0.0:
                 raise ValueError('RISE_TO_HOME needs rise_time > 0')
             self.prefix = TaskPhase('RISE_TO_HOME', start, home.copy(), float(rise_time), True)
         self.prefix_time = self.prefix.duration if self.prefix is not None else 0.0
 
-        # fr3_link0 convention: +y = robot left, -y = robot right, +z = up
-        pick = home + np.array([0.0, -lateral_offset, -down_offset])
+        # fr3_link0 convention: +y = robot left, -y = robot right, +z = up. lateral_axis is the
+        # robot's left at the start pose: +y with joint_1 = 0, rotated with joint_1 otherwise
+        lateral = np.asarray(lateral_axis, dtype=float)
+        lateral = lateral / np.linalg.norm(lateral)
+        down = np.array([0.0, 0.0, -down_offset])
+        pick = home - lateral_offset * lateral + down
         pick_down = pick - np.array([0.0, 0.0, drop_offset])
 
-        place = home + np.array([0.0, lateral_offset, -down_offset])
+        place = home + lateral_offset * lateral + down
         place_down = place - np.array([0.0, 0.0, drop_offset])
 
         self.home = home
@@ -298,8 +311,9 @@ class TaskClock:
     e is the Cartesian tracking error. Below e_ok the clock runs at real time;
     at e_stop and above it stops, so the reference waits for the robot. The
     rate limit keeps the reference C^1 (a_d stays bounded by |p'| s_ddot_max).
-    ``rate_cap`` lets an external supervisor (e.g. separation monitoring)
-    slow the task further.
+    ``rate_cap`` lets an external supervisor (e.g. separation monitoring, the
+    operator's pause) slow the task further; it acts with the clock disabled
+    too (there the target is rate_cap alone: 1 = the timed reference).
     """
 
     def __init__(self, e_ok: float, e_stop: float, s_ddot_max: float, enabled: bool = True) -> None:
@@ -320,15 +334,15 @@ class TaskClock:
 
     def target_rate(self, tracking_error: float, rate_cap: float = 1.0) -> float:
         if not self.enabled:
-            return 1.0
+            return float(np.clip(rate_cap, 0.0, 1.0))
         rate = (self.e_stop - float(tracking_error)) / (self.e_stop - self.e_ok)
         return float(np.clip(min(rate, rate_cap), 0.0, 1.0))
 
     def step(self, dt: float, tracking_error: float, rate_cap: float = 1.0) -> Tuple[float, float, float]:
         """Advance by dt [s]; returns (s, s_dot, s_ddot)."""
         dt = max(0.0, float(dt))
-        if not self.enabled:
-            self.s_dot, self.s_ddot = 1.0, 0.0
+        if not self.enabled and rate_cap >= 1.0 and self.s_dot == 1.0:
+            self.s_ddot = 0.0
         elif dt > 0.0:
             target = self.target_rate(tracking_error, rate_cap)
             max_step = self.s_ddot_max * dt
@@ -379,3 +393,19 @@ class PhaseStats:
     @property
     def sat_pct(self) -> float:
         return 100.0 * self.sat_n / self.n if self.n else 0.0
+    def phase_line(self, name: str, task_t: float, nominal: float):
+        """(line, warn) for the phase that just ended: warn if anything abnormal happened in it."""
+        dur = task_t - self.t0
+        stretch = dur / nominal if nominal > 0.0 else 1.0
+        msg = (f'  └ {name} done: {dur:.2f}s (nom {nominal:.2f}s, x{stretch:.2f}) | '
+               f'e_pos max/rms/end={self.e_max * 1e3:.1f}/{self.e_rms * 1e3:.1f}/{self.e_last * 1e3:.1f}mm '
+               f'e_rot max={self.rot_max:.2f}deg | s_dot min={self.sdot_min:.2f} | w min={self.w_min:.4f} | '
+               f'qdd sat={self.sat_pct:.0f}% (scale min {self.scale_min:.2f}) | '
+               f'reset soft/hard={self.soft_n}/{self.hard_n} | stale={self.stale_n}')
+        return msg, bool(self.hard_n or self.stale_n or stretch > 1.5)
+
+    def cycle_line(self, cycle: int, task_t: float, nominal: float) -> str:
+        dur = task_t - self.t0
+        return (f'=== Cycle {cycle + 1} done: {dur:.2f}s (nom {nominal:.2f}s, x{dur / nominal:.2f}) | '
+                f'e_pos max/rms={self.e_max * 1e3:.1f}/{self.e_rms * 1e3:.1f}mm e_rot max={self.rot_max:.2f}deg | '
+                f'qdd sat={self.sat_pct:.0f}% | reset soft/hard={self.soft_n}/{self.hard_n} | stale={self.stale_n} ===')

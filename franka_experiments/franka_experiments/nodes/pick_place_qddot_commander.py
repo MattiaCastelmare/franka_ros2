@@ -137,6 +137,7 @@ class PickPlaceQddotCommander(Node):
         self.down_offset    = _f('down_offset')
         self.drop_offset    = _f('drop_offset')
         self.z_offset       = _f('z_offset')
+        self.max_start_gap  = _f('max_start_gap')
 
         self.move_time     = _f('move_time')
         self.drop_time     = _f('drop_time')
@@ -690,11 +691,29 @@ class PickPlaceQddotCommander(Node):
         np.copyto(self._q_full, js['q_full'])
         pin.forwardKinematics(self.pin_model, self.pin_data, self._q_full)
         pin.updateFramePlacements(self.pin_model, self.pin_data)
-        oMee = self.pin_data.oMf[self.ee_frame_id]
-        home = np.asarray(oMee.translation).copy()
+        start = np.asarray(self.pin_data.oMf[self.ee_frame_id].translation).copy()
+        # home = TCP at q_home, NOT the measured TCP (kuka-thales 9/11/2026): the task must not drift
+        # with wherever the previous run left the arm (see PickPlaceTrajectory)
+        q_h = pin.neutral(self.pin_model)
+        for k, pid in enumerate(self._pin_joint_ids):
+            q_h[self.pin_model.joints[pid].idx_q] = self._q_home_cfg[k]
+        pin.framesForwardKinematics(self.pin_model, self.pin_data, q_h)
+        home = np.asarray(self.pin_data.oMf[self.ee_frame_id].translation).copy()
+        gap = float(np.linalg.norm(home + [0.0, 0.0, self.z_offset] - start))
+        if gap > self.max_start_gap:
+            # keep braking (= holding) and do not start: a long RISE_TO_HOME is not a task move
+            self.get_logger().error(
+                f'TCP {gap:.2f} m from the task home (q_home + z_offset), more than '
+                f'max_start_gap = {self.max_start_gap:.2f} m: bring the arm to q_home '
+                f'(franka_example_controllers move_to_start) and restart', throttle_duration_sec=5.0)
+            return
+        self.get_logger().info(
+            f'task home = TCP at q_home + z {self.z_offset:.2f} m; start {gap * 100:.1f} cm '
+            f'from it (RISE_TO_HOME in {self.move_time:.1f} s)')
 
         self.trajectory = PickPlaceTrajectory(
             home=home,
+            start=start,
             lateral_offset=self.lateral_offset,
             down_offset=self.down_offset,
             drop_offset=self.drop_offset,
