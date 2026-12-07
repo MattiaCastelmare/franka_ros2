@@ -188,7 +188,7 @@ def summarize_run(run):
     configured_torque = _vector_setting(safety.get('torque_max'))
     limits = {
         'scope': 'saved samples only; no guarantee between samples',
-        'joint_limit_method': safety.get('joint_limit_method', 'braking') if single_qp else None,
+        'joint_limit_method': safety.get('joint_limit_method') if single_qp else None,
         'finite_q': q_finite, 'finite_dq': dq_finite,
         'physical_q_min_rad': Q_MIN.tolist(), 'physical_q_max_rad': Q_MAX.tolist(),
         'physical_dq_max_rad_s': DQ_MAX.tolist(),

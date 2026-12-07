@@ -1,8 +1,4 @@
-"""Resolve packaged controllers and load optional external controller files.
-
-Controller selection is shared by launch, runner and batch execution. Legacy
-selectors are aliases only; the former ``students/`` tree is not required.
-"""
+"""Resolve the four packaged controllers or an external controller file."""
 from __future__ import annotations
 
 import importlib
@@ -11,33 +7,16 @@ from pathlib import Path
 import sys
 
 
-_ALIASES = {
-    'baseline': 'baseline.py',
-    'baseline.py': 'baseline.py',
-    'controllers/baseline.py': 'baseline.py',
-    'controller_baseline.py': 'baseline.py',
-    'circle_tracking/controller_baseline.py': 'baseline.py',
-    'baseline_perp': 'baseline_perp.py',
-    'baseline_perp.py': 'baseline_perp.py',
-    'controllers/baseline_perp.py': 'baseline_perp.py',
-    'optimized_full_online_qp_perp': 'optimized_full_online_qp_perp.py',
-    'optimized_full_online_qp_perp.py': 'optimized_full_online_qp_perp.py',
-    'controllers/optimized_full_online_qp_perp.py': 'optimized_full_online_qp_perp.py',
-    'optimized_full_online_qp_circular': 'optimized_full_online_qp_circular.py',
-    'optimized_full_online_qp_circular.py': 'optimized_full_online_qp_circular.py',
-    'controllers/optimized_full_online_qp_circular.py': 'optimized_full_online_qp_circular.py',
-    'optimized_hqp_full_online_perp': 'optimized_full_online_qp_perp.py',
-    'optimized_hqp_full_online_perp.py': 'optimized_full_online_qp_perp.py',
-    'controllers/optimized_hqp_full_online_perp.py': 'optimized_full_online_qp_perp.py',
-    'optimized_full_online_circular': 'optimized_full_online_qp_circular.py',
-    'optimized_full_online_circular.py': 'optimized_full_online_qp_circular.py',
-    'controllers/optimized_full_online_circular.py': 'optimized_full_online_qp_circular.py',
-}
 _TASKS = {
     'baseline.py': 'circle_tracking_baseline.yaml',
     'baseline_perp.py': 'baseline_perp.yaml',
     'optimized_full_online_qp_perp.py': 'optimized_full_online_qp_perp.yaml',
     'optimized_full_online_qp_circular.py': 'optimized_full_online_qp_circular.yaml',
+}
+_ALIASES = {
+    alias: filename
+    for filename in _TASKS
+    for alias in (filename, Path(filename).stem, f'controllers/{filename}')
 }
 
 

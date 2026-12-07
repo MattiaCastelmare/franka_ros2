@@ -84,7 +84,8 @@ class Runner(Node):
         super().__init__('student_runner', enable_rosout=False)
         P = {
             'urdf_path': '', 'controller': '', 'task_config': '', 'wall_config': '',
-            'duration': 20.0, 'control_rate': 1000.0, 'real_time_factor': 0.5,
+            'duration': 20.0, 'control_rate': 1000.0, 'real_time_factor': 0.20,
+            'circle_experiment': '',
             'settle_time': 2.0,
             'log_dir': 'runs', 'run_name': '', 'exit_on_done': True, 'wall_enabled': True,
             'stop_at_detachment': False, 'noise_q': 0.0, 'noise_dq': 0.0, 'seed': 0,
@@ -99,6 +100,7 @@ class Runner(Node):
             self.robot = FR3Model(f.read())
         self.params, wall_config = resolve_circular_experiment(
             _load_yaml(g('task_config')), _load_yaml(g('wall_config')),
+            experiment=g('circle_experiment'),
         )
         self.wall = Wall.from_dict(wall_config)
         self.wall.enabled = bool(g('wall_enabled'))
