@@ -71,7 +71,7 @@ ros2 launch fr3_student_sim student.launch.py \
   control_rate:=1000 real_time_factor:=0.20 duration:=2
 ```
 
-**Circular baseline near a singularity — two continuous laps:**
+**Circular baseline from a singular configuration — two continuous laps:**
 
 ```bash
 ros2 launch fr3_student_sim student.launch.py \
@@ -84,7 +84,7 @@ ros2 launch fr3_student_sim student.launch.py \
   control_rate:=1000 real_time_factor:=0.20 duration:=4.5
 ```
 
-**Circular optimized near a singularity — two continuous laps:**
+**Circular optimized from a singular configuration — two continuous laps:**
 
 ```bash
 ros2 launch fr3_student_sim student.launch.py \
@@ -130,13 +130,13 @@ ros2 run fr3_student_sim plot_run "$(ls -t runs/baseline_perp_*.npz 2>/dev/null 
 ros2 run fr3_student_sim plot_run "$(ls -t runs/optimized_full_online_qp_perp_*.npz 2>/dev/null | head -n 1)" --no-show
 ```
 
-**Latest circular baseline run near a singularity:**
+**Latest circular baseline run from a singular configuration:**
 
 ```bash
 ros2 run fr3_student_sim plot_run "$(ls -t runs/circle_baseline_singular_*.npz 2>/dev/null | head -n 1)" --no-show
 ```
 
-**Latest circular optimized run near a singularity:**
+**Latest circular optimized run from a singular configuration:**
 
 ```bash
 ros2 run fr3_student_sim plot_run "$(ls -t runs/optimized_full_online_qp_circular_singular_*.npz 2>/dev/null | head -n 1)" --no-show

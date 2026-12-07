@@ -20,9 +20,9 @@ def _finite_scalar(value, name: str) -> float:
 
 
 class CircleReference:
-    """A vertical x-z circle beginning at its -x point.
+    """A vertical circle with an optional yaw about the world z axis.
 
-    The circle's center is ``start_position + [radius, 0, 0]``. Angular
+    At zero yaw, the center is ``start_position + [radius, 0, 0]``. Angular
     velocity increases from zero to ``2*pi/period`` with a cubic smoothstep
     over ``ramp`` seconds. Integrating that ramp gives the phase, so position,
     velocity and acceleration remain continuous at both ramp boundaries.
@@ -32,7 +32,7 @@ class CircleReference:
     that explicit mode does not provide a smooth start.
     """
 
-    def __init__(self, start_position, radius=0.04, period=8.0, ramp=1.0, laps=2):
+    def __init__(self, start_position, radius=0.04, period=8.0, ramp=1.0, laps=2, yaw=0.0):
         try:
             start = np.asarray(start_position, dtype=float)
         except (TypeError, ValueError) as exc:
@@ -43,6 +43,8 @@ class CircleReference:
         self.radius = _finite_scalar(radius, 'radius')
         self.period = _finite_scalar(period, 'period')
         self.ramp = _finite_scalar(ramp, 'ramp')
+        self.yaw = _finite_scalar(yaw, 'yaw')
+        self._cos_yaw, self._sin_yaw = np.cos(self.yaw), np.sin(self.yaw)
         if self.radius <= 0:
             raise ValueError('radius must be positive')
         if self.period <= 0:
@@ -55,7 +57,7 @@ class CircleReference:
         self.laps = int(lap_count)
         self._omega = 2.0 * np.pi / self.period
         with np.errstate(over='ignore', invalid='ignore'):
-            self.center = self.start_position + np.array([self.radius, 0.0, 0.0])
+            self.center = self.start_position + self.radius * np.array([self._cos_yaw, self._sin_yaw, 0.0])
         if not np.isfinite(self._omega) or not np.all(np.isfinite(self.center)):
             raise ValueError('circle parameters exceed the finite numerical range')
         cruise_time = self.laps * self.period
@@ -94,8 +96,8 @@ class CircleReference:
 
         with np.errstate(over='ignore', invalid='ignore'):
             sine, cosine = np.sin(theta), np.cos(theta)
-            radial = np.array([-cosine, 0.0, sine])
-            tangent = np.array([sine, 0.0, cosine])
+            radial = np.array([-cosine * self._cos_yaw, -cosine * self._sin_yaw, sine])
+            tangent = np.array([sine * self._cos_yaw, sine * self._sin_yaw, cosine])
             p_ref = self.center + self.radius * radial
             v_ref = self.radius * speed * tangent
             a_ref = self.radius * (acceleration * tangent - speed * speed * radial)

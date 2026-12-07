@@ -1,14 +1,17 @@
-# Shared geometry for baseline and optimized circle.experiment: singular.
-# The circle is tangent to the workspace boundary with the arm extended forwards.
-initial_q: [0.0, 0.13084364651759622, 0.0, -1.1917588411181916, 0.0, 3.7660634404278013, 0.785]
+# Shared rank-two start for baseline and optimized circle.experiment: singular.
+# The circle remains vertical; its horizontal axis is rotated 30 degrees about z.
+initial_q: [-1.0890416371104021, 1.315420711907291, 0.0, -0.4670024236530117, 0.0, 2.9725562839899333, -0.7857963267948965]
 circle:
   radius: 0.04
   period: 2.0
   ramp: 1.0
   laps: 2
+  yaw: 0.5235987755982988  # [rad]
 singularity:
   rcond: 0.005
   damping: 0.005
+mass_minimization:
+  gain: 4.0  # Override only the optimized singular trial; normal tracking keeps its own gain.
 wall:
-  point: [0.5889275424994141, 0.0, 1.034856514551356]  # Circle center x for a normal reference approach.
+  point: [0.4950063112312334, -0.8273760811197493, 0.333000000000214]
   normal: [-1.0, 0.0, 0.0]

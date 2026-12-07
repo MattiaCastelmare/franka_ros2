@@ -29,5 +29,6 @@ def resolve_circular_experiment(task, wall, experiment=None):
     tracking['singularity'] = dict(profile['singularity'], **tracking.get('singularity', {}))
     wall.update(profile['wall'])
     if 'mass_minimization' in task:
+        task['mass_minimization'].update(profile.get('mass_minimization', {}))
         task['mass_minimization']['direction'] = list(wall['normal'])
     return task, wall

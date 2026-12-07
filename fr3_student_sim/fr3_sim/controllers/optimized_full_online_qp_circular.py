@@ -17,7 +17,8 @@ class Controller(WeightedQPTrackingController):
                                     radius=circle.get('radius', 0.04),
                                     period=circle.get('period', 4.0),
                                     ramp=circle.get('ramp', 1.0),
-                                    laps=circle.get('laps', 2))
+                                    laps=circle.get('laps', 2),
+                                    yaw=circle.get('yaw', 0.0))
         super().__init__(robot, params, dt, reference)
         q0 = vector(params['initial_q'], 7, 'initial_q')
         if np.any(q0 < self.limits.q_lower) or np.any(q0 > self.limits.q_upper):

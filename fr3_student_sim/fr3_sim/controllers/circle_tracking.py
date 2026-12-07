@@ -39,6 +39,7 @@ class PositionTrackingController(StudentController):
             period=circle.get('period', 4.0),
             ramp=circle.get('ramp', 1.0),
             laps=circle.get('laps', 2),
+            yaw=circle.get('yaw', 0.0),
         )
 
     def update(self, t, q, dq):

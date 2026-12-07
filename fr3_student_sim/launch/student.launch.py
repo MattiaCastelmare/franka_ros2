@@ -157,7 +157,7 @@ def _launch(context):
         circle = task.get('circle', {})
         reference = CircleReference(np.zeros(3), radius=circle.get('radius', 0.04),
                                     period=circle.get('period', 4.0), ramp=circle.get('ramp', 1.0),
-                                    laps=circle.get('laps', 2))
+                                    laps=circle.get('laps', 2), yaw=circle.get('yaw', 0.0))
         duration = reference.end_time
     q0 = [float(v) for v in task.get('initial_q', [0, -0.785, 0, -2.356, 0, 1.571, 0.785])]
 
