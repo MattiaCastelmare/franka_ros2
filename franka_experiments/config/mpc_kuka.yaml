@@ -1,0 +1,36 @@
+# The MPC settings tested on the KUKA iisy (kuka-thales mpc.yaml, profile s26 folded in, robot runs 16/11 - 3/12/2026),
+# on top of mpc.yaml: easy_torque mpc_profile:=kuka. Only the formulation's settings (timing, smoothness, push, slack
+# prices, forecast): the FR3's own robot settings (d_safe, joint speed scale, posture, table, input delay) stay
+# mpc.yaml's. Untested on the FR3: compare it with the default in the twin (simulator:=python) first.
+/**:   # passed only to mpc_commander (which runs in the robot namespace)
+  ros__parameters:
+    # Timing: 50 Hz builds in a child process, 250 Hz re-solves of the last build from the state of now
+    fast_rate_hz: 250.0
+    build_rate_hz: 50.0
+    build_process: true
+    fresh_arm_rows: true     # the re-solves see each newer arm state (robot 3/12: evasion ~40 ms earlier)
+    arm_d_rate: true         # the arm rows move with the arm during the re-solves
+    # Smoothness: a new plan stays within 1 rad/s² of the previous one, the command slews at most 20 rad/s³
+    # (soft), a more quadratic slack price (plan jumps between active sets with a hand in the margin, run C2d)
+    trust_region: 1.0
+    slew_max: 20.0
+    slack_slew: 50.0
+    slack_slew_quadratic: 10.0
+    w_jerk: 0.005
+    slack_linear: 5000.0
+    slack_quadratic: 30000.0
+    # Tracking: tool tilt priced lower (100: against an aggressive hand the tool tilted > 20° in 46 % of a run with
+    # 300), the lag behind the reference closed at 0.15 m/s at most after a dodge
+    w_orientation: 100.0
+    rejoin_speed: 0.15
+    # The person: early push 8 cm before the hard row, widened with the closing speed (0.6 s, at most 35 cm), the
+    # robot's own approach slowed over 1 s, the forecast held after 0.5 s, every pair within 1 m a candidate row,
+    # the margin capped at 3 cm (d_safe + δ + m)
+    push_band: 0.08
+    w_push: 1000.0
+    push_speed_s: 0.6
+    push_speed_band_max: 0.35
+    human_lookahead_s: 1.0
+    prediction_cap_s: 0.5
+    d_activate: 1.0
+    margin_max: 0.03

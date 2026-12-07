@@ -17,41 +17,52 @@ CBF filters /NS_1/qddot_nom downstream (shielded MPC), and its output /NS_1/qddo
 read back as the q̈ in force.
 
 q̈ = 0 is NOT a stop: rt_torque_controller integrates q̈, so every stop path brakes.
+
+The robot model is utils/mpc_model.py, the rows and terms of the QP utils/mpc_rows.py, the QP
+utils/mpc_problem.py, the build process utils/mpc_build_process.py.
+
+Ported from kuka-thales on 7/12/2026 (build process, fast re-solve, branch weights, shield rows,
+fresh arm rows, depth and sphere rows, self-collision and workspace rows, rejoin speed, slew rate). Left
+on the KUKA: the return to the task's IK branch (utils/branch_return.py, made for the 6-DoF iisy's
+wrist flip), the task joint limits (utils/task_limits.py, the iisy's HRC ranges), the Cartesian speed
+rows and the singularity rows (utils/mpc_model.py). Every ported feature is off in mpc.yaml unless it
+was already on here; config/mpc_kuka.yaml (mpc_profile:=kuka) turns on the KUKA's tested settings.
 """
-import os
+import copy
 import dataclasses
+import multiprocessing
+import os
+import time
 from functools import partial
 
 import numpy as np
-import pinocchio as pin
 from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import PoseArray
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
-from scipy.spatial.transform import Rotation, Slerp
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 
-from franka_msgs.msg import HumanArmState, MpcDiagnostics
-from franka_experiments.utils.arm_forecast import ArmForecaster, ArmForecastModel, ConformalMargin, sigma_along_horizon
-from franka_experiments.utils.capsule_geometry import CAPSULE_KEYPOINTS, HumanArmGeometry, points_to_capsules
+from franka_msgs.msg import HumanArmState, MpcDiagnostics, MultiLinkDistance
+from franka_experiments.utils import shield_rows as shield_util
+from franka_experiments.utils.arm_forecast import ArmForecaster, ArmForecastModel, ConformalMargin
+from franka_experiments.utils.branch_weights import BranchWeights, BranchWeightsParams
+from franka_experiments.utils.capsule_geometry import HumanArmGeometry
 from franka_experiments.utils.constants import AUTO_SENTINEL, FR3_JOINT_NAMES, NUM_JOINTS
 from franka_experiments.utils.distance_utils import load_robot_config
 from franka_experiments.utils.human_utils import (
-    define_control_points, ee_trajectory_arrays, extract_human_covariances, extract_human_keypoints,
-    fill_ee_trajectory_msg, format_topic, make_ee_trajectory_msg, mpc_diagnostics_msg, braking_qddot
-)
-from franka_experiments.utils.kinematics import (
-    CBFKinematics, generate_urdf_from_xacro, load_pinocchio_model, resolve_arm_joint_ids,
-    resolve_frame_id, so3_log,
-)
+    braking_qddot, fill_ee_trajectory_msg, format_topic, make_ee_trajectory_msg, mpc_diagnostics_msg)
 from franka_experiments.utils.logging_utils import ThrottledLogger, format_mpc_summary
+from franka_experiments.utils.mpc_build_process import apply_cpu_policy, build_worker_main, parse_cpus
+from franka_experiments.utils.mpc_model import MpcRobot
 from franka_experiments.utils.mpc_problem import MPCProblem, MPCSettings
+from franka_experiments.utils.mpc_rows import (
+    MpcHumans, MpcObstacles, MpcStats, add_robot_rows, add_task_terms, position_scale,
+    sample_task_reference, tcp_targets)
 from franka_experiments.utils.node_runtime import get_namespace_from_config, run_node_main
-
-MAX_IMAGE_LATENCY_S = 0.5   # an arm state stamped further back is a replayed bag: use its receipt time
 
 
 class MPCCommander(Node):
@@ -62,9 +73,11 @@ class MPCCommander(Node):
         config_dir = os.path.join(get_package_share_directory('franka_experiments'), 'config')
 
         # ── Parameters: every key of config/mpc.yaml ─────────────────────────
+        self.param_names = []       # every key of mpc.yaml (the build process gets the same values)
         for section in load_robot_config(os.path.join(config_dir, 'mpc.yaml')).values():
             for name, value in section.items():
                 self.declare_parameter(name, value)
+                self.param_names.append(name)
         param = lambda name: self.get_parameter(name).value
         self.settings = MPCSettings(**{field.name: param(field.name)
                                        for field in dataclasses.fields(MPCSettings)})
@@ -85,11 +98,11 @@ class MPCCommander(Node):
         self.margin_mode = str(param('margin_mode'))
         if self.margin_mode not in ('sigma', 'conformal'):
             raise ValueError("margin_mode must be 'sigma' or 'conformal'")
-        self.t_blind = float(param('t_blind'))
-        self.k_sigma = float(param('k_sigma'))
-        self.margin_max = float(param('margin_max'))
-        self.max_state_age_s = float(param('max_state_age_s'))
-        self.d_activate = float(param('d_activate'))
+        # The obstacles of the distance rows other than the arms (utils/mpc_rows.py): known and moving spheres,
+        # the depth obstacles of real_time_distance ('' topics = off)
+        self.obstacles = MpcObstacles(self.settings, param)
+        self.sphere_topic = str(param('sphere_topic'))
+        self.depth_topic = str(param('depth_topic'))
 
         # ── Joint limits (fr3_control.yaml, as the commander) and the QP ─────
         control_cfg = load_robot_config(os.path.join(config_dir, 'fr3_control.yaml'))
@@ -99,24 +112,17 @@ class MPCCommander(Node):
         self.problem = MPCProblem(self.settings, q_min=limits[:, 0], q_max=limits[:, 1],
                                   qdot_max=limits[:, 2], qddot_max=self.qddot_max)
 
-        # ── Robot model: TCP, arm joints, control points (as human_distance and the CBF) ──
-        self.model, _ = load_pinocchio_model(generate_urdf_from_xacro())
-        self.kin = CBFKinematics(self.model)
-        self.ee_frame_id = resolve_frame_id(self.model, self.ee_frame)
-        arm_joints = [self.model.joints[j] for j in resolve_arm_joint_ids(self.model)]
-        self.arm_q_idx = [joint.idx_q for joint in arm_joints]
-        self.arm_v_idx = [joint.idx_v for joint in arm_joints]
-        self.q_full = pin.neutral(self.model)   # fingers stay at their neutral position
-        robot_cfg = load_robot_config(os.path.join(config_dir, 'fr3_complete.yaml'))
-        self.robot_cfg, self.distance_cfg = robot_cfg['robot'], robot_cfg['distance']
-        self.link_frame_ids = {frame.name: self.model.getFrameId(frame.name)
-                               for frame in self.model.frames if frame.name.startswith('fr3_link')}
+        # ── Robot model (utils/mpc_model.py): TCP, arm joints, control points (as human_distance and the CBF) ──
+        self.robot = MpcRobot(self.settings, self.ee_frame,
+                              load_robot_config(os.path.join(config_dir, 'fr3_complete.yaml')), control_cfg, param)
         # Same arm capsules as human_distance
         human_geometry = HumanArmGeometry(upper_arm_radius=0.075, forearm_radius=0.065, hand_radius=0.075)
         self.capsule_radii = np.array(human_geometry.radii) + human_geometry.safety_margin
 
         # ── State ────────────────────────────────────────────────────────────
         self.latest_joint_state = None          # (msg, receipt time)
+        self.latest_q = None                    # (q, q̇) of that message
+        self._js_index, self._js_len = None, 0  # arm joints' indices in the joint state message
         self.latest_task_trajectory = None      # (msg, receipt time)
         self.latest_qddot_safe = None           # (msg, receipt time): the shield's output, if any
         self.latest_task_clock = None           # (msg, receipt time): [s, s_dot, ...] of the task
@@ -127,6 +133,7 @@ class MPCCommander(Node):
         self.failures = 0
         self.stop_end = None                    # request_stop: brake until this time
         self.diag_window, self.fallbacks = [], 0
+        self.stats = MpcStats()                 # the windows of the summary line
         self.summary_log = ThrottledLogger(self.get_logger(), period_s=float(param('log_period_s')))
 
         # ── Subscriptions ────────────────────────────────────────────────────
@@ -135,14 +142,23 @@ class MPCCommander(Node):
         self.active_sides = ['left', 'right'] if pose_side == 'both' else [pose_side]
         model = (ArmForecastModel(os.path.join(config_dir, str(param('forecast_model'))))
                  if self.human_mode == 'learned' else None)
-        self.forecasters = {
+        forecasters = {
             side: ArmForecaster(self.human_mode, float(param('prediction_cap_s')), float(param('velocity_deadband')),
                                 self.problem.n_branches, model,
                                 ConformalMargin(float(param('conformal_alpha')), float(param('conformal_gamma')),
                                                 int(param('conformal_window')), int(param('conformal_min_scores')),
-                                                self.d_activate, self.capsule_radii)
-                                if self.margin_mode == 'conformal' else None, mirror=side == 'left')
+                                                float(param('d_activate')), self.capsule_radii)
+                                if self.margin_mode == 'conformal' else None, mirror=side == 'left',
+                                stable_order=bool(param('forecast_stable_order')))
             for side in self.active_sides}
+        # Branch weights (utils/branch_weights.py, 5/12/2026): one filter per arm, used for the leader's modes
+        bw_params = BranchWeightsParams(**{
+            f.name: type(f.default)(param(f'bw_{f.name}')) for f in dataclasses.fields(BranchWeightsParams)})
+        branch_weights = ({side: BranchWeights(bw_params, self.problem.n_branches) for side in self.active_sides}
+                          if bw_params.enabled and self.problem.n_branches > 1 and model is not None else None)
+        # The tracked arms, their forecast and the human rows (utils/mpc_rows.py)
+        self.humans = MpcHumans(self.active_sides, forecasters, branch_weights, param, self.capsule_radii, self.dt,
+                                self.input_delay_s)
 
         js_topic = param('joint_state_topic')
         if js_topic == AUTO_SENTINEL:
@@ -154,15 +170,27 @@ class MPCCommander(Node):
         js_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                             history=HistoryPolicy.KEEP_LAST)
         self.joint_states_sub = self.create_subscription(JointState, js_topic, self.joint_state_cb, js_qos)
+        if self.sphere_topic:
+            self.sphere_sub = self.create_subscription(
+                Float64MultiArray, self.sphere_topic, self.sphere_cb,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE))
+        if self.depth_topic:
+            self.depth_sub = self.create_subscription(
+                MultiLinkDistance, self.depth_topic, self.depth_cb,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST))
 
         latest_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
-        self.latest_arm_states = {side: None for side in self.active_sides}   # (msg, receipt time)
         self.arm_state_subs = {}
         for side in self.active_sides:
             prefix = f'{side}_' if pose_side == 'both' else ''
             self.arm_state_subs[side] = self.create_subscription(
                 HumanArmState, format_topic(str(human_cfg['state_topic']), prefix),
                 partial(self.arm_state_cb, side=side), latest_qos)
+        # The rest of the person (6/12/2026): only a model trained with the body reads it
+        if model is not None and model.body:
+            self.body_sub = self.create_subscription(
+                PoseArray, str(human_cfg.get('body_topic', '/human/body_keypoints')), self.body_cb,
+                QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE))
         # Task reference over the horizon: the MPC does not know which task it tracks
         self.task_trajectory_sub = self.create_subscription(
             MultiDOFJointTrajectory, param('task_trajectory_topic'), self.task_trajectory_cb, latest_qos)
@@ -176,6 +204,12 @@ class MPCCommander(Node):
         if self.qddot_safe_topic:
             self.qddot_safe_sub = self.create_subscription(
                 Float64MultiArray, self.qddot_safe_topic, self.qddot_safe_cb, js_qos)
+        # Shield-aware MPC (2/12/2026, utils/shield_rows.py): the rows of the CBF behind us, held on u_0
+        self.shield_max_age_s = float(param('shield_max_age_s'))
+        self.latest_shield = None               # (ShieldRows, receipt time)
+        if self.settings.shield_rows > 0:
+            self.shield_sub = self.create_subscription(
+                Float64MultiArray, param('shield_topic'), self.shield_cb, latest_qos)
 
         # ── Publishers ───────────────────────────────────────────────────────
         qddot_topic = param('qddot_nom_topic')
@@ -189,22 +223,91 @@ class MPCCommander(Node):
         self.sp_msg = JointState(name=list(FR3_JOINT_NAMES))
         self.plan_msg = make_ee_trajectory_msg(self.ee_frame, self.problem.n_steps, self.dt)
 
-        self.timer = self.create_timer(self.dt, self.control_loop)
+        # Build rate (20/11/2026): the QP is built every 1/build_rate_hz on the same dt grid (0 = every dt, as
+        # before). Faster builds take the newest arm state, depth and sphere sooner: with the 60 fps camera the
+        # tracker publishes at ~50 Hz, a 20 Hz build waited 0-50 ms (25 on average) for it
+        self.build_rate_hz = float(param('build_rate_hz')) or 1.0 / self.dt
+        if self.build_rate_hz < 1.0 / self.dt - 1e-9:
+            raise ValueError(f'build_rate_hz must be at least 1/dt = {1.0 / self.dt:.0f} Hz (0 = 1/dt)')
+        self.build_period = 1.0 / self.build_rate_hz
+        # Build process (20/11/2026): the build runs in a child process (its own interpreter and GIL), this node
+        # keeps the ROS I/O, the fast re-solve and every publication. A build of ~9 ms in the same thread left the
+        # fast ticks a 10-15 ms hole every build (twin: 150 instead of 250 ticks/s at 50 Hz builds); the threaded
+        # version lost to the GIL and rclpy's multi-threaded executor (builds stretched to 28 ms)
+        self.build_process = bool(param('build_process'))
+        self.fast_takes_command = False   # set in the build process: a solved build hands over without publishing
+        self.t_build_start = None
+        self.worker = None
+        if self.build_process:
+            self.timer = self.create_timer(self.build_period, self.dispatch_build)
+        else:
+            self.timer = self.create_timer(self.build_period, self.control_loop)
+        # Fast re-solve (17/11/2026), as the CBF's QP tick between its 50 Hz geometry rebuilds: control_loop builds
+        # the QP every dt (kinematics, rows, costs: ~7 ms); between two builds fast_loop re-solves THAT QP at
+        # fast_rate_hz from the state of now and the resampled reference (MPCProblem.refresh: g, l, u moved with
+        # the state, H and A kept), and publishes its u_0. 0 = off: one solve per build, as before
+        self.fast_rate_hz = float(param('fast_rate_hz'))
+        # From reading the state to u_0 reaching the bridge in a fast tick (its ~3 ms of work + the bridge's 4 ms
+        # tick on average): input_delay_s is the build's (~8 ms of work before it publishes)
+        self.fast_input_delay_s = float(param('fast_input_delay_s'))
+        self.t_plan = None          # [s] t0 of the plan in force: Ū is shifted by the time between plan starts
+        if self.fast_rate_hz and self.fast_rate_hz <= self.build_rate_hz:
+            raise ValueError(f'fast_rate_hz must be above the build rate {self.build_rate_hz:.0f} Hz (0 = off)')
+        if self.build_process and self.fast_rate_hz <= 0.0:
+            raise ValueError('build_process needs the fast re-solve (fast_rate_hz > 0): it publishes the commands')
+        self.fast_ready = False     # the QP of the last build may be re-solved
+        self.t_build = None         # when that build ran
+        self.t0_build = None        # its t0 (the time of its node 0)
+        self.t_solve = None         # when the plan in force was solved (fast or build): Ū is shifted from there
+        self.t_fast = None          # the last fast tick, for its period
+        self.fast_problem = None    # the fast ticks' copy of the last solved build's QP
+        if self.fast_rate_hz > 0.0:
+            self.fast_timer = self.create_timer(1.0 / self.fast_rate_hz, self.fast_loop)
+        if self.build_process:
+            self._start_worker()
+        # CPU policy (20/11/2026 on the KUKA): pinning, nice and SCHED_FIFO of this node and its build process. On the
+        # FR3 PC keep them off the core isolated for libfranka's FCI thread. easy_torque mpc_cpus:=... ('' = OS choice)
+        self.cpus = parse_cpus(param('cpus'))
+        self.nice = int(param('nice'))
+        # SCHED_FIFO for this process only (the fast loop and the ROS I/O, ~70 % of a core): the build process stays
+        # SCHED_OTHER, busy most of the time it would take its core from everything else
+        apply_cpu_policy(self.cpus, self.nice, self.get_logger(), 'mpc_commander', int(param('rt_priority')))
         self.get_logger().info(
-            f'MPC ready: N={self.problem.n_steps} x dt={self.dt:.3f} s, solver {self.settings.solver}, '
+            f'MPC ready: N={self.problem.n_steps} x dt={self.dt:.3f} s, build {self.build_rate_hz:.0f} Hz'
+            f'{" (process)" if self.build_process else ""}, fast {self.fast_rate_hz:.0f} Hz, solver daqp, '
             f'human {f"{self.human_mode}, margin {self.margin_mode}" if self.human_enabled else "off"}, '
             f'joint states {js_topic}, q̈ -> {qddot_topic}')
 
 
     # ── Callbacks ──
     def joint_state_cb(self, msg: JointState):
+        # q, q̇ of the arm joints by name (the FR3 publishes measured velocities)
+        if self._js_index is None or len(msg.name) != self._js_len:
+            index = {name: i for i, name in enumerate(msg.name)}
+            if not all(name in index for name in FR3_JOINT_NAMES) or len(msg.velocity) != len(msg.name):
+                return
+            self._js_index, self._js_len = [index[name] for name in FR3_JOINT_NAMES], len(msg.name)
+        idx = self._js_index
+        self.latest_q = (np.array([msg.position[i] for i in idx]), np.array([msg.velocity[i] for i in idx]))
         self.latest_joint_state = (msg, self.get_clock().now())
 
     def arm_state_cb(self, msg: HumanArmState, side: str):
-        self.latest_arm_states[side] = (msg, self.get_clock().now())
-        # Every state, not only the one a cycle reads: the conformal margin scores them all
-        self.forecasters[side].update(Time.from_msg(msg.header.stamp).nanoseconds * 1e-9,
-                                      *extract_human_keypoints(msg), np.array(msg.measured, dtype=bool))
+        now = self.get_clock().now()
+        if self.worker is not None:
+            # every state, in order, to the build process's forecaster (as here, the conformal margin scores them all)
+            self._send_worker(('arm', side, msg, now.nanoseconds))
+        self.humans.arm_state(msg, side, now)
+
+    def body_cb(self, msg: PoseArray):
+        if self.worker is not None:
+            self._send_worker(('body', msg))
+        self.humans.body(msg)
+
+    def sphere_cb(self, msg):
+        self.obstacles.sphere_state(msg.data, self.get_clock().now())
+
+    def depth_cb(self, msg):
+        self.obstacles.latest_depth = (msg, self.get_clock().now())
 
     def task_trajectory_cb(self, msg: MultiDOFJointTrajectory):
         self.latest_task_trajectory = (msg, self.get_clock().now())
@@ -215,85 +318,122 @@ class MPCCommander(Node):
     def qddot_safe_cb(self, msg: Float64MultiArray):
         self.latest_qddot_safe = (msg, self.get_clock().now())
 
+    def shield_cb(self, msg: Float64MultiArray):
+        rows = shield_util.decode(msg.data)
+        if rows is not None:
+            self.latest_shield = (rows, self.get_clock().now())
+
+    def apply_shield(self, problem, now, qd0, u_ref, force=False):
+        """The CBF's latest rows on u_0 of problem (the tightest shield_rows of them at u_ref), or none when they are
+        older than shield_max_age_s. Between builds only a NEW row set is installed (its bounds then follow q̇_0 in
+        refresh); force: always (a build, after begin_cycle cleared them)."""
+        if self.settings.shield_rows <= 0:
+            return
+        rows = None
+        if self.latest_shield is not None and (now - self.latest_shield[1]).nanoseconds * 1e-9 <= self.shield_max_age_s:
+            rows = self.latest_shield[0]
+        key = None if rows is None else rows.snap_id
+        if not force and getattr(problem, 'shield_key', None) == key:
+            return
+        if rows is None or rows.n == 0:
+            problem.set_shield_rows(np.zeros((0, NUM_JOINTS)), [], [], [])
+        else:
+            problem.set_shield_rows(*shield_util.tightest(rows, problem.n_shield, qd0, u_ref))
+        problem.shield_key = key
+
+    def shield_slew_box(self, problem, now, period):
+        """u_0 inside the CBF's own slew box (utils/shield_rows.py, THE SLEW BOX): around its last output, as far as it
+        can move by the time it acts on u_0 (the output's age + one period of ours). None without fresh rows or output."""
+        problem.u0_box = None
+        if self.settings.shield_rows <= 0 or self.latest_shield is None or self.latest_qddot_safe is None:
+            return
+        rows, received = self.latest_shield
+        if rows.slew_rate <= 0.0 or (now - received).nanoseconds * 1e-9 > self.shield_max_age_s:
+            return
+        msg, got = self.latest_qddot_safe
+        age = (now - got).nanoseconds * 1e-9
+        if age > self.dt or len(msg.data) != NUM_JOINTS:
+            return
+        u_safe = np.asarray(msg.data, dtype=float)
+        step = rows.slew_rate * (max(age, 0.0) + period)
+        problem.u0_box = (u_safe - step, u_safe + step)
+
     def request_stop(self):
         """Ctrl-C: brake for 0.5 s, then let run_node_main exit."""
         if self.stop_end is None:
             self.stop_end = self.get_clock().now() + Duration(seconds=0.5)
 
 
-    # ── Helpers of the control loop ──
-    def kinematics(self, q):
-        """At the arm configuration q: (p_tcp, R_tcp, J_tcp 6x7, control points).
+    def fast_loop(self):
+        """One fast re-solve (fast_rate_hz) of the last build's QP: the state predicted to t0 = now + input_delay_s
+        as in control_loop, the preview resampled at t0 + k·dt, MPCProblem.refresh, Ū = the plan in force shifted
+        by the time since it was solved, and u_0 published. Nothing is done (the command in force stays, the build
+        loop brakes or falls back) without a solved build of less than 2·dt ago, a fresh joint state and preview,
+        or when the solve fails."""
+        if self.worker is not None:
+            self._poll_worker()
+        if not self.fast_ready or self.fast_problem is None or self.stop_end is not None:
+            return
+        started = time.perf_counter()
+        now = self.get_clock().now()
+        now_s = now.nanoseconds * 1e-9
+        if (now - self.t_build).nanoseconds * 1e-9 > 2.0 * self.dt:
+            self.fast_ready = False
+            return
+        msg, received = self.latest_joint_state
+        state_age = (now - received).nanoseconds * 1e-9
+        if state_age > self.joint_state_timeout_s or self.latest_task_trajectory is None:
+            return
+        task_msg, task_received = self.latest_task_trajectory
+        if (now - task_received).nanoseconds * 1e-9 > self.task_timeout_s:
+            return
+        q, qd = self.latest_q
+        u_in_force = self.u_prev
+        if self.latest_qddot_safe is not None:
+            safe_msg, safe_received = self.latest_qddot_safe
+            if (now - safe_received).nanoseconds * 1e-9 <= self.dt and len(safe_msg.data) == NUM_JOINTS:
+                u_in_force = np.array(safe_msg.data)
+        tau = state_age + self.fast_input_delay_s
+        q0, qd0 = q + tau * qd + 0.5 * tau ** 2 * u_in_force, qd + tau * u_in_force
+        t0 = now_s + self.fast_input_delay_s
+        problem = self.fast_problem
+        p_all, _ = sample_task_reference(task_msg, t0 + self.dt * np.arange(0, problem.n_steps + 1))
+        self.apply_shield(problem, now, qd0, self.u_prev)
+        self.shield_slew_box(problem, now, 1.0 / self.fast_rate_hz)
+        # The jerk and slew terms continue our own last command (see control_loop, step 3)
+        if self.humans.fresh_arm_rows:
+            self.humans.fresh_arm_offsets(problem, now)
+        problem.refresh(q0, qd0, self.u_prev, tcp_targets(self.robot, p_all, q0, self.settings.rejoin_speed, self.dt, fast=True),
+                        tick=1.0 / self.fast_rate_hz,
+                        t_shift=t0 - self.t0_build)
+        U = problem.solve(problem.shift_plan(self.U, (t0 - self.t_plan) / self.dt))
+        if U is None:
+            self.stats.fast_failures += 1
+            return
+        if self.settings.shield_rows > 0:
+            self.stats.shield.append((problem.shield_in_use, problem.shield_violation(U)))
+        self.U, self.t_solve, self.t_plan = U, now, t0
+        u = problem.first_input(U)
+        self.qddot_msg.data = u.tolist()
+        self.pub.publish(self.qddot_msg)
+        self.u_prev = u
+        period = (now - self.t_fast).nanoseconds * 1e-6 if self.t_fast is not None else float('nan')
+        self.t_fast = now
+        self.stats.fast.append((problem.diag.solve_time_ms, period, 1e3 * (time.perf_counter() - started)))
 
-        J_tcp is LOCAL_WORLD_ALIGNED (rows v then ω, in base axes), as the commander's.
-        Each control point has 'position', 'radius', 'name' and its 3x7 'jacobian'.
-        """
-        data = self.kin.data
-        self.q_full[self.arm_q_idx] = q
-        self.kin.update(self.q_full, np.zeros(self.model.nv), with_jdot=False)
-        tcp = data.oMf[self.ee_frame_id]
-        J_tcp = pin.getFrameJacobian(self.model, data, self.ee_frame_id,
-                                     pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)[:, self.arm_v_idx]
-        transforms = {name: (data.oMf[fid].rotation.copy(), data.oMf[fid].translation.copy())
-                      for name, fid in self.link_frame_ids.items()}
-        control_points = define_control_points(transforms, self.robot_cfg, self.distance_cfg)
-        for cp in control_points:
-            frame_id = self.link_frame_ids[cp['source_capsule']]
-            cp['jacobian'] = self.kin.point_jacobian_pos(frame_id, cp['position'])[:, self.arm_v_idx]
-        return tcp.translation.copy(), tcp.rotation.copy(), J_tcp, control_points
-
-    def tcp_position(self, q):
-        """TCP position only (forward kinematics, no Jacobians)."""
-        self.q_full[self.arm_q_idx] = q
-        pin.framesForwardKinematics(self.model, self.kin.data, self.q_full)
-        return self.kin.data.oMf[self.ee_frame_id].translation.copy()
-
-    def sample_task_reference(self, msg, t_query):
-        """The task preview at the absolute times t_query: (p (n, 3), R (n, 3, 3)).
-
-        Linear interpolation of the positions, slerp of the orientations; before the
-        first and after the last preview point the ends are held.
-        """
-        times, positions, quats = ee_trajectory_arrays(msg)
-        times = times + Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
-        t = np.clip(t_query, times[0], times[-1])
-        p = np.column_stack([np.interp(t, times, positions[:, axis]) for axis in range(3)])
-        if len(times) < 2:
-            return p, np.repeat(Rotation.from_quat(quats[:1]).as_matrix(), len(t), axis=0)
-        return p, Slerp(times, Rotation.from_quat(quats))(t).as_matrix()
-
-    def human_arms(self, now):
-        """The tracked arms usable this cycle, each a dict of:
-
-        forecaster (its ArmForecaster), valid (4,), P_pp, P_pv, P_vv (4, 3, 3) Kalman
-        covariance blocks, and latency [s]: how old the image is, where the forecast starts.
-        A side not refreshed for max_state_age_s, or without valid keypoints, is left out.
-        """
-        arms = []
-        for side in self.active_sides:
-            if self.latest_arm_states[side] is None:
-                continue
-            msg, received = self.latest_arm_states[side]
-            if (now - received).nanoseconds * 1e-9 > self.max_state_age_s or not any(msg.keypoint_valid):
-                continue
-            P_pp, P_vv, P_pv, _ = extract_human_covariances(msg)
-            latency = (now - Time.from_msg(msg.header.stamp)).nanoseconds * 1e-9
-            if not 0.0 <= latency <= MAX_IMAGE_LATENCY_S:
-                latency = (now - received).nanoseconds * 1e-9 + self.t_blind
-            arms.append({'forecaster': self.forecasters[side], 'valid': np.array(msg.keypoint_valid, dtype=bool),
-                         'P_pp': P_pp, 'P_pv': P_pv, 'P_vv': P_vv, 'latency': latency})
-        return arms
-
-
-    # ── Control loop ──
     def control_loop(self):
         now = self.get_clock().now()
         now_s = now.nanoseconds * 1e-9
         problem, cfg, N = self.problem, self.settings, self.problem.n_steps
         u = None          # q̈ to publish this cycle; None = brake
         planned = False   # True when u comes from a plan (then the plan is published too)
+        build_started = time.perf_counter()
+        build_period = ((now - self.t_build_start).nanoseconds * 1e-6 if self.t_build_start is not None
+                        else float('nan'))
+        self.t_build_start = now
+        # fast_ready: set by a solved build, cleared when it brakes (below)
 
-        # ── 1. Arm state: q, q̇ of the 7 arm joints by name (the message has the fingers too),
+        # ── 1. Arm state: q, q̇ of the arm joints by name,
         # how old it is, and the q̈ in force on them: the shield's last output while fresh (a CBF
         # downstream), else our last u
         q = qd = None
@@ -302,11 +442,8 @@ class MPCCommander(Node):
             msg, received = self.latest_joint_state
             index = {name: i for i, name in enumerate(msg.name)}
             state_age = (now - received).nanoseconds * 1e-9
-            if (state_age <= self.joint_state_timeout_s
-                    and all(name in index for name in FR3_JOINT_NAMES)
-                    and len(msg.velocity) == len(msg.position)):
-                idx = [index[name] for name in FR3_JOINT_NAMES]
-                q, qd = np.array(msg.position)[idx], np.array(msg.velocity)[idx]
+            if state_age <= self.joint_state_timeout_s and all(name in index for name in FR3_JOINT_NAMES):
+                q, qd = self.latest_q
                 self.last_qdot = qd
         u_in_force = self.u_prev
         if self.latest_qddot_safe is not None:
@@ -326,7 +463,7 @@ class MPCCommander(Node):
                     self.get_logger().warn(f'The task preview moves {msg.joint_names}, not {self.ee_frame}',
                                            throttle_duration_sec=5.0)
                 else:
-                    reference = self.sample_task_reference(msg, t0 + self.dt * np.arange(0, N + 1))
+                    reference = sample_task_reference(msg, t0 + self.dt * np.arange(0, N + 1))
 
         if self.stop_end is not None:
             self.done = now >= self.stop_end
@@ -338,132 +475,85 @@ class MPCCommander(Node):
             # ── 3. The state at t0, τ after the measured one, with the q̈ in force until then:
             #   q0 = q + τ·q̇ + ½τ²·u_in_force,   q̇0 = q̇ + τ·u_in_force
             # Real-time iteration: linearise around the previous plan, one step on.
-            # lin[k-1] = (p_tcp, R_tcp, J_tcp 6×7, control points) at q̄_k
+            # lin[k-1] = (p_tcp, R_tcp, J_tcp 6×6, control points, speed Jacobians) at q̄_k
             tau = state_age + self.input_delay_s
             q0, qd0 = q + tau * qd + 0.5 * tau ** 2 * u_in_force, qd + tau * u_in_force
-            U_bar = problem.shift_plan(self.U)
-            q_bar, _ = problem.rollout(q0, qd0, problem.branch_sequence(U_bar, problem.most_probable_branch))
-            lin = [self.kinematics(q_k) for q_k in q_bar]
+            # The plan in force may be a fast re-solve of less than a step ago: shift it by the time since
+            # The plan in force (the last build's or a fast tick's) shifted to t0
+            steps = (t0 - self.t_plan) / self.dt if self.t_plan is not None else 1.0
+            U_bar = problem.shift_plan(self.U, steps)
+            q_bar, qd_bar = problem.rollout(q0, qd0, problem.branch_sequence(U_bar, problem.most_probable_branch))
+            lin = [self.robot.kinematics(q_k) for q_k in q_bar]
             # The arms and their forecast along the horizon. τ counts from the image: its latency,
             # input_delay_s and k·dt. arm['keypoints'] (M, N, 4, 3) per mode, arm['margins'] (N,) per step.
             # The branches follow the modes of the arm closest to the robot (the leader) at step 1.
-            arms = self.human_arms(now) if self.human_enabled else []
+            arms = self.humans.human_arms(now) if self.human_enabled else []
             points = np.array([[cp['position'] for cp in lin_k[3]] for lin_k in lin])   # (N, P, 3)
             point_radii = np.array([cp['radius'] for cp in lin[0][3]])
-            leader, leader_distance = None, np.inf
-            for arm in arms:
-                taus = arm['latency'] + self.input_delay_s + self.dt * np.arange(1, N + 1)
-                arm['keypoints'] = arm['forecaster'].forecast(taus)
-                sigmas = sigma_along_horizon(arm['P_pp'], arm['P_pv'], arm['P_vv'], arm['valid'], taus)
-                arm['margins'] = arm['forecaster'].add_to_calibration(taus, arm['keypoints'], points, point_radii, sigmas)
-                arm['capsules'] = [c for c, (a, b) in enumerate(CAPSULE_KEYPOINTS) if arm['valid'][a] and arm['valid'][b]]
-                arm['starts'] = [CAPSULE_KEYPOINTS[c][0] for c in arm['capsules']]
-                arm['ends'] = [CAPSULE_KEYPOINTS[c][1] for c in arm['capsules']]
-                keypoints = arm['keypoints'][0, 0]    # the most probable mode at step 1
-                if arm['capsules']:
-                    distance = points_to_capsules(points[0], point_radii, keypoints[arm['starts']], keypoints[arm['ends']],
-                                                  self.capsule_radii[arm['capsules']])[0].min()
-                    if distance < leader_distance:
-                        leader, leader_distance = arm, distance
-            problem.begin_cycle(q0, qd0, u_in_force, None if leader is None else leader['forecaster'].probabilities)
+            leader = self.humans.forecast(arms, points, point_radii, N)
+            # The jerk and slew terms start from the q̈ in force, the shield's; with the fast re-solve from our own
+            # last command instead: the shield's output is our command plus its correction, and anchored to it every
+            # 4 ms with the tick's jerk weight the MPC kept each small correction as its own, so they added up
+            # (sim mpc_cbf/s17d_cbf_fast: 4.3 mm off the task at rest, 0.9 at 20 Hz). The state prediction above
+            # keeps the shield's q̈: it is what acts
+            u_anchor = self.u_prev if self.fast_rate_hz > 0.0 else u_in_force
+            weights = self.humans.mode_weights(problem, leader, points, point_radii, now)
+            problem.begin_cycle(q0, qd0, u_anchor, weights,
+                                tick=1.0 / self.fast_rate_hz if self.fast_rate_hz > 0.0 else None)
 
-            # ── 4. Task terms ‖C q_k − r‖²_W, Gauss-Newton around q̄_k (add_tracking_term):
-            #   TCP position     C = J̄_v,  r = p_ref − p̄ + J̄_v q̄_k
-            #   TCP orientation  e_R = log(R_ref R̄ᵀ)^∨ = −R_ref so3_log(R_refᵀ R̄),  C = −J̄_ω,  r = −e_R − J̄_ω q̄_k
-            #                    (|e_R| capped at rot_err_max)
-            #   posture          C = I, r = q_home (the null space)
-            # Position weight per step, high where the task stops and transit_scale of it where it moves:
-            #   w_k = w_position·(s + (1 − s)·exp(−(v_k / stop_speed)²)),  v_k = |p_ref,k − p_ref,k−1| / (dt·s_dot)
-            # v_k is the task's own speed: the preview slows with the clock (s_dot) and stands still when
-            # it stalls, so below s_dot 0.1 the last weights are held
+            # ── 4. Task terms (utils/mpc_rows.add_task_terms): TCP position and orientation, posture
             p_all, R_all = reference
-            p_ref, R_ref = p_all[1:], R_all[1:]
             s_dot = 1.0
             if self.latest_task_clock is not None:
                 clock_msg, received = self.latest_task_clock
                 if (now - received).nanoseconds * 1e-9 <= self.task_timeout_s and len(clock_msg.data) > 1:
                     s_dot = float(clock_msg.data[1])
-            if s_dot >= 0.1:
-                v = np.linalg.norm(np.diff(p_all, axis=0), axis=1) / (self.dt * s_dot)
-                self.position_scale = cfg.transit_scale + (1.0 - cfg.transit_scale) * np.exp(-(v / cfg.stop_speed) ** 2)
+            scale = position_scale(cfg, p_all, s_dot, self.dt)
+            if scale is not None:
+                self.position_scale = scale
+            # Posture: ‖q_k − q_home‖² (the FR3's null space)
             W_posture = cfg.w_posture * np.eye(NUM_JOINTS)
-            for k in range(1, N + 1):
-                W_task = np.diag([cfg.w_position * self.position_scale[k - 1]] * 3 + [cfg.w_orientation] * 3)
-                p, R, J, _ = lin[k - 1]
-                q_lin = q_bar[k - 1]
-                e_R = -R_ref[k - 1] @ so3_log(R_ref[k - 1].T @ R)
-                # Capped as the PD commander's rot_err_max: a tilt is pulled back as if at most that
-                angle = float(np.linalg.norm(e_R))
-                if cfg.rot_err_max > 0.0 and angle > cfg.rot_err_max:
-                    e_R *= cfg.rot_err_max / angle
-                C = np.vstack((J[:3], -J[3:]))
-                r = np.hstack((p_ref[k - 1] - p + J[:3] @ q_lin, -e_R - J[3:] @ q_lin))
-                problem.add_tracking_term(k, C, r, W_task)
-                problem.add_tracking_term(k, np.eye(NUM_JOINTS), self.q_home, W_posture)
+            task_scale, joint_targets = 1.0, np.repeat(self.q_home[None, :], N, axis=0)
+            # Rejoin at a bounded speed (rejoin_speed): the lag e_0 = p_ref,0 − p(q_0) behind the timed
+            # reference may shrink by at most rejoin_speed·k·dt by step k, so the target is
+            #   p_ref,k − e_0·max(0, 1 − rejoin_speed·k·dt/|e_0|)
+            # A lag of a few mm (normal tracking) is gone by step 1; after a dodge, 0.4-0.6 m behind, the
+            # arm closes it at rejoin_speed on top of the task's own motion instead of at the joints' cap
+            targets = tcp_targets(self.robot, p_all, q0, cfg.rejoin_speed, self.dt)
+            add_task_terms(problem, cfg, lin, q_bar, R_all[1:], targets, self.position_scale, task_scale, joint_targets,
+                           W_posture)
 
-            # ── 5. Human rows: at each step of each branch, the K control-point / capsule pairs closest
-            # to the arms where the forecast puts them (set_human_rows):
-            #   d̄ + a·(q_k − q̄_k) ≥ d_safe + δ + m,   a = n̂ᵀ J_c(q̄_k)
-            # Branch i answers for mode i of the leader and for all the modes of any other arm. The margin
-            # m widens with the forecast uncertainty at τ:
-            #   conformal  m = min(q̂·σ_arm(τ), margin_max), q̂ calibrated on the error of these distances (utils/arm_forecast.py)
-            #   sigma      m = min(k_sigma·σ, margin_max),  σ² = n̂ᵀ(Σ_pp + τ(Σ_pv + Σ_pvᵀ) + τ²Σ_vv)n̂
-            # with Σ = (1−α)²Σ_a + α²Σ_b between the capsule's two keypoints (as human_distance),
-            # also while the conformal margin is not calibrated yet (NaN).
-            for branch in range(problem.n_branches):
-                for k in range(1, N + 1):
-                    # (arm, mode, capsule) and the axis ends of each capsule of this branch at step k
-                    owners, starts, ends = [], [], []
-                    for arm in arms:
-                        for mode in ((branch,) if arm is leader else range(arm['keypoints'].shape[0])):
-                            keypoints = arm['keypoints'][mode, k - 1]
-                            owners += [(arm, mode, c) for c in arm['capsules']]
-                            starts.append(keypoints[arm['starts']])
-                            ends.append(keypoints[arm['ends']])
-                    if not owners:
-                        continue
-                    radii = self.capsule_radii[[c for _, _, c in owners]]
-                    distances, gaps, alphas = points_to_capsules(points[k - 1], point_radii, np.concatenate(starts),
-                                                                 np.concatenate(ends), radii)
-                    closest = distances.argmin(axis=1)
-                    d_cp = distances[np.arange(len(closest)), closest]
-                    rows = []   # (d̄, a, m) of the closest pairs
-                    for p in np.argsort(d_cp):
-                        gap = gaps[p, closest[p]]
-                        if d_cp[p] >= self.d_activate or len(rows) == problem.n_pairs:
-                            break
-                        if np.linalg.norm(gap) < 1e-9:
-                            continue   # on the capsule axis: no normal (the CBF below still acts)
-                        n_hat = gap / np.linalg.norm(gap)
-                        arm, mode, c = owners[closest[p]]
-                        margin = arm['margins'][k - 1]
-                        if np.isnan(margin):
-                            i, j = CAPSULE_KEYPOINTS[c]
-                            alpha = alphas[p, closest[p]]
-                            blend = lambda P: (1.0 - alpha) ** 2 * P[i] + alpha ** 2 * P[j]
-                            P_pv = blend(arm['P_pv'])
-                            tau = arm['latency'] + self.input_delay_s + k * self.dt
-                            sigma2 = n_hat @ (blend(arm['P_pp']) + tau * (P_pv + P_pv.T) + tau ** 2 * blend(arm['P_vv'])) @ n_hat
-                            margin = self.k_sigma * np.sqrt(max(sigma2, 0.0))
-                        rows.append((d_cp[p], n_hat @ lin[k - 1][3][p]['jacobian'], min(margin, self.margin_max)))
-                    if rows:
-                        problem.set_human_rows(k, [row[1] for row in rows], [row[0] for row in rows],
-                                               [row[2] for row in rows], q_bar[k - 1], branch)
+            # ── 5. Distance rows (utils/mpc_rows.py): the spheres and the depth obstacles (branch-independent,
+            # within d_activate, no margin), then the arms' at each step of each branch, closest first
+            depth = (self.obstacles.depth_spheres(self.obstacles.depth_points(now), lin[0][3], point_radii)
+                     if self.depth_topic else None)
+            sphere_age = self.obstacles.sphere_age(now)
+            sphere_rows = {k: self.obstacles.sphere_rows(lin[k - 1][3], points[k - 1], point_radii,
+                                                         t0 - now_s + k * self.dt, depth, sphere_age)
+                           for k in range(1, N + 1)}
+            self.humans.add_rows(problem, lin, points, point_radii, q_bar, arms, leader, sphere_rows, t0)
+            # ── 5b-5g. The robot's own rows: table, workspace box, self-collision (no speed or singularity rows
+            # on the FR3: utils/mpc_model.py)
+            add_robot_rows(problem, cfg, lin, points, point_radii, q_bar, qd_bar)
 
-            # ── 5b. Table rows: at each node, the table_points control points lowest at q̄_k
-            #   z̄_c + J_z,c·(q_k − q̄_k) ≥ table_height + table_margin + r_c   (set_table_rows)
-            if cfg.table_points > 0:
-                heights = points[:, :, 2] - point_radii          # (N, P): bottom of each point
-                for k, branch in problem.nodes:
-                    lowest = np.argsort(heights[k - 1])[:cfg.table_points]
-                    cps = lin[k - 1][3]
-                    problem.set_table_rows(k, [cps[p]['jacobian'][2] for p in lowest], points[k - 1, lowest, 2],
-                                           point_radii[lowest], q_bar[k - 1], branch)
+            # ── 5f. The shield's rows on u_0 (shield_rows > 0, utils/shield_rows.py)
+            self.apply_shield(problem, now, qd0, u_anchor, force=True)
+            self.shield_slew_box(problem, now, 1.0 / self.fast_rate_hz if self.fast_rate_hz > 0.0 else self.dt)
 
             # ── 6. Solve. A failed solve keeps running the previous plan, then brakes
             U = problem.solve(U_bar)
             fallback = U is None
             self.failures = 0 if U is not None else self.failures + 1
+            self.t_build = now
+            if U is not None:
+                self.t_solve, self.t_plan, self.fast_ready = now, t0, self.fast_rate_hz > 0.0
+                self.t0_build = t0      # the nodes of this QP's rows: a fast tick's are t0_fast − t0_build later
+                # the fast ticks re-solve a copy: the next build reuses `problem` (and may run elsewhere meanwhile)
+                # (in the build process the pickling to the node is the copy already)
+                self.fast_problem = (None if self.fast_rate_hz <= 0.0 else problem if self.fast_takes_command
+                                     else copy.deepcopy(problem))
+            else:
+                self.fast_ready = False
             self.U = U if U is not None else U_bar
             self.diag_pub.publish(mpc_diagnostics_msg(problem.diag, now.to_msg(), fallback, self.input_delay_s))
             self.diag_window.append(problem.diag)
@@ -471,7 +561,10 @@ class MPCCommander(Node):
             if self.summary_log.due(now_s):
                 line = format_mpc_summary(self.diag_window, self.fallbacks)
                 if self.margin_mode == 'conformal':
-                    line += ''.join(f' | {side}: {f.conformal_summary()}' for side, f in self.forecasters.items())
+                    line += ''.join(f' | {side}: {f.conformal_summary()}' for side, f in self.humans.forecasters.items())
+                line += self.stats.build_line(self.robot.sing_window, self.humans.branch_weights)
+                if self.fast_rate_hz > 0.0 and not self.fast_takes_command:
+                    line += self.stats.fast_line()
                 (self.summary_log.warn if self.fallbacks else self.summary_log.info)(line)
                 self.diag_window, self.fallbacks = [], 0
             if self.failures <= self.max_failures:
@@ -484,20 +577,161 @@ class MPCCommander(Node):
         if u is None:
             u = braking_qddot(self.last_qdot, self.brake_gain, self.qddot_max)
             self.U[:] = 0.0   # the next plan starts from scratch
-        self.qddot_msg.data = u.tolist()
-        self.pub.publish(self.qddot_msg)
-        self.u_prev = u
+            self.fast_ready = False
+        # In the build process a solved build does not publish: its u_0 was planned from the state at its start,
+        # older than what the fast ticks published meanwhile; the next tick (≤ 1/fast_rate_hz) re-solves it from now
+        if not (self.fast_takes_command and planned and self.fast_ready):
+            self.qddot_msg.data = u.tolist()
+            self.pub.publish(self.qddot_msg)
+            self.u_prev = u
+        self.stats.build.append((1e3 * (time.perf_counter() - build_started), build_period))
 
         # ── 8. The plan from t0: its TCP path (RViz, logs) and its next state on q_des_state
         if planned:
             q_plan, qd_plan = problem.rollout(q0, qd0, problem.branch_sequence(self.U, problem.most_probable_branch))
             stamp = now.to_msg()
-            fill_ee_trajectory_msg(self.plan_msg, stamp, np.array([self.tcp_position(q_k) for q_k in q_plan]))
+            fill_ee_trajectory_msg(self.plan_msg, stamp, np.array([self.robot.tcp_position(q_k) for q_k in q_plan]))
             self.plan_pub.publish(self.plan_msg)
             self.sp_msg.header.stamp = stamp
             self.sp_msg.position, self.sp_msg.velocity = q_plan[0].tolist(), qd_plan[0].tolist()
             self.sp_msg.effort = u.tolist()
             self.sp_pub.publish(self.sp_msg)
+
+
+    # ── Build process (build_process: true) ──
+    def _start_worker(self):
+        """Spawn the build process with this node's parameters (build_process off there, the same fast rate:
+        it makes the copies of the QP the fast ticks need)."""
+        overrides = {name: self.get_parameter(name).value for name in self.param_names}
+        overrides['build_process'] = False
+        overrides['rt_priority'] = 0      # the build process stays SCHED_OTHER (pinned to the same CPUs)
+        ctx = multiprocessing.get_context('spawn')
+        self.worker_conn, child = ctx.Pipe()
+        self.worker = ctx.Process(target=build_worker_main, args=(child, overrides), daemon=True,
+                                  name='mpc_build')
+        self.worker.start()
+        child.close()
+        self.worker_busy = False
+        self.worker_ready = False
+        self.t_sent = None
+        self.worker_lost = False
+        self.proc_window = []       # (round trip ms, build ms) of the builds received since the last summary
+        self.proc_log_period_s = float(self.get_parameter('log_period_s').value)
+        self.t_proc_log = None
+
+    def _send_worker(self, item):
+        try:
+            self.worker_conn.send(item)
+        except (BrokenPipeError, OSError, EOFError):
+            self.worker_lost = True
+
+    def _poll_worker(self):
+        """Install every result the build process has sent (non-blocking)."""
+        try:
+            while self.worker_conn.poll():
+                item = self.worker_conn.recv()
+                if item[0] == 'ready':
+                    self.worker_ready = True
+                elif item[0] == 'result':
+                    self._install_build(item[1])
+                    # a build that came back late (past its period) starts the next one now, not at the next timer
+                    if (self.t_sent is not None and (self.get_clock().now() - self.t_sent).nanoseconds * 1e-9
+                            >= self.build_period):
+                        self.dispatch_build(poll=False)
+        except (EOFError, OSError):
+            self.worker_lost = True
+
+    def _install_build(self, res):
+        """A build of the child: its plan becomes the plan in force, its QP the fast ticks' (as control_loop's end)."""
+        self.worker_busy = False
+        now = self.get_clock().now()
+        if self.t_sent is not None:
+            self.proc_window.append(((now - self.t_sent).nanoseconds * 1e-6, res['build_ms']))
+        self.failures = res['failures']
+        self.t_build = Time(nanoseconds=res['t_build_ns'], clock_type=now.clock_type)
+        self.U = res['U']
+        if res['problem'] is not None:
+            # the build's arrays on this process's static members (MPCProblem.transfer_state / from_transfer)
+            self.fast_problem = self.problem.from_transfer(res['problem'])
+            self.t_plan, self.t0_build = res['t_plan'], res['t0_build']
+            self.t_solve = Time(nanoseconds=res['t_solve_ns'], clock_type=now.clock_type)
+        self.fast_ready = res['fast_ready']
+        for u in res['published']:          # a brake (or a build that could not hand over): published as it was
+            self.qddot_msg.data = list(u)
+            self.pub.publish(self.qddot_msg)
+            self.u_prev = np.array(u)
+        for msg in res['diag']:
+            self.diag_pub.publish(msg)
+        for msg in res['plan']:
+            self.plan_pub.publish(msg)
+        for msg in res['sp']:
+            self.sp_pub.publish(msg)
+        if res['done']:
+            self.done = True
+
+    def _brake_now(self, why):
+        """No usable build: the brake on the last measured q̇, and no fast tick until a new build."""
+        self.fast_ready = False
+        qd = self.latest_q[1] if self.latest_q is not None else self.last_qdot
+        u = braking_qddot(qd, self.brake_gain, self.qddot_max)
+        self.qddot_msg.data = u.tolist()
+        self.pub.publish(self.qddot_msg)
+        self.u_prev = u
+        self.get_logger().error(f'MPC build process: {why}: braking', throttle_duration_sec=1.0)
+
+    def dispatch_build(self, poll=True):
+        """Every 1/build_rate_hz: collect the child's result, send it the inputs of the next build. A child that
+        died or has not answered for 3 builds' time (at least 2·dt) is a lost planner: brake."""
+        if poll:
+            self._poll_worker()
+        now = self.get_clock().now()
+        if self.stop_end is not None and now >= self.stop_end:
+            self.done = True
+        if self.worker_lost or not self.worker.is_alive():
+            self._brake_now('the process is gone')
+            if self.stop_end is not None:
+                self.done = True
+            return
+        if self.worker_busy:
+            if (now - self.t_sent).nanoseconds * 1e-9 > max(3.0 * self.build_period, 2.0 * self.dt):
+                self._brake_now('no answer for {:.0f} ms'.format((now - self.t_sent).nanoseconds * 1e-6))
+            return
+        if not self.worker_ready:
+            return
+        stamp = lambda pair: None if pair is None else (pair[0], pair[1].nanoseconds)
+        self._send_worker(('build', {
+            'now_ns': now.nanoseconds,
+            'joint_state': stamp(self.latest_joint_state), 'latest_q': self.latest_q, 'last_qdot': self.last_qdot,
+            'task': stamp(self.latest_task_trajectory), 'task_clock': stamp(self.latest_task_clock),
+            'qddot_safe': stamp(self.latest_qddot_safe), 'depth': stamp(self.obstacles.latest_depth),
+            'spheres': self.obstacles.spheres,
+            'sphere_received_ns': None if self.obstacles.sphere_received is None else self.obstacles.sphere_received.nanoseconds,
+            'stop_end_ns': None if self.stop_end is None else self.stop_end.nanoseconds,
+            'U': self.U, 't_plan': self.t_plan, 'u_prev': self.u_prev, 'q_home': self.q_home,
+            'shield': stamp(self.latest_shield),
+        }))
+        self.worker_busy, self.t_sent = True, now
+        if self.t_proc_log is None or (now - self.t_proc_log).nanoseconds * 1e-9 >= self.proc_log_period_s:
+            self.t_proc_log = now
+            if self.proc_window:
+                w = np.array(self.proc_window)
+                self.get_logger().info(
+                    f'MPC build process: {len(w)} builds, round trip {np.median(w[:, 0]):.1f} ms median '
+                    f'{w[:, 0].max():.1f} max, build {np.median(w[:, 1]):.1f} ms median{self.stats.fast_line()}')
+                self.proc_window = []
+
+    def destroy_node(self):
+        worker = getattr(self, 'worker', None)
+        if worker is not None:
+            try:
+                self._send_worker(('stop',))
+                worker.join(timeout=1.0)
+            except BaseException:      # a second Ctrl-C during the join: the child goes anyway
+                pass
+            finally:
+                if worker.is_alive():
+                    worker.terminate()
+        super().destroy_node()
 
 
 def main(args=None):

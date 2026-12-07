@@ -222,3 +222,36 @@ def segment_segment_closest(
     pa = p1 + s * d1
     pb = p2 + t * d2
     return pa, pb, float(np.linalg.norm(pa - pb))
+
+
+def segment_segment_closest_batch(p1, q1, p2, q2, eps: float = 1e-12):
+    """segment_segment_closest for M pairs at once: (M, 3) arrays in, (pa (M, 3), pb (M, 3), dist (M,)) out.
+
+    The same clamped closed form, branch for branch (both points / first a point / second a point /
+    general with the parallel case), with np.where instead of if (20/11/2026: the MPC's self-collision rows
+    did 13 scalar calls per node, ~1.4 ms of a ~11 ms build).
+    """
+    p1, q1, p2, q2 = (np.asarray(x, dtype=float).reshape(-1, 3) for x in (p1, q1, p2, q2))
+    d1, d2, r = q1 - p1, q2 - p2, p1 - p2
+    a = np.einsum('ij,ij->i', d1, d1)
+    e = np.einsum('ij,ij->i', d2, d2)
+    f = np.einsum('ij,ij->i', d2, r)
+    c = np.einsum('ij,ij->i', d1, r)
+    b = np.einsum('ij,ij->i', d1, d2)
+    den = a * e - b * b
+    a_pt, e_pt = a <= eps, e <= eps
+    safe_a = np.where(a_pt, 1.0, a)
+    safe_e = np.where(e_pt, 1.0, e)
+    safe_den = np.where(den > eps, den, 1.0)
+    # general case (neither a point)
+    s = np.where(den > eps, np.clip((b * f - c * e) / safe_den, 0.0, 1.0), 0.0)
+    t = (b * s + f) / safe_e
+    s = np.where(t < 0.0, np.clip(-c / safe_a, 0.0, 1.0),
+                 np.where(t > 1.0, np.clip((b - c) / safe_a, 0.0, 1.0), s))
+    t = np.clip(t, 0.0, 1.0)
+    # first segment a point: s = 0, t = clamp(f/e); second a point: t = 0, s = clamp(-c/a); both: 0, 0
+    s = np.where(a_pt, 0.0, np.where(e_pt, np.clip(-c / safe_a, 0.0, 1.0), s))
+    t = np.where(a_pt, np.where(e_pt, 0.0, np.clip(f / safe_e, 0.0, 1.0)), np.where(e_pt, 0.0, t))
+    pa = p1 + s[:, None] * d1
+    pb = p2 + t[:, None] * d2
+    return pa, pb, np.linalg.norm(pa - pb, axis=1)

@@ -16,13 +16,12 @@ barrier   a "human row" on joint 1: q1 must stay above a barrier b(t) that appro
 limits    starting faster than the velocity limit, toward a position limit: the
           relaxed rows let the MPC brake as hard as it can instead of failing.
 
-The terminal summary gives the solver effort per scenario: with --solver osqp
-the barrier needs thousands of ADMM iterations, with --solver daqp (pip install
-daqp) the same QPs take about a millisecond.
+The terminal summary gives the solver effort per scenario (DAQP: the same QPs took
+thousands of ADMM iterations with OSQP, dropped from mpc_problem on 6/12/2026).
 
 USAGE (inside the ROS container, workspace sourced, this checkout on PYTHONPATH)
     python3 scripts/mpc_problem_demo.py --out /ros2_ws/src/mpc_demo [--scenario barrier]
-                                        [--solver daqp] [--show]
+                                        [--show]
 """
 
 from __future__ import annotations
@@ -38,12 +37,12 @@ from franka_experiments.utils.mpc_problem import MPCSettings
 N_JOINTS = 7
 W_JOINT = 1000.0            # weight of the joint goal, as w_position for the TCP
 Q_LIM, QD_MAX, QDD_MAX = 2.5, 2.0, 5.0
-SOLVER = 'osqp'             # set from --solver
+SOLVER = 'daqp'             # the only solver of mpc_problem
 
 
 def make_problem(**settings) -> MPCProblem:
     ones = np.ones(N_JOINTS)
-    return MPCProblem(MPCSettings(**{'solver': SOLVER, **settings}), -Q_LIM * ones, Q_LIM * ones,
+    return MPCProblem(MPCSettings(**settings), -Q_LIM * ones, Q_LIM * ones,
                       QD_MAX * ones, QDD_MAX * ones)
 
 
@@ -216,11 +215,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--out', default='mpc_demo', help='output folder for the PNGs')
     parser.add_argument('--scenario', choices=('goal', 'barrier', 'limits', 'all'), default='all')
-    parser.add_argument('--solver', choices=('osqp', 'daqp'), default='osqp')
     parser.add_argument('--show', action='store_true', help='also open the figures')
     args = parser.parse_args()
-    global SOLVER
-    SOLVER = args.solver
 
     import matplotlib
     if not args.show:

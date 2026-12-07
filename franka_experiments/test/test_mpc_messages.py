@@ -16,7 +16,8 @@ from visualization_msgs.msg import Marker
 
 from franka_experiments.utils.human_markers import EE_PLAN_COLOR, ee_path_markers
 from franka_experiments.utils.human_utils import (
-    ee_trajectory_arrays, fill_ee_trajectory_msg, make_ee_trajectory_msg, mpc_diagnostics_msg,
+    NOT_IN_MPC_DIAGNOSTICS_MSG, ee_trajectory_arrays, fill_ee_trajectory_msg, make_ee_trajectory_msg,
+    mpc_diagnostics_msg,
 )
 from franka_experiments.utils.logging_utils import format_mpc_summary
 from franka_experiments.utils.mpc_problem import MPCDiagnostics
@@ -103,7 +104,10 @@ def test_cost_parts_multipliers_and_delay_reach_the_message_and_the_csv():
     from franka_experiments.nodes.human_logging import MpcDiagnosticsLogger
     msg_fields = set(MpcDiagnostics.get_fields_and_field_types()) - {'header'}
     assert set(MpcDiagnosticsLogger.FIELDS) == msg_fields
-    assert {f.name for f in dataclasses.fields(MPCDiagnostics)} | {'fallback', 'input_delay'} == msg_fields
+    # Every diagnostics field is on the message, except the offline-only ones (plan_change_lead/head, 5/12/2026)
+    diag_fields = {f.name for f in dataclasses.fields(MPCDiagnostics)}
+    assert set(NOT_IN_MPC_DIAGNOSTICS_MSG) <= diag_fields
+    assert (diag_fields - set(NOT_IN_MPC_DIAGNOSTICS_MSG)) | {'fallback', 'input_delay'} == msg_fields
 
 
 def test_summary_of_a_quiet_second():

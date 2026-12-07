@@ -1,6 +1,10 @@
 # Parameters of mpc_commander. Every section is declared as ROS parameters (override with
 # --ros-args -p name:=value). The 'horizon', 'weights' and 'safety' keys are the fields of
 # utils/mpc_problem.MPCSettings: see its comments, and "MPC per la tesi — guida di studio".
+#
+# 7/12/2026: the engine is kuka-thales' (utils/mpc_problem.py, mpc_rows.py, mpc_model.py, ...). Every key it
+# added is here with the value that keeps the FR3's previous behaviour (feature off); the FR3's own values are
+# unchanged. config/mpc_kuka.yaml (easy_torque mpc_profile:=kuka) turns on what was tested on the KUKA.
 
 io:
   joint_state_topic:     __auto__            # joint_states_fast of fr3_control.yaml (1 kHz)
@@ -30,14 +34,39 @@ safety_io:
 
 horizon:
   dt:             0.05     # [s] also the period of the control loop
+  # Fast re-solve (KUKA 17/11/2026): between two builds of the QP (every dt) the same QP is re-solved at this rate
+  # from the state of now (MPCProblem.refresh, as the CBF's QP over its geometry). 0 = off. easy_torque mpc_fast_hz:=250
+  fast_rate_hz:   0.0      # [Hz] > 1/dt
+  # [s] input_delay_s of a fast tick: its ~3 ms of work + ~2 ms to the torque (to re-measure on the FR3)
+  fast_input_delay_s: 0.005
+  # Build rate (KUKA 20/11/2026): the QP is built every 1/build_rate_hz on the same dt grid, so the newest arm state
+  # enters it sooner. 0 = every dt (20 Hz). easy_torque mpc_build_hz:=50
+  build_rate_hz:  0.0
+  # The build in a child process (its own interpreter and GIL): this node keeps ROS, the fast re-solve (needed:
+  # it publishes the commands) and the publications. easy_torque mpc_build_process:=true
+  build_process:  false
+  # Fast re-solves on one DAQP workspace per build (H, A fixed; g and bounds updated, warm active set)
+  fast_hot_start: true
+  # DAQP only on the rows near binding (within screen_margin rad/s² in U of the shifted plan), the solution checked on
+  # all the others and solved again if one is violated: exact, a branched plan 19 ms -> ~0.6 ms per QP
+  screen_rows:    true
+  screen_margin:  0.5
+  # CPU policy of this node and of its build process ('' = the OS's choice; keep off the FCI core), nice, SCHED_FIFO
+  cpus:           ''
+  nice:           0
+  rt_priority:    0
   n_steps:        10       # N: horizon 0.5 s (the CV forecast is good to ~0.3 s)
   pairs_per_step: 4        # K human rows per step
-  n_branches:     1        # M: plans that differ after branch_step, one per human mode. 1 = a single plan (daqp only)
+  n_branches:     1        # M: plans that differ after branch_step, one per human mode. 1 = a single plan
   branch_step:    3        # k_b: the first k_b inputs are common to the branches. Higher: safer, smoother and less tree;
                            # n_steps: one plan answering for every mode (paired replay, docs of the novelty)
-  solver:         daqp     # daqp (dense active set, in the image) | osqp (ADMM: stalls with active human rows)
   terminal:       soft     # soft | hard | none: stop at the end of the horizon ('none', not 'off': YAML reads off as false)
-  trust_region:   0.0      # [rad/s²] 0 = off
+  trust_region:   0.0      # [rad/s²] |U − Ū|∞ around the previous plan shifted one step; 0 = off (KUKA 1.0)
+  # Slew rate of the command: |u_0 − u_prev| ≤ slew_max·dt per joint, soft on its own slack priced slack_slew.
+  # 0 = off (KUKA 20)
+  slew_max:             0.0    # [rad/s³]
+  slack_slew:           50.0   # [cost per rad/s²]
+  slack_slew_quadratic: 10.0
 
 limits:
   qdot_scale:   0.7        # |q̇| ≤ qdot_scale · q̇_max, headroom for the CBF shield
@@ -54,6 +83,8 @@ weights:
                            # (kuka-thales); 0 = no cap. Off: in paired replay (5 bags x 4 shifts) 0.10
                            # let the tool drift up to 180° with nothing pulling it back, shield active
                            # 109 -> 169 s with the person 22 cm closer, no safety gain anywhere
+  # The lag behind the reference closes at most this fast, on top of the task's own motion (KUKA 0.15); 0 = no limit
+  rejoin_speed:    0.0     # [m/s]
   w_posture:       1.0     # ‖q − q_home‖², the null space
   w_velocity:      0.1     # ‖q̇_k‖²
   w_accel:         0.01    # ‖u_k‖²
@@ -61,8 +92,11 @@ weights:
                            # and HOCBF act far less (paired replay: shield active 88 -> 29 s)
   w_terminal:      10.0    # ‖q̇_N‖² with terminal: soft
   slack_linear:    10000.0 # ρ, above the multipliers of the human rows (they reach 1e3 with w_position
-                           # 1e3: analysis point 5). daqp only: OSQP's ADMM stalls at 1e4
+                           # 1e3: analysis point 5)
   slack_quadratic: 1000.0  # σ
+  # Workspace box and self-collision rows priced above a person (times slack_linear / slack_quadratic)
+  slack_scale_ws:  1.0
+  slack_scale_sc:  1.0
   q_home: [0.0, -0.785, 0.0, -2.356, 0.0, 1.578, 0.785]   # [rad] posture, as the commander's
 
 safety:
@@ -70,11 +104,52 @@ safety:
   delta:  0.05             # [m] on top of d_safe: the MPC keeps away first, the shield rarely acts
   human_lookahead_s: 0.42  # [s] T: also d + T·ḣ ≥ d_safe + δ + m, slowing the approach as the shield's
                            # HOCBF does: T = k1_cbf/k0_cbf of fr3_control.yaml (10.5/25). 0 = distance only
+  # A row already violated recovers by what the arm can win back, ½·a_rec·(k·dt)², instead of all at once at
+  # k = 1. 0 = off
+  human_recover_accel: 0.0   # [m/s²] rows of the tracked arms (and known spheres)
+  depth_recover_accel: 0.0   # [m/s²] depth rows
+  # Early push: w_push·(d_safe + δ + m + push_band − d)² on the pairs inside the band, so the dodge starts
+  # gently before the hard row binds. 0 = off (KUKA 0.08 / 1000)
+  push_band: 0.0           # [m]
+  w_push:    0.0           # [cost/m²]
+  # band + push_speed_s·(closing speed), at most push_speed_band_max more. Arms need arm_d_rate. 0 = off
+  push_speed_s:        0.0   # [s]
+  push_speed_band_max: 0.25  # [m]
+  # The depth points on a band of their own (push and damping of the approach speed). 0 = off
+  push_band_depth: 0.0     # [m]
+  w_push_depth:    0.0     # [cost/m²]
+  w_depth_damping: 0.0     # [cost·s²/m²]
   # The table, a known plane: the plan keeps the lowest control points above it, so it dodges the
   # person sideways or up instead of down. The CBF downstream still guards the table seen by the depth
   table_points: 3          # lowest control points per step held above it (0 = no table rows)
   table_height: 0.0        # [m] table top, z in fr3_link0 (0 = the plane the base stands on: measure it)
   table_margin: 0.05       # [m] above the table, on top of each point's radius (0.05)
+  # Cartesian speed rows: KUKA only (its 0.5 m/s HRC stop). Must stay 0 on the FR3 (utils/mpc_model.py)
+  speed_points: 0
+  speed_max: 0.43          # [m/s]
+  speed_activate_frac: 0.5
+  # Workspace box on the tool points (the flange fr3_link8 and the TCP): z ≥ z_min, z ≤ z_max,
+  # √(x² + y²) ≤ reach_max, on a slack per node. false = no rows
+  workspace_rows:      false
+  workspace_points:    2
+  workspace_z_min:     0.05 # [m] above table_height 0: measure the bench before turning it on
+  workspace_z_max:     1.20 # [m]
+  workspace_reach_max: 0.85 # [m] FR3 reach
+  # The CBF's self-collision capsules (franka_description *_sc, safety distance 0) and pairs (fr3_control.yaml
+  # self_collision_exclude_pairs): the closest sc_rows pairs within sc_horizon at each node of the plan.
+  # 0 = off (the MPC alone keeps off itself only through the joint limits; the CBF behind it has its own rows)
+  sc_rows:    0
+  sc_margin:  0.02     # [m] as the CBF's self_collision_row_margin
+  sc_horizon: 0.08     # [m] a pair farther than this emits no row
+  # Singularity rows: the iisy's shoulder / joint_5 wrist (KUKA only). Must stay false on the FR3
+  sing_rows:             false
+  sing_shoulder_floor:   0.10
+  sing_shoulder_horizon: 0.10
+  sing_wrist_floor:      0.35
+  sing_wrist_horizon:    0.35
+  slack_scale_sing:      1.0
+  sing_shoulder_side:    1
+  sing_wrist_side:       1
 
 human:
   human_enabled:     true
@@ -93,4 +168,51 @@ human:
   conformal_window:  1200         # plans in the quantile, only with the robot near: 60 s of them at 20 Hz
   conformal_min_scores: 30        # k_sigma until this many plans
   max_state_age_s:   0.3          # [s] older arm state: its capsules are dropped
+  # Fresh distances on the fast ticks (fast_rate_hz > 0): the re-solves move the arm rows of the build by what each
+  # newer arm state says, instead of waiting for the next build; fresh_max_m caps one shift. false = off
+  fresh_arm_rows: false
+  fresh_max_m:    0.15     # [m]
   d_activate:        0.40         # [m] only pairs closer than this become rows
+  # Depth obstacles: real_time_distance's closest obstacle point per robot control point, each a point at rest in
+  # the distance rows (as static_spheres, margin 0). easy_torque sets the topic when real_time_distance runs; '' = off
+  depth_topic:       ''
+  depth_max_age_s:   0.2          # [s] older depth: no depth rows
+  depth_points_max:  8            # obstacle points per cycle (the closest, merged within 1 cm)
+  depth_table_band:  0.08         # [m] points below table_height + this are the table: left to the table rows
+  depth_match_cbf:     true       # each depth point inflated so the MPC's gap is the CBF's distance at the camera's pose
+  depth_inflation_max: 0.15       # [m] cap on that inflation
+  depth_velocity:      true       # each depth point moves with its tracked velocity along the horizon
+  depth_velocity_min_frames: 8    # frames_seen before the velocity is used
+
+# Branch weights of the contingency MPC (utils/branch_weights.py; n_branches > 1, human_mode learned). All off = the
+# raw model probabilities, as before. The weights only price tracking: each branch keeps its rows.
+branch_weights:
+  forecast_stable_order: false   # branch i = the model's mode i (go on, stop, turn back), not the i-th most probable
+  bw_enabled:         false
+  bw_temperature:     1.0       # p^(1/T): > 1 flattens the model's probabilities
+  bw_tau_rise:        0.0       # [s] a growing probability follows with this time constant (0 = at once)
+  bw_tau_fall:        0.0       # [s] a shrinking one (0 = at once)
+  bw_sat_distance:    0.0       # [m] modes forecast farther than this from the plan share their weight (0 = off)
+  bw_quantum:         0.0       # weights in steps of this (0 = off)
+  bw_floor:           0.05      # minimum weight of a branch
+  bw_switch_margin:   0.0       # the lead branch changes when another mode beats it by this
+
+# Known fixed spheres, [x, y, z, r] per sphere in fr3_link0 (flat list): distance rows like the arm's
+# (exact geometry, no forecast, no margin), in the same K pairs per step. r <= 0 = no sphere
+obstacles:
+  static_spheres: [0.0, 0.0, 0.0, 0.0]
+  # A moving sphere's state [x, y, z, r, vx, vy, vz], replacing static_spheres when it arrives; '' = none
+  sphere_topic: ''
+  sphere_prediction: true    # node k plans against the sphere where it will be, c + v·k·dt
+  # true = the arms' rows also move with the arm during the fast re-solves: d_rate = −n̂ᵀv of the capsule point,
+  # v from the forecast. false = an arm row stays where the last build put it
+  arm_d_rate: false
+
+# Shield-aware MPC (utils/shield_rows.py): the CBF behind the MPC publishes its rows and the MPC holds u_0 to them.
+# NOT on the FR3 yet: its cbf_safety_filter does not publish /cbf/shield_rows. Keep 0
+shield:
+  shield_rows:            0       # rows of the CBF on u_0 (the closest first); 0 = off (no rows, no topic)
+  shield_topic:           /cbf/shield_rows
+  shield_max_age_s:       0.06    # [s] older rows: none on u_0
+  shield_slack_linear:    50000.0
+  shield_slack_quadratic: 300000.0

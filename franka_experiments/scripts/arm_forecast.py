@@ -49,7 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from cbf_human_replay import Recording  # noqa: E402
 from franka_experiments.utils.arm_forecast import (  # noqa: E402
-    FRAME_DT, MAX_FRAME_GAP, TAU_GRID, ArmForecaster, ArmForecastModel, ConformalMargin, mode_profiles, sigma_along_horizon)
+    FRAME_DT, KIN_LAG, MAX_FRAME_GAP, N_KIN, TAU_GRID, ArmForecaster, kin_features, ArmForecastModel, ConformalMargin, mode_profiles, sigma_along_horizon, state_anchors)
 from franka_experiments.utils.capsule_geometry import CAPSULE_KEYPOINTS, points_to_capsules  # noqa: E402
 
 HISTORY_LAGS = tuple(range(0, 30, 2))   # frames back the model sees: 1 s
@@ -67,7 +67,7 @@ def load_replay(path):
     velocities, valid, measured, cov, truth (n, T, 4, 3), truth_ok (n, T, 4), bag, side."""
     rec = Recording(path)
     tracks = []
-    q = np.stack([np.interp(rec.t, rec.jt, rec.jq[:, j]) for j in range(7)], axis=1)
+    q = np.stack([np.interp(rec.t, rec.jt, rec.jq[:, j]) for j in range(rec.jq.shape[1])], axis=1)
     for side in rec.sides:
         pub = rec.pub[side]
         frames = np.flatnonzero(pub['pub'])
@@ -108,8 +108,9 @@ def load_motion(path):
 class Frames:
     """Samples of some tracks on the training device: what arm_features computes, for whole batches."""
 
-    def __init__(self, tracks, lags, device):
+    def __init__(self, tracks, lags, device, kin=False):
         import torch
+        self.kin = kin
         self.torch, self.device = torch, device
         as_float = lambda key: torch.as_tensor(np.concatenate([tr[key] for tr in tracks]), dtype=torch.float32, device=device)
         lengths = [len(tr['t']) for tr in tracks]
@@ -153,17 +154,30 @@ class Frames:
             rotate = lambda v: (v.view(B, -1, 3) @ R).view(v.shape)
             delta, velocity, shape, target = rotate(delta), rotate(velocity), rotate(shape), rotate(target)
         frames = torch.cat((delta.flatten(2), velocity.flatten(2), mask.float()), dim=2)
-        return torch.cat((frames.flatten(1), shape.flatten(1), valid_now[:, :1].float()), dim=1), target, ok
+        x = torch.cat((frames.flatten(1), shape.flatten(1), valid_now[:, :1].float()), dim=1)
+        if self.kin:
+            # scalars: computed before or after the rotation alike (as arm_features: KIN_LAG frames back)
+            back = idx - KIN_LAG
+            past_ok = (back >= self.first[idx]) & (self.t[idx] - self.t[back.clamp(min=0)]
+                                                   <= MAX_FRAME_GAP * KIN_LAG * FRAME_DT + 1e-4)
+            cues = kin_features(now, self.v[idx], self.v[back.clamp(min=0)], past_ok, valid_now, xp=torch)
+            x = torch.cat((x, cues.float()), dim=1)
+        return x, target, ok
 
 
-def forecast_loss(output, x, target, ok, modes):
+def forecast_loss(output, x, target, ok, modes, anchors='profiles'):
     """Winner takes all on whole trajectories and cross entropy on who won.
-    A mode is the output plus its profile times the current velocity (x[:, 12:24], the first frame's, /0.5)."""
+    A mode is the output plus its anchor: its profile times the current velocity (x[:, 12:24], the first frame's,
+    /0.5), or state_anchors of x."""
     import torch
     from torch.nn import functional as F
     B, T = len(output), len(TAU_GRID)
-    profiles = torch.as_tensor(mode_profiles(modes), dtype=torch.float32, device=output.device).view(1, modes, T, 1, 1)
-    traj = output[:, :modes * T * 12].view(B, modes, T, 4, 3) + profiles * (0.5 * x[:, 12:24]).view(B, 1, 1, 4, 3)
+    if anchors == 'state':
+        anchor = state_anchors(x, modes, HISTORY_LAGS, xp=torch)
+    else:
+        profiles = torch.as_tensor(mode_profiles(modes), dtype=torch.float32, device=output.device).view(1, modes, T, 1, 1)
+        anchor = profiles * (0.5 * x[:, 12:24]).view(B, 1, 1, 4, 3)
+    traj = output[:, :modes * T * 12].view(B, modes, T, 4, 3) + anchor
     logits = output[:, modes * T * 12:]
     error = traj - target[:, None]
     huber = F.huber_loss(error, torch.zeros_like(error), delta=HUBER_DELTA, reduction='none').sum(dim=-1)
@@ -189,7 +203,7 @@ def build_network(n_in, hidden, depth, modes, device):
     return nn.Sequential(*layers, last).to(device)
 
 
-def fit(net, data, steps, lr, batch_size, modes):
+def fit(net, data, steps, lr, batch_size, modes, anchors='profiles'):
     """Trains net on data: [(Frames, share of each batch), ...]."""
     import torch
     device = next(net.parameters()).device
@@ -202,7 +216,7 @@ def fit(net, data, steps, lr, batch_size, modes):
             n = max(int(batch_size * share), 1)
             idx = torch.randint(0, frames.n, (n,), device=device)
             x, target, ok = frames.batch(idx, yaw=2.0 * math.pi * torch.rand(n, device=device))
-            loss = loss + share * forecast_loss(net(x), x, target, ok, modes)
+            loss = loss + share * forecast_loss(net(x), x, target, ok, modes, anchors)
         optimizer.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 5.0)
@@ -211,12 +225,12 @@ def fit(net, data, steps, lr, batch_size, modes):
     net.eval()
 
 
-def save_model(net, path, modes, bags):
-    """The file ArmForecastModel reads."""
+def save_model(net, path, modes, bags, kin=False, anchors='profiles', body=False):
+    """The file ArmForecastModel reads (body: trained with body_features appended to the input)."""
     from torch import nn
     layers = [layer for layer in net if isinstance(layer, nn.Linear)]
     arrays = dict(tau_grid=TAU_GRID, lags=np.array(HISTORY_LAGS), n_modes=modes, n_layers=len(layers), profiles=mode_profiles(modes),
-                  bags=np.array(sorted(bags)))
+                  bags=np.array(sorted(bags)), kin=bool(kin), anchors=str(anchors), body=bool(body))
     for i, layer in enumerate(layers):
         arrays[f'weight{i}'] = layer.weight.detach().cpu().numpy()
         arrays[f'bias{i}'] = layer.bias.detach().cpu().numpy()
@@ -224,31 +238,31 @@ def save_model(net, path, modes, bags):
 
 
 def train_all(replays, motion, *, out=None, leave_one_out=None, hidden=512, depth=3, modes=3, pre_steps=30000,
-              steps=6000, seed=0, batch_size=512):
+              steps=6000, seed=0, batch_size=512, kin=False, anchors='profiles', hold_out=None):
     """replays: per bag its tracks. motion: [(tracks, share), ...]. Pre-training once, then the fine-tuning."""
     import torch
     torch.manual_seed(seed)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    n_in = 28 * len(HISTORY_LAGS) + 13
+    n_in = 28 * len(HISTORY_LAGS) + 13 + (N_KIN if kin else 0)
     net = build_network(n_in, hidden, depth, modes, device)
-    motion_data = [(Frames(tracks, HISTORY_LAGS, device), share) for tracks, share in motion]
+    motion_data = [(Frames(tracks, HISTORY_LAGS, device, kin), share) for tracks, share in motion]
     if motion_data and pre_steps:
-        fit(net, motion_data, pre_steps, 1e-3, 2 * batch_size, modes)
+        fit(net, motion_data, pre_steps, 1e-3, 2 * batch_size, modes, anchors)
     start = {key: value.clone() for key, value in net.state_dict().items()}
 
     def fine_tune(bags, path):
         net.load_state_dict(start)
-        real = Frames([tr for bag in bags for tr in replays[bag]], HISTORY_LAGS, device)
+        real = Frames([tr for bag in bags for tr in replays[bag]], HISTORY_LAGS, device, kin)
         data = [(real, 0.5)] + [(frames, 0.5 * share) for frames, share in motion_data] if motion_data else [(real, 1.0)]
-        fit(net, data, steps, 5e-4, batch_size, modes)
-        save_model(net, path, modes, bags)
+        fit(net, data, steps, 5e-4, batch_size, modes, anchors)
+        save_model(net, path, modes, bags, kin, anchors)
         print(f'{path}: trained on {sorted(bags)}, {device}', flush=True)
 
     if out:
         fine_tune(list(replays), out)
     else:
         os.makedirs(leave_one_out, exist_ok=True)
-        for bag in replays:
+        for bag in (hold_out or replays):    # hold_out: only these get a model (trained on all the others)
             fine_tune([other for other in replays if other != bag], os.path.join(leave_one_out, f'{bag}.npz'))
 
 
@@ -402,6 +416,11 @@ def main(argv=None):
     train.add_argument('--pre-steps', type=int, default=30000)
     train.add_argument('--steps', type=int, default=6000)
     train.add_argument('--seed', type=int, default=0)
+    train.add_argument('--kin', action='store_true', help='append the kinematic cues (utils/arm_forecast.kin_features)')
+    train.add_argument('--hold-out', nargs='*', help='with --leave-one-out: only these replays (names) get a model')
+    train.add_argument('--lags', help="history frames 'stop,step' (default 30,2: 1 s every other frame)")
+    train.add_argument('--anchors', choices=('profiles', 'state'), default='profiles',
+                       help="the modes' anchors: profiles × current velocity, or state_anchors (start / timed stop)")
     evaluation = sub.add_parser('eval')
     evaluation.add_argument('replays', nargs='+')
     evaluation.add_argument('--leave-one-out', required=True, help='the folder train --leave-one-out wrote')
@@ -417,12 +436,17 @@ def main(argv=None):
         replays[tracks[0]['bag']] = tracks
 
     if args.cmd == 'train':
+        if args.lags:
+            global HISTORY_LAGS
+            stop, step = (int(v) for v in args.lags.split(','))
+            HISTORY_LAGS = tuple(range(0, stop, step))
         if bool(args.out) == bool(args.leave_one_out):
             raise SystemExit('give --out or --leave-one-out')
         shares = [0.7, 0.3] if len(args.pretrain) == 2 else [1.0 / max(len(args.pretrain), 1)] * len(args.pretrain)
         motion = [(load_motion(path), share) for path, share in zip(args.pretrain, shares)]
         train_all(replays, motion, out=args.out, leave_one_out=args.leave_one_out, hidden=args.hidden, depth=args.depth,
-                  modes=args.modes, pre_steps=args.pre_steps, steps=args.steps, seed=args.seed)
+                  modes=args.modes, pre_steps=args.pre_steps, steps=args.steps, seed=args.seed, kin=args.kin, anchors=args.anchors,
+                  hold_out=args.hold_out)
         return
 
     with open(os.path.join(HERE, '..', 'config', 'mpc.yaml')) as f:

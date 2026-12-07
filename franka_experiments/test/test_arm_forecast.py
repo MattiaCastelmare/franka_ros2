@@ -19,7 +19,8 @@ import numpy as np
 import pytest
 
 from franka_experiments.utils.arm_forecast import (
-    FRAME_DT, TAU_GRID, ArmForecaster, ArmForecastModel, ConformalMargin, arm_features, mode_profiles, sigma_along_horizon)
+    BODY_LAG_S, BODY_POINTS, FRAME_DT, N_BODY, TAU_GRID, ArmForecaster, ArmForecastModel, ConformalMargin, arm_features,
+    body_features, body_points_from_keypoints, mode_profiles, sigma_along_horizon, state_anchors)
 
 P = np.array([[0.0, 0.0, 1.0], [0.3, 0.0, 1.0], [0.6, 0.0, 1.0], [0.8, 0.0, 1.0]])
 V = np.array([[0.0, 0.1, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -2.0]])
@@ -83,6 +84,25 @@ def test_learned_keeps_the_most_probable_modes_first():
     assert forecaster.probabilities == pytest.approx([2.0 / 3.0, 1.0 / 3.0])
     x = forecaster.forecast(TAU_GRID)[:, :, 3, 0] - P[3, 0]
     assert np.allclose(x[0], -TAU_GRID ** 2) and np.allclose(x[1], TAU_GRID ** 2)
+
+
+def test_stable_order_keeps_the_model_order_of_its_modes():
+    class Swapping(FakeModel):
+        def __call__(self, *frame):
+            displacement, _ = super().__call__(*frame)
+            return displacement, np.array([0.2, 0.7, 0.1])
+
+    sorted_ = ArmForecaster('learned', 0.3, 0.15, n_modes=3, model=Swapping())
+    stable = ArmForecaster('learned', 0.3, 0.15, n_modes=3, model=Swapping(), stable_order=True)
+    for forecaster in (sorted_, stable):
+        forecaster.update(1.0, P, V, ALL, ALL)
+    assert list(sorted_.modes) == [1, 0, 2] and list(stable.modes) == [0, 1, 2]
+    assert stable.raw_probabilities == pytest.approx([0.2, 0.7, 0.1])
+    assert np.allclose(stable.forecast(TAU_GRID)[[1, 0, 2]], sorted_.forecast(TAU_GRID))
+    # Fewer modes than the model's: the most probable are kept, sorted, as before
+    partial = ArmForecaster('learned', 0.3, 0.15, n_modes=2, model=Swapping(), stable_order=True)
+    partial.update(1.0, P, V, ALL, ALL)
+    assert list(partial.modes) == [1, 0]
 
 
 def test_a_mode_kept_never_has_next_to_no_weight():
@@ -388,8 +408,9 @@ def test_the_modes_start_from_what_their_names_say():
     assert np.all(np.diff(stops) > 0.0) and stops[-1] < 0.15 and stops[0] > 0.0
     assert turns_back.max() == pytest.approx(0.125, abs=0.005) and turns_back[-1] < -0.2
     assert mode_profiles(1).shape == (1, T)
+    assert np.allclose(mode_profiles(6)[3:], mode_profiles(3))
     with pytest.raises(ValueError):
-        mode_profiles(4)
+        mode_profiles(7)
 
 
 def test_a_mode_is_its_profile_times_the_velocity_plus_the_networks_residual(tmp_path):
@@ -400,6 +421,7 @@ def test_a_mode_is_its_profile_times_the_velocity_plus_the_networks_residual(tmp
     np.savez(path, tau_grid=TAU_GRID, lags=np.array(LAGS), n_modes=3, n_layers=1, profiles=mode_profiles(3),
              weight0=np.zeros((n_out, 28 * len(LAGS) + 13)), bias0=bias)
     model = ArmForecastModel(path)
+    assert model.anchors == 'profiles'                           # a file of before the anchors
     valid = np.array([True, True, True, False])
     displacement, probabilities = model(np.array([1.0]), P[None], V[None], valid[None])
     assert displacement.shape == (3, 1 + T, 4, 3) and np.all(displacement[:, 0] == 0.0)
@@ -407,6 +429,67 @@ def test_a_mode_is_its_profile_times_the_velocity_plus_the_networks_residual(tmp
     assert np.allclose(displacement[0, 3, 0], TAU_GRID[2] * V[0] + 0.01)
     assert np.allclose(displacement[1, 3, 1], mode_profiles(3)[1, 2] * V[1])
     assert np.allclose(displacement[2, 3, 3], 0.0)                # a keypoint not valid has no velocity to go on with
+
+
+def min_jerk_reach(t_now, duration, distance=0.4, start=0.2):
+    """A minimum-jerk reach of the hand (and 0.7 of it at the wrist) along +x, seen at t_now: arm_features of the
+    last 31 frames, and the hand's true displacement at TAU_GRID."""
+    t = t_now - FRAME_DT * np.arange(30, -1, -1)
+    phase = lambda time: np.clip((time - start) / duration, 0.0, 1.0)
+    path = lambda u: distance * u ** 3 * (10.0 - 15.0 * u + 6.0 * u ** 2)
+    speed = distance / duration * 30.0 * phase(t) ** 2 * (1.0 - phase(t)) ** 2
+    positions, velocities = np.tile(P, (31, 1, 1)), np.zeros((31, 4, 3))
+    for k, share in ((2, 0.7), (3, 1.0)):
+        positions[:, k, 0] += share * path(phase(t))
+        velocities[:, k, 0] = share * speed
+    x = arm_features(t, positions, velocities, np.ones((31, 4), dtype=bool), LAGS)
+    return x, path(phase(t_now + TAU_GRID)) - path(phase(t_now))
+
+
+def test_the_go_on_anchor_takes_the_start_of_a_reach_and_never_its_braking():
+    x, truth = min_jerk_reach(0.3, 0.8)                         # just started: 18 cm/s, accelerating
+    go, stop, _ = state_anchors(x[None], 3, LAGS)[0][:, :, 3, 0]
+    speed = x[12 + 9] * 0.5
+    assert np.all(go > speed * TAU_GRID) and np.all(go <= truth + 0.01)   # beyond constant velocity, not beyond the truth
+    x, _ = min_jerk_reach(1.1, 0.8)                             # stopped 0.1 s ago, braking in the history
+    # (2 cm left at 0.67 s: the last 2.4 cm/s of braking, below where a direction is told from noise)
+    assert np.allclose(state_anchors(x[None], 3, LAGS)[0][:, :, 3], 0.0, atol=0.025)
+
+
+def test_the_stop_anchor_ends_where_the_reach_ends():
+    for duration, t_now in ((0.8, 0.8), (1.4, 1.1), (1.4, 1.2)):  # past the peak of the speed
+        x, truth = min_jerk_reach(t_now, duration)
+        stop = state_anchors(x[None], 3, LAGS)[0][1, :, 3, 0]
+        assert stop[-1] == pytest.approx(truth[-1], abs=0.015), (duration, t_now)
+        assert np.all(np.diff(stop) >= -1e-9)
+    x, _ = min_jerk_reach(0.5, 0.8)                             # before the peak: the 0.3 s linear decay
+    stop = state_anchors(x[None], 3, LAGS)[0][1, :, 3, 0]
+    assert stop[-1] == pytest.approx(x[12 + 9] * 0.5 * 0.15, rel=1e-6)
+
+
+def test_state_anchors_are_the_same_in_torch():
+    torch = pytest.importorskip('torch')
+    rng = np.random.default_rng(0)
+    X = np.stack([arm_features(np.arange(31) * FRAME_DT, rng.normal(0.0, 0.2, (31, 4, 3)), rng.normal(0.0, 0.6, (31, 4, 3)),
+                               rng.random((31, 4)) > 0.1, LAGS) for _ in range(32)]
+                 + [min_jerk_reach(t, 1.4)[0] for t in (0.3, 0.6, 1.1)])   # (1.2: two equal peak samples, a tie)
+    expected = state_anchors(X, 3, LAGS)
+    got = state_anchors(torch.as_tensor(X, dtype=torch.float32), 3, LAGS, xp=torch).numpy()
+    assert np.allclose(got, expected, atol=1e-4)
+
+
+def test_a_state_anchored_model_adds_its_residual_to_the_anchors(tmp_path):
+    n_out = 3 * (T * 12 + 1)
+    path = str(tmp_path / 'model.npz')
+    np.savez(path, tau_grid=TAU_GRID, lags=np.array(LAGS), n_modes=3, n_layers=1, profiles=mode_profiles(3), anchors='state',
+             weight0=np.zeros((n_out, 28 * len(LAGS) + 13)), bias0=np.zeros(n_out))
+    model = ArmForecastModel(path)
+    assert model.anchors == 'state'
+    stamps = np.arange(31) * FRAME_DT
+    positions, velocities = np.tile(P, (31, 1, 1)), np.tile(V, (31, 1, 1))
+    displacement, _ = model(stamps, positions, velocities, np.ones((31, 4), dtype=bool))
+    x = arm_features(stamps, positions, velocities, np.ones((31, 4), dtype=bool), LAGS)
+    assert np.allclose(displacement[:, 1:], state_anchors(x[None], 3, LAGS)[0])
 
 
 def test_a_mirrored_arm_goes_through_the_model_reflected():
@@ -429,3 +512,81 @@ def test_a_model_of_other_forecast_times_is_refused(tmp_path):
     np.savez(path, tau_grid=TAU_GRID * 2.0, lags=np.array(LAGS))
     with pytest.raises(ValueError, match='forecast times'):
         ArmForecastModel(path)
+
+
+# ── the body (6/12/2026) ──
+
+# A person standing at x = 1 facing -x, shoulders at y = ±0.2: head, L hip, R hip, L knee, R knee, L ankle, R ankle
+STANDING = np.array([[1.0, 0.0, 1.65], [1.0, 0.1, 0.95], [1.0, -0.1, 0.95], [1.0, 0.1, 0.5], [1.0, -0.1, 0.5],
+                     [1.0, 0.1, 0.08], [1.0, -0.1, 0.08]])
+
+
+def test_the_body_points_are_head_hips_knees_ankles_and_nan_where_not_seen():
+    keypoints = np.zeros((1, 17, 3))
+    keypoints[0, :3] = [[0.0, 0.0, 1.7], [0.0, 0.04, 1.74], [0.0, -0.04, 1.74]]   # nose, eyes
+    keypoints[0, 11:17] = STANDING[1:]
+    scores = np.ones((1, 17))
+    scores[0, 1] = 0.1                                       # an eye not seen: the head is the rest of the face
+    scores[0, 15] = 0.2                                      # the left ankle not seen
+    points = body_points_from_keypoints(keypoints, scores)[0]
+    assert points.shape == (len(BODY_POINTS), 3)
+    assert np.allclose(points[0], [0.0, -0.02, 1.72])
+    assert np.allclose(points[1:5], STANDING[1:5]) and np.isnan(points[5]).all() and np.allclose(points[6], STANDING[6])
+
+
+def test_the_body_input_of_a_left_arm_is_the_mirrored_right_ones():
+    """A person symmetric about y = 0: the left arm (mirrored) sees its own side first exactly as the right arm."""
+    at = np.repeat(STANDING[None], len(BODY_LAG_S), axis=0)
+    right = body_features(at, np.array([1.0, -0.2, 1.4]), True, mirror=False)
+    left = body_features(at, np.array([1.0, 0.2, 1.4]), True, mirror=True)
+    assert right.shape == (N_BODY,) and np.allclose(left, right)
+    by_point = right.reshape(len(BODY_LAG_S), len(BODY_POINTS), 4)
+    assert np.allclose(by_point[0, 1, :3], (STANDING[2] - [1.0, -0.2, 1.4]) / 0.5)   # own (right) hip first
+    assert np.all(by_point[..., 3] == 1.0)
+
+
+def test_what_of_the_body_is_not_seen_is_zeros_and_masked():
+    at = np.repeat(STANDING[None], len(BODY_LAG_S), axis=0)
+    at[2, 5] = np.nan
+    x = body_features(at, np.array([1.0, -0.2, 1.4]), True, mirror=False).reshape(len(BODY_LAG_S), len(BODY_POINTS), 4)
+    assert np.all(x[2, 6] == 0.0)                            # the left ankle is the right arm's 'other' ankle: 6
+    assert x[2, 5, 3] == 1.0
+    assert np.all(body_features(at, np.zeros(3), False, mirror=False) == 0.0)   # no shoulder: nothing
+
+
+def test_the_forecaster_gives_its_model_the_body_at_the_lags_before_the_arm(tmp_path):
+    class Seen(FakeModel):
+        body = True
+
+        def __call__(self, stamps, positions, velocities, valid, body=None):
+            self.body_seen = body
+            return super().__call__(stamps, positions, velocities, valid)
+
+    model = Seen()
+    forecaster = ArmForecaster('learned', 0.3, 0.15, n_modes=3, model=model)
+    for k in range(40):                                      # 30 Hz, the person walking along +y
+        forecaster.add_body(k * FRAME_DT, STANDING + [0.0, 0.3 * k * FRAME_DT, 0.0])
+    now = 39 * FRAME_DT
+    shoulder = P[0]
+    forecaster.update(now, P, V, ALL, ALL)
+    expected = np.stack([STANDING + [0.0, 0.3 * round((now - lag) / FRAME_DT) * FRAME_DT, 0.0] for lag in BODY_LAG_S])
+    assert np.allclose(model.body_seen, body_features(expected, shoulder, True, mirror=False))
+
+
+def test_a_model_with_the_body_reads_it_after_the_arm_input(tmp_path):
+    n_in = 28 * len(LAGS) + 13 + N_BODY
+    n_out = 3 * (T * 12 + 1)
+    weight = np.zeros((n_out, n_in))
+    weight[0, n_in - N_BODY] = 1.0                           # mode 0, τ0, keypoint 0, x: the head's x input
+    path = str(tmp_path / 'body.npz')
+    np.savez(path, tau_grid=TAU_GRID, lags=np.array(LAGS), n_modes=3, n_layers=1, profiles=mode_profiles(3),
+             weight0=weight, bias0=np.zeros(n_out), body=True)
+    model = ArmForecastModel(path)
+    assert model.body
+    body = np.zeros(N_BODY)
+    body[0] = 0.25
+    no_velocity = np.zeros((1, 4, 3))
+    displacement, _ = model(np.array([1.0]), P[None], no_velocity, ALL[None], body=body)
+    assert displacement[0, 1, 0, 0] == pytest.approx(0.25)
+    displacement, _ = model(np.array([1.0]), P[None], no_velocity, ALL[None])   # no body: nothing seen
+    assert displacement[0, 1, 0, 0] == pytest.approx(0.0)

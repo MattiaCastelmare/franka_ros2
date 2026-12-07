@@ -438,12 +438,18 @@ def ee_trajectory_arrays(msg: MultiDOFJointTrajectory) -> Tuple[np.ndarray, np.n
     return times, positions, orientations
 
 
+# MPCDiagnostics fields kept off the message (offline analysis only, read from the problem: no message rebuild)
+NOT_IN_MPC_DIAGNOSTICS_MSG = ('plan_change_lead', 'plan_change_head')
+
+
 def mpc_diagnostics_msg(diag, stamp, fallback: bool = False, input_delay: float = 0.0) -> MpcDiagnostics:
     """franka_msgs/MpcDiagnostics of one solve: an mpc_problem.MPCDiagnostics plus what only the
     node knows: the fallback and the input delay (the plan starts input_delay after stamp)."""
     msg = MpcDiagnostics()
     msg.header.stamp = stamp
     for field in dataclasses.fields(diag):
+        if field.name in NOT_IN_MPC_DIAGNOSTICS_MSG:
+            continue
         setattr(msg, field.name, getattr(diag, field.name))
     msg.fallback = bool(fallback)
     msg.input_delay = float(input_delay)

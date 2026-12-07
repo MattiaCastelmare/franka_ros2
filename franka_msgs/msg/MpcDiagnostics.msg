@@ -38,3 +38,7 @@ float64 lambda_human
 float64 lambda_accel
 float64 lambda_position
 float64 lambda_velocity
+# Continuity between successive plans (16/11/2026), both in rad/s²: |u_0 - u_prev|inf, the step of the
+# command between ticks, and |U - U_bar|inf, how far the plan left the previous one shifted one step
+float64 input_step
+float64 plan_change

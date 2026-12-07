@@ -45,6 +45,9 @@ and the MPC publishes /NS_1/qddot_nom. With control_mode:=cbf the CBF filters it
 reactive (the forecast lives in the MPC), without the layers that shape the motion of the
 CBF alone. mpc_human_mode:=static freezes the arm in the MPC's rows (ablation;
 scripts/mpc_prediction_ablation.sh, scripts/mpc_human_replay.py).
+mpc_profile:=kuka loads config/mpc_kuka.yaml on top of mpc.yaml: the MPC settings tested on
+the KUKA (250 Hz re-solve, 50 Hz builds in a child process, slew, early push, ...);
+mpc_fast_hz / mpc_build_hz / mpc_build_process / mpc_cpus / mpc_nice / mpc_rt set them one by one.
 Logs go to experiment_logs/<nominal|cbf|mpc|mpc_cbf>/<run_name>.
 """
 
@@ -556,15 +559,32 @@ def _commander_nodes(p, use_sim_time):
             namespace=p['namespace'],
             output='screen',
             additional_env=_SINGLE_THREAD_BLAS,
-            parameters=[{'use_sim_time': use_sim_time,
+            # config/mpc_<profile>.yaml on top of mpc.yaml (kuka: the KUKA's tested settings), the arguments last
+            parameters=_mpc_profile_files(p) + [{'use_sim_time': use_sim_time,
                          **({'human_mode': p['mpc_human_mode']} if p['mpc_human_mode'] else {}),
                          **({'margin_mode': p['mpc_margin_mode']} if p['mpc_margin_mode'] else {}),
                          **({'n_branches': int(p['mpc_branches'])} if p['mpc_branches'] else {}),
                          **({'branch_step': int(p['mpc_branch_step'])} if p['mpc_branch_step'] else {}),
                          **({'forecast_model': p['mpc_forecast_model']} if p['mpc_forecast_model'] else {}),
-                         **({'transit_scale': float(p['mpc_transit_scale'])} if p['mpc_transit_scale'] else {})}],
+                         **({'transit_scale': float(p['mpc_transit_scale'])} if p['mpc_transit_scale'] else {}),
+                         **({'fast_rate_hz': float(p['mpc_fast_hz'])} if p['mpc_fast_hz'] else {}),
+                         **({'build_rate_hz': float(p['mpc_build_hz'])} if p['mpc_build_hz'] else {}),
+                         **({'build_process': _as_bool(p['mpc_build_process'])} if p['mpc_build_process'] else {}),
+                         **({'cpus': p['mpc_cpus']} if p['mpc_cpus'] else {}),
+                         **({'nice': int(p['mpc_nice'])} if p['mpc_nice'] else {}),
+                         **({'rt_priority': int(p['mpc_rt'])} if p['mpc_rt'] else {})}],
         ))
     return nodes
+
+
+def _mpc_profile_files(p):
+    """[config/mpc_<mpc_profile>.yaml], or [] for mpc_profile:=full (mpc.yaml alone)."""
+    if p['mpc_profile'] == 'full':
+        return []
+    path = os.path.join(get_package_share_directory('franka_experiments'), 'config', f"mpc_{p['mpc_profile']}.yaml")
+    if not os.path.isfile(path):
+        raise RuntimeError(f"mpc_profile '{p['mpc_profile']}': no config/mpc_{p['mpc_profile']}.yaml (full = none)")
+    return [path]
 
 
 def _controller_name(p) -> str:
@@ -644,6 +664,13 @@ def _launch_all(context):
         'mpc_branch_step': LaunchConfiguration('mpc_branch_step').perform(context).strip(),
         'mpc_forecast_model': LaunchConfiguration('mpc_forecast_model').perform(context).strip(),
         'mpc_transit_scale': LaunchConfiguration('mpc_transit_scale').perform(context).strip(),
+        'mpc_profile': LaunchConfiguration('mpc_profile').perform(context).strip().lower() or 'full',
+        'mpc_fast_hz': LaunchConfiguration('mpc_fast_hz').perform(context).strip(),
+        'mpc_build_hz': LaunchConfiguration('mpc_build_hz').perform(context).strip(),
+        'mpc_build_process': LaunchConfiguration('mpc_build_process').perform(context).strip().lower(),
+        'mpc_cpus': LaunchConfiguration('mpc_cpus').perform(context).strip(),
+        'mpc_nice': LaunchConfiguration('mpc_nice').perform(context).strip(),
+        'mpc_rt': LaunchConfiguration('mpc_rt').perform(context).strip(),
         'resume_at_checkpoint': LaunchConfiguration('resume_at_checkpoint').perform(context).strip().lower(),
         'task_clock': LaunchConfiguration('task_clock').perform(context).strip().lower(),
         'task_z_offset': LaunchConfiguration('task_z_offset').perform(context).strip(),
@@ -707,6 +734,20 @@ def generate_launch_description():
                             'false = Gazebo simulation'
             ),
             DeclareLaunchArgument(
+                'simulator',
+                default_value='gazebo',
+                description='real:=false: gazebo = Gazebo + rt_torque_controller (C++); python = the FR3 '
+                            'twin (franka_experiments/twin/torque_simulator.py): rt_torque_controller '
+                            'law at 1 kHz, libfranka limits and delay, motors inertia, reflex, no Gazebo'
+            ),
+            DeclareLaunchArgument(
+                'twin_params',
+                default_value='',
+                description="simulator:=python: a yaml of torque_simulator parameters on top of the controller's "
+                            "(rt_torque_controller: ros__parameters: armature, mass_scale, joint_noise, "
+                            "one_cycle_delay, real_time_factor, ...); '' = the twin's defaults"
+            ),
+            DeclareLaunchArgument(
                 'torque_command_topic',
                 default_value=str(_DEFAULTS.get('torque_command_topic', 'torque_cmd')),
                 description='Topic for rt_torque_controller'
@@ -734,20 +775,6 @@ def generate_launch_description():
                 description="pick & place task after an interruption: true = merge back onto the task at its "
                             "point closest to the EE, before the next pick / place / home; false = back where "
                             "it stopped; '' = pick_place.yaml"
-            ),
-            DeclareLaunchArgument(
-                'simulator',
-                default_value='gazebo',
-                description='real:=false: gazebo = Gazebo + rt_torque_controller (C++); python = the FR3 '
-                            'twin (franka_experiments/twin/torque_simulator.py): rt_torque_controller '
-                            'law at 1 kHz, libfranka limits and delay, motors inertia, reflex, no Gazebo'
-            ),
-            DeclareLaunchArgument(
-                'twin_params',
-                default_value='',
-                description="simulator:=python: a yaml of torque_simulator parameters on top of the controller's "
-                            "(rt_torque_controller: ros__parameters: armature, mass_scale, joint_noise, "
-                            "one_cycle_delay, real_time_factor, ...); '' = the twin's defaults"
             ),
             DeclareLaunchArgument(
                 'task_clock',
@@ -798,6 +825,43 @@ def generate_launch_description():
                             "where it stops (pick, place, home); 1 = the same at every step; '' = mpc.yaml"
             ),
             DeclareLaunchArgument(
+                'mpc_profile',
+                default_value='full',
+                description="config/mpc_<name>.yaml on top of mpc.yaml: kuka = the settings tested on the KUKA "
+                            "(250 Hz re-solve, 50 Hz builds in a child process, slew, push, ...); full = mpc.yaml alone"
+            ),
+            DeclareLaunchArgument(
+                'mpc_fast_hz',
+                default_value='',
+                description="mpc_commander fast_rate_hz: re-solve the QP at this rate between its builds "
+                            "(e.g. 250); 0 = off; '' = mpc.yaml / profile"
+            ),
+            DeclareLaunchArgument(
+                'mpc_build_hz',
+                default_value='',
+                description="mpc_commander build_rate_hz: build the QP at this rate on the same dt grid "
+                            "(e.g. 50); '' = mpc.yaml / profile"
+            ),
+            DeclareLaunchArgument(
+                'mpc_build_process',
+                default_value='',
+                description="mpc_commander build_process: true = the build in a child process (needs "
+                            "mpc_fast_hz > 0); '' = mpc.yaml / profile"
+            ),
+            DeclareLaunchArgument(
+                'mpc_cpus', default_value='',
+                description="mpc_commander cpus: pin it and its build process (e.g. 0-2, not the FCI core); "
+                            "'' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_nice', default_value='',
+                description="mpc_commander nice (e.g. -10); '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_rt', default_value='',
+                description="mpc_commander rt_priority: SCHED_FIFO priority of its fast loop (e.g. 40); '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
                 'human',
                 default_value='false',
                 description='true = human-arm perception (tracker, distance, visualizer, logger)'
@@ -807,6 +871,13 @@ def generate_launch_description():
                 default_value='/bags/cbf_final',
                 description="real:=false with human:=true: bag whose camera topics are replayed "
                             "for the tracker; '' = no replay"
+            ),
+            DeclareLaunchArgument(
+                'human_source',
+                default_value='',
+                description="human:=true: '' = the tracker (camera on the real robot, human_bag in "
+                            "simulation); synthetic = synthetic_human, a scripted arm reaching next to the "
+                            "pick point (real:=false simulator:=python only)"
             ),
             DeclareLaunchArgument(
                 'obstacle_velocity_source',
@@ -854,13 +925,6 @@ def generate_launch_description():
                 'gui',
                 default_value='true',
                 description='real:=false: false = Gazebo server only and no RViz (headless batch runs)'
-            ),
-            DeclareLaunchArgument(
-                'human_source',
-                default_value='',
-                description="human:=true: '' = the tracker (camera on the real robot, human_bag in "
-                            "simulation); synthetic = synthetic_human, a scripted arm reaching next to the "
-                            "pick point (real:=false simulator:=python only)"
             ),
             DeclareLaunchArgument(
                 'rosbag_record',

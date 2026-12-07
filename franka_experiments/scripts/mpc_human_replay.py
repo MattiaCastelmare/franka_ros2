@@ -211,8 +211,8 @@ def task_path(node, rec, t0, t1):
     q = np.stack([np.interp(times, rec.jt, rec.jq[:, j]) for j in range(NV)], axis=1)
     positions, rotations = [], []
     for q_k in q:
-        positions.append(node.tcp_position(q_k))
-        rotations.append(node.kin.data.oMf[node.ee_frame_id].rotation.copy())
+        positions.append(node.robot.tcp_position(q_k))
+        rotations.append(node.robot.kin.data.oMf[node.robot.ee_frame_id].rotation.copy())
     return times, np.array(positions), Slerp(times, Rotation.from_matrix(np.array(rotations)))
 
 
@@ -295,6 +295,7 @@ def run(rec, config, *, t_start=0.0, duration=0.0, cbf_set=None, plant_delay=0.0
         # ── MPC cycle: joint state and task preview, then the node's own control_loop
         if k % every_mpc == 0 and not pd:
             node.latest_joint_state = (js_msg, clock.now())
+            node.latest_q = (q.copy(), qdot.copy())   # what joint_state_cb takes from it
             if commander is None:
                 t_prev = t + PREVIEW_STEP * np.arange(PREVIEW_POINTS)
                 fill_ee_trajectory_msg(
@@ -318,7 +319,7 @@ def run(rec, config, *, t_start=0.0, duration=0.0, cbf_set=None, plant_delay=0.0
             F.kin.update(q, qdot, with_jdot=True)
             cps = hd.control_points()
             out['gap'].append(hd.gap(cps, true_caps))
-            tcp = node.tcp_position(q).copy()
+            tcp = node.robot.tcp_position(q).copy()
             if commander is None:
                 ref = np.array([np.interp(t, path_t, path_p[:, a]) for a in range(3)])
             else:

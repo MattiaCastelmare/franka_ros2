@@ -481,9 +481,11 @@ def format_mpc_summary(diags, fallbacks: int = 0) -> str:
 
         MPC 20 solves, 0 failed, 0 fallback | solve 0.35 ms median, 1.02 max, 58 it max
             | human: 6 rows, 2 binding, clearance +0.031 m, slack 0.000 m | q̈ at box 3%
+            | q̈ step max 0.42, plan change max 0.80 rad/s²
 
     clearance is the smallest margin of the linearised distance over d_safe + δ + m(τ)
-    along the horizon (negative: the plan leans on slack). Failed solves add the
+    along the horizon (negative: the plan leans on slack). q̈ step is |u_0 − u_prev|∞, the jump of the
+    command between ticks; plan change |U − Ū|∞, how far the plan left the previous one. Failed solves add the
     status of the last one.
     """
     if not diags:
@@ -503,6 +505,10 @@ def format_mpc_summary(diags, fallbacks: int = 0) -> str:
         parts.append('human: none')
     if solved:
         parts.append(f'q̈ at box {100.0 * np.mean([d.accel_saturation for d in solved]):.0f}%')
+        steps = [d.input_step for d in solved if np.isfinite(d.input_step)]
+        if steps:
+            changes = [d.plan_change for d in solved if np.isfinite(d.plan_change)]
+            parts.append(f'q̈ step max {max(steps):.2f}, plan change max {max(changes):.2f} rad/s²')
     failed = [d for d in diags if not d.solved]
     if failed:
         parts.append(f'last failure: {failed[-1].status}')
