@@ -11,6 +11,7 @@ validator to reject MediaPipe "people" detected on the robot itself.
 
 import os
 import threading
+import time
 import traceback
 import numpy as np
 import rclpy
@@ -121,6 +122,8 @@ class HumanTracker(Node):
         self.frame_lock = threading.Lock()
         self.pending_rgbd = None
         self.frame_ready = threading.Event()
+        # Per-stage timing (log_timing)
+        self.frames_in, self.stage_times, self.model_ms, self.timing_t0 = 0, [], 0.0, time.monotonic()
         self.stop_event = threading.Event()
 
         # Static camera -> robot-base transform, cached after the first lookup
@@ -272,6 +275,7 @@ class HumanTracker(Node):
         """Store only the newest synchronized RGB-D pair and wake the worker."""
         with self.frame_lock:
             self.pending_rgbd = (color_msg, depth_msg)
+            self.frames_in += 1
         self.frame_ready.set()
 
     def processing_loop(self):
@@ -301,7 +305,10 @@ class HumanTracker(Node):
             last_stamp_ns = stamp_ns
 
             try:
+                started = time.perf_counter()
                 self.process_rgbd(*rgbd)
+                self.stage_times.append((self.model_ms, 1e3 * (time.perf_counter() - started)))
+                self.log_timing()
             except Exception:
                 if not rclpy.ok():
                     break
@@ -397,8 +404,10 @@ class HumanTracker(Node):
         if self.measurer.intrinsics is None:
             return
 
-        # Run MediaPipe pose estimation on the latest RGB image and extract 2D keypoints
+        # Run the pose model on the latest RGB image and extract 2D keypoints
+        started = time.perf_counter()
         result = self.pose.process(self.last_image)
+        self.model_ms = 1e3 * (time.perf_counter() - started)
 
         # Compute current time for dt and engage logic
         current_time = self.current_image_time.nanoseconds * 1e-9
@@ -636,9 +645,26 @@ class HumanTracker(Node):
             else:
                 self.first_lost_time = None
 
+    def log_timing(self):
+        """Every 5 s: frames in / processed (the worker skips to the newest pair), pose model and whole frame
+        [ms] median and p95. Shows where a slow tracker spends its time (7/12/2026)."""
+        now = time.monotonic()
+        if now - self.timing_t0 < 5.0:
+            return
+        with self.frame_lock:
+            frames_in, self.frames_in = self.frames_in, 0
+        if self.stage_times:
+            t = np.array(self.stage_times)
+            self.get_logger().info(
+                f"Timing ({self.pose_model}, {now - self.timing_t0:.1f} s): frames in {frames_in}, processed {len(t)} | "
+                f"model {np.median(t[:, 0]):.1f} / {np.percentile(t[:, 0], 95):.1f} ms, "
+                f"frame {np.median(t[:, 1]):.1f} / {np.percentile(t[:, 1], 95):.1f} ms (median / p95)")
+        self.stage_times, self.timing_t0 = [], now
+
     def stop_worker(self):
         self.stop_event.set()
-        self.worker_thread.join()
+        # The worker notices the stop within 0.1 s, or after the frame it is processing
+        self.worker_thread.join(timeout=1.0)
 
 
 def main(args=None):
