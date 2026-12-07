@@ -6,6 +6,7 @@ all Pinocchio-dependent code is in a single module.
 
 from __future__ import annotations
 
+import functools
 import glob
 import os
 import subprocess
@@ -446,16 +447,66 @@ class JointStateManager:
                 pass
 
 
+@functools.lru_cache(maxsize=1)
+def lwa_jdot_is_spatial() -> bool:
+    """True when this pinocchio's getFrameJacobianTimeVariation(LOCAL_WORLD_ALIGNED) has, in its linear
+    rows, the SPATIAL acceleration of the frame origin (missing ω × v_origin), False when it has the
+    classical one.
+
+    Measured, not taken from the version: pinocchio 2.7 (the kuka-thales image, pip 'pin<3') gives the
+    spatial one, pinocchio 4.0.0 (robotpkg in this image, 7/12/2026) the classical one, and the
+    Dockerfile does not pin the version. Checked once on pinocchio's sample manipulator against a
+    finite difference of J(q)·q̇.
+    """
+    model = pin.buildSampleModelManipulator()
+    data = model.createData()
+    fid = model.nframes - 1
+    q = 0.5 * (model.lowerPositionLimit + model.upperPositionLimit) + 0.3
+    v = np.linspace(0.6, -0.9, model.nv)
+
+    def jv(qq):
+        pin.computeJointJacobians(model, data, qq)
+        pin.updateFramePlacements(model, data)
+        return pin.getFrameJacobian(model, data, fid, pin.LOCAL_WORLD_ALIGNED)[:3] @ v
+
+    h = 1e-6
+    truth = (jv(pin.integrate(model, q, v * h)) - jv(pin.integrate(model, q, -v * h))) / (2 * h)
+    pin.computeJointJacobiansTimeVariation(model, data, q, v)
+    pin.updateFramePlacements(model, data)
+    J6 = pin.getFrameJacobian(model, data, fid, pin.LOCAL_WORLD_ALIGNED)
+    raw = pin.getFrameJacobianTimeVariation(model, data, fid, pin.LOCAL_WORLD_ALIGNED)[:3] @ v
+    spatial = raw + np.cross(J6[3:] @ v, J6[:3] @ v)
+    return bool(np.linalg.norm(spatial - truth) < np.linalg.norm(raw - truth))
+
+
+def classical_jdot(J6: np.ndarray, Jdot6: np.ndarray, qdot: np.ndarray) -> np.ndarray:
+    """J̇ of a LOCAL_WORLD_ALIGNED frame Jacobian such that J̇q̇ + Jq̈ = (classical acceleration of the
+    frame origin, angular acceleration): what a task-space law ẍ = J̇q̇ + Jq̈ needs.
+
+    With a pinocchio whose getFrameJacobianTimeVariation(LOCAL_WORLD_ALIGNED) is spatial
+    (lwa_jdot_is_spatial, pinocchio 2.x) its linear rows miss ω × v_origin: on the KUKA iisy port of
+    this package (kuka-thales, 13/11/2026) that was as large as J̇q̇ itself. ω × v = [ω]× J_v q̇, so the
+    correction is a matrix; the angular rows are right either way. With a classical one (pinocchio
+    4.0.0 here) this is a copy.
+    """
+    out = np.array(Jdot6, dtype=np.float64, copy=True)
+    if lwa_jdot_is_spatial():
+        out[:3] += _skew(J6[3:] @ qdot) @ J6[:3]
+    return out
+
+
 # MOVED here from utils/cbf_kinematics.py (Phase 2): point Jacobians are
 # part of the FR3 robot model, not a separate concern.
 class CBFKinematics:
     def __init__(self, model: pin.Model):
         self.model = model
         self.data = model.createData()
+        self.qdot = np.zeros(model.nv)
 
     def update(self, q: np.ndarray, qdot: np.ndarray,
                with_jdot: bool = True) -> None:
         """Single pass per tick: FK + Jacobians (+ Jdot unless with_jdot=False)."""
+        self.qdot = np.asarray(qdot, dtype=np.float64).copy()
         pin.forwardKinematics(self.model, self.data, q, qdot)
         pin.computeJointJacobians(self.model, self.data, q)
         if with_jdot:
@@ -489,6 +540,13 @@ class CBFKinematics:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return (J_p, Jdot_p) shape (3, nv) for point p_world on the link.
         update() must be called first.
+
+        The point is fixed on the link (r = p − o rotates with it, ṙ = ω × r):
+            ṗ = (J_v − [r]× J_ω) q̇ = J_p q̇
+            p̈ = a_o + α × r + ω × (ω × r)
+              = J_p q̈ + (J̇_v − [r]× J̇_ω − [ω]× [r]× J_ω) q̇     (J̇_v the classical one, classical_jdot)
+        Before 7/12/2026 the centripetal term ω × (ω × r) was missing: with pinocchio 4.0.0 J̇_p q̇ was off
+        by up to ~1.1 m/s² on the FR3 at |q̇_j| ≤ 1 rad/s (test_kinematics_jdot).
         """
         oMf = self.data.oMf[frame_id]
         r = p_world - oMf.translation
@@ -506,7 +564,8 @@ class CBFKinematics:
         Jvd, Jwd = Jdot6[:3, :], Jdot6[3:, :]
 
         Jp   = Jv  - r_cross @ Jw
-        Jpd  = Jvd - r_cross @ Jwd   # first-order approx; exact for fixed r
+        Jvd  = classical_jdot(J6, Jdot6, self.qdot)[:3, :]
+        Jpd  = Jvd - r_cross @ Jwd - _skew(Jw @ self.qdot) @ r_cross @ Jw
         return Jp, Jpd
 
 

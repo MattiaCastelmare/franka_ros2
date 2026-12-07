@@ -64,6 +64,7 @@ from franka_experiments.utils.node_runtime import (
 from franka_experiments.utils.distance_utils import load_robot_config
 from franka_experiments.utils.human_utils import fill_ee_trajectory_msg, make_ee_trajectory_msg
 from franka_experiments.utils.kinematics import (
+    classical_jdot,
     generate_urdf_from_xacro,
     load_pinocchio_model,
     resolve_frame_id,
@@ -475,9 +476,10 @@ class PickPlaceQddotCommander(Node):
         self._J6n[:] = pin.getFrameJacobian(
             self.pin_model, self.pin_data, self.ee_frame_id,
             pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
-        self._dJ6n[:] = pin.getFrameJacobianTimeVariation(
+        # classical_jdot: pinocchio's LOCAL_WORLD_ALIGNED J̇ misses ω × v_tcp in the linear rows
+        self._dJ6n[:] = classical_jdot(self._J6n, pin.getFrameJacobianTimeVariation(
             self.pin_model, self.pin_data, self.ee_frame_id,
-            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+            pin.ReferenceFrame.LOCAL_WORLD_ALIGNED), self._qdot_full)
         for i, vid in enumerate(self._arm_v_ids):
             self._J_arm[:, i]  = self._J6n[:, vid]
             self._dJ_arm[:, i] = self._dJ6n[:, vid]
