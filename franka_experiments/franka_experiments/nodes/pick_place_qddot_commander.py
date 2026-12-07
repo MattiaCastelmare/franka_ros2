@@ -25,6 +25,10 @@ q̈ = 0 holds the current joint velocity instead of stopping. Every stop path
 Task clock: the reference is evaluated at a virtual time s (utils.pick_place_task)
 that slows down when the end-effector falls behind it, e.g. while a safety
 filter pushes the arm away, so phases are delayed instead of skipped.
+With ``resume_at_checkpoint`` a stall also lets the task skip ahead: the reference
+restarts from the end-effector and merges back onto the task path at its closest
+point before the next checkpoint (pick, place, home), so the arm neither goes back
+to where it was interrupted nor cuts across the task.
 
 Task preview: every tick the node also publishes the reference over the next
 second (MultiDOFJointTrajectory, the task clock rate held constant), for a
@@ -74,8 +78,8 @@ from franka_experiments.utils.pick_place_task import PhaseStats, PickPlaceTrajec
 
 class PickPlaceQddotCommander(Node):
 
-    def __init__(self):
-        super().__init__('pick_place_qddot_commander')
+    def __init__(self, **node_kwargs):
+        super().__init__('pick_place_qddot_commander', **node_kwargs)
 
         self.done = False
         self._stopping = False
@@ -122,10 +126,16 @@ class PickPlaceQddotCommander(Node):
         self.preview_points = int(self.get_parameter('preview_points').value)
         self.preview_step_s = _f('preview_step_s')
         self.reference_only = bool(self.get_parameter('reference_only').value)
+        self.resume_at_checkpoint = bool(self.get_parameter('resume_at_checkpoint').value)
+        self.home_checkpoint      = bool(self.get_parameter('home_checkpoint').value)
+        self.recovery_speed       = _f('recovery_speed')
+        self.recovery_min_time    = _f('recovery_min_time')
+        self.descent_from_top     = bool(self.get_parameter('descent_from_top').value)
 
         self.lateral_offset = _f('lateral_offset')
         self.down_offset    = _f('down_offset')
         self.drop_offset    = _f('drop_offset')
+        self.z_offset       = _f('z_offset')
 
         self.move_time     = _f('move_time')
         self.drop_time     = _f('drop_time')
@@ -152,6 +162,7 @@ class PickPlaceQddotCommander(Node):
         self._lambda_sq_max   = _f('lambda_sq_max')
         self._manip_thr       = _f('manip_thr')
         self.cart_err_max     = _f('cart_err_max')
+        self.rot_err_max      = _f('rot_err_max')
 
         self.q_des_max_error  = _f('q_des_max_error')
         self.dq_des_max       = _f('dq_des_max')
@@ -338,7 +349,8 @@ class PickPlaceQddotCommander(Node):
             f'  js_topic : {js_topic}\n'
             f'  R_des    : EE z along base -z (6D task, 1 redundant DOF)\n'
             f'  rate     : {self.rate_hz} Hz\n'
-            f'  offsets  : lateral={self.lateral_offset}, down={self.down_offset}, drop={self.drop_offset}\n'
+            f'  offsets  : lateral={self.lateral_offset}, down={self.down_offset}, drop={self.drop_offset}, '
+            f'z={self.z_offset}\n'
             f'  preview  : {self.preview_points} x {self.preview_step_s} s'
             f'{" (reference only: no q̈ published)" if self.reference_only else ""}')
 
@@ -518,6 +530,12 @@ class PickPlaceQddotCommander(Node):
             self._tmp3 *= (self.cart_err_max / ee_err)
         self._e6[:3] = self._tmp3
         self._e6[3:] = self._e_rot
+        # Same clamp on the orientation error: unclamped, kp_rot·e_R outgrows the (clamped)
+        # position pull as soon as an evasion tilts the tool, and the CBF, which bends the
+        # nominal as little as it can, keeps the tool orientation and dodges by translating
+        rot_err = float(np.linalg.norm(self._e_rot))
+        if self.rot_err_max > 0.0 and rot_err > self.rot_err_max:
+            self._e6[3:] *= (self.rot_err_max / rot_err)
 
         # Velocity error
         np.dot(self._J_arm, qdot, out=self._edot6)
@@ -622,6 +640,13 @@ class PickPlaceQddotCommander(Node):
                 self._clock_stall_t = task_t
                 self.get_logger().warn(
                     f'Task clock stalled in {phase}: s_dot={s_dot:.2f}, e_pos={ee_err * 1e3:.1f}mm')
+                if self.resume_at_checkpoint:
+                    # From the next tick the reference starts at the EE and merges back onto the
+                    # task path at its closest point, before the checkpoint
+                    rec = self.trajectory.start_recovery(s, self._p_ee)
+                    self.get_logger().info(
+                        f'{rec.name} from [{vec_to_str(self._p_ee, ".3f")}]: rejoins the task '
+                        f'{np.linalg.norm(rec.offset) * 1e2:.1f} cm away in {rec.duration:.2f}s nominal')
             elif s_dot > 0.9 and self._clock_stalled:
                 self._clock_stalled = False
                 self.get_logger().info(
@@ -679,6 +704,12 @@ class PickPlaceQddotCommander(Node):
             wait_drop=self.wait_drop,
             wait_transfer=self.wait_transfer,
             wait_home=self.wait_home,
+            z_offset=self.z_offset,
+            rise_time=self.move_time,
+            home_checkpoint=self.home_checkpoint,
+            recovery_speed=self.recovery_speed,
+            recovery_min_time=self.recovery_min_time,
+            descent_from_top=self.descent_from_top,
         )
 
         np.copyto(self._q_d,  js['q'])
@@ -688,14 +719,17 @@ class PickPlaceQddotCommander(Node):
 
         self._phase_nominal = {p.name: p.duration for p in self.trajectory.phases}
         self._phase_nominal['STARTUP_RAMP'] = self.ramp_s
+        if self.trajectory.prefix is not None:
+            self._phase_nominal[self.trajectory.prefix.name] = self.trajectory.prefix.duration
 
         self.clock.reset()
         self._ee_err = 0.0
         self._task_start = self.get_clock().now()
         self._running = True
         self.get_logger().info(
-            f'Pick & Place trajectory started at home: {vec_to_str(home)} '
-            f'(cycle {self.trajectory.cycle_time:.2f}s nominal)')
+            f'Pick & Place trajectory started at home: {vec_to_str(self.trajectory.home)} '
+            f'(cycle {self.trajectory.cycle_time:.2f}s nominal'
+            f'{f", after RISE_TO_HOME +{self.z_offset:.2f} m" if self.trajectory.prefix else ""})')
 
     def _log_phase_summary(self, task_t: float) -> None:
         """One line for the phase that just ended; WARN if anything abnormal happened in it."""

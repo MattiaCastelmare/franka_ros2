@@ -10,12 +10,20 @@ the task wait instead of letting the reference run ahead and skip phases:
     p_d = p(s),   v_d = p'(s) s_dot,   a_d = p''(s) s_dot^2 + p'(s) s_ddot
 
 where p'(s), p''(s) are the timed trajectory's velocity and acceleration.
+
+After an interruption the task can also skip ahead instead of waiting where
+it stopped (``start_recovery``): it rejoins its own path at the point closest
+to the end-effector, between where it stopped and the next pick, place or home
+(inside a descent / ascent: on the descent, which is redone), and runs on from
+there while the offset from the end-effector to the path decays. With
+``descent_from_top`` an interrupted descent / ascent is redone from its top
+instead: a straight move up to it, then the descent.
 """
 
 from __future__ import annotations
 
 import math
-from typing import List, Tuple
+from typing import List, NamedTuple, Tuple
 import numpy as np
 
 
@@ -27,6 +35,18 @@ class TaskPhase:
         self.goal = goal
         self.duration = duration
         self.moving = moving
+
+
+class Recovery(NamedTuple):
+    """From virtual time s0 the task runs on from t_join, plus an offset that decays to zero."""
+    s0: float           # virtual time at which it starts
+    duration: float     # [s] of virtual time for the offset to decay
+    offset: np.ndarray  # end-effector − path at t_join, at s0
+    t_join: float       # trajectory time of the path point closest to the end-effector
+    window: Tuple[float, float]   # trajectory times t_join was searched in
+    hold: bool          # the task waits at t_join during the merge: a straight move to it
+    cycle: int          # cycle index reported during the merge
+    name: str           # phase name reported during the merge
 
 
 class PickPlaceTrajectory:
@@ -46,8 +66,24 @@ class PickPlaceTrajectory:
         wait_drop: float,
         wait_transfer: float,
         wait_home: float,
+        home_checkpoint: bool = True,
+        recovery_speed: float = 0.2,
+        recovery_min_time: float = 1.0,
+        z_offset: float = 0.0,
+        rise_time: float = 0.0,
+        descent_from_top: bool = False,
     ) -> None:
-        home = np.asarray(home, dtype=float).copy()
+        # The task runs z_offset above `home` (the TCP when it begins), to keep away from the
+        # table: the trajectory then opens with RISE_TO_HOME, ONCE, from `home` to the shifted
+        # home, and every cycle starts and ends there (as in kuka-thales).
+        start = np.asarray(home, dtype=float).copy()
+        home = start + np.array([0.0, 0.0, float(z_offset)])
+        self.prefix = None
+        if abs(z_offset) > 1e-9:
+            if rise_time <= 0.0:
+                raise ValueError('RISE_TO_HOME needs rise_time > 0')
+            self.prefix = TaskPhase('RISE_TO_HOME', start, home.copy(), float(rise_time), True)
+        self.prefix_time = self.prefix.duration if self.prefix is not None else 0.0
 
         # fr3_link0 convention: +y = robot left, -y = robot right, +z = up
         pick = home + np.array([0.0, -lateral_offset, -down_offset])
@@ -89,6 +125,38 @@ class PickPlaceTrajectory:
         self._v_out = np.zeros(3)
         self._a_out = np.zeros(3)
 
+        # Where start_recovery may rejoin the path, per phase, as (window start, window end,
+        # name) in trajectory time within the cycle (may be one cycle ahead): from where the
+        # task stopped (start None) to the end of the move the phase belongs to (pick, place,
+        # home); inside a descent / ascent, the descent, so it is redone.
+        if recovery_speed <= 0.0 or recovery_min_time <= 0.0:
+            raise ValueError('recovery_speed and recovery_min_time must be positive')
+        self.recovery_speed = float(recovery_speed)
+        self.recovery_min_time = float(recovery_min_time)
+        self.descent_from_top = bool(descent_from_top)
+        arrivals = {'WAIT_AT_PICK': 'PICK', 'WAIT_AT_PLACE': 'PLACE'}
+        if home_checkpoint:
+            arrivals['WAIT_AT_HOME'] = 'HOME'
+        redo = {name: (f'SMALL_DESCENT_{k}', where) for k, where in ((1, 'PICK'), (2, 'PLACE'))
+                for name in (f'SMALL_DESCENT_{k}', f'WAIT_AT_DROP_{k}', f'SMALL_ASCENT_{k}')}
+        index = {phase.name: i for i, phase in enumerate(self.phases)}
+        starts = self._end_times - np.array([phase.duration for phase in self.phases])
+        n = len(self.phases)
+        self._windows: List[Tuple[float | None, float, str]] = []
+        for i, phase in enumerate(self.phases):
+            if phase.name in redo:
+                target, where = redo[phase.name]
+                j = index[target]
+                self._windows.append((float(starts[j]), float(self._end_times[j]), where))
+                continue
+            k = next(k for k in range(n) if self.phases[(i + k) % n].name in arrivals)
+            j = (i + k) % n
+            wrap = self.cycle_time if i + k >= n else 0.0
+            self._windows.append((None, float(starts[j]) + wrap, arrivals[self.phases[j].name]))
+
+        self._recovery: Recovery | None = None
+        self._offset = 0.0      # trajectory time = s + _offset after the last recovery
+
     @staticmethod
     def _minimum_jerk(u: float) -> Tuple[float, float, float]:
         u = float(np.clip(u, 0.0, 1.0))
@@ -101,33 +169,100 @@ class PickPlaceTrajectory:
         d2sigma_du2 = 60.0 * u - 180.0 * u2 + 120.0 * u3
         return sigma, dsigma_du, d2sigma_du2
 
-    def evaluate(self, t: float):
-        t = max(0.0, float(t))
+    def _move(self, start: np.ndarray, goal: np.ndarray, duration: float, local_t: float) -> None:
+        sigma, dsigma_du, d2sigma_du2 = self._minimum_jerk(local_t / duration)
+        delta = goal - start
+        self._p_out[:] = start + sigma * delta
+        self._v_out[:] = (dsigma_du / duration) * delta
+        self._a_out[:] = (d2sigma_du2 / (duration ** 2)) * delta
+
+    def _phase_at(self, t: float) -> Tuple[int, int, float]:
+        """(cycle index, phase index, time into the phase) at time t >= 0 from the first cycle's start."""
         cycle_index = int(t // self.cycle_time)
         cycle_t = t - cycle_index * self.cycle_time
-
         phase_index = int(np.searchsorted(self._end_times, cycle_t, side='right'))
         if phase_index >= len(self.phases):
             phase_index = len(self.phases) - 1
-
-        phase = self.phases[phase_index]
         phase_start_t = 0.0 if phase_index == 0 else self._end_times[phase_index - 1]
-        local_t = cycle_t - phase_start_t
+        return cycle_index, phase_index, cycle_t - phase_start_t
 
+    def evaluate(self, t: float):
+        """Reference at virtual time t, the merge of the last start_recovery included.
+
+        After a recovery only t at or after its start is meaningful.
+        """
+        t = float(t)
+        rec = self._recovery
+        merging = rec is not None and t < rec.s0 + rec.duration
+        p, v, a, name, cycle = self._task_at(rec.t_join if merging and rec.hold else max(0.0, t + self._offset))
+        if merging:
+            # The task from t_join (or held there) plus the offset, decaying with minimum jerk
+            sigma, dsigma_du, d2sigma_du2 = self._minimum_jerk((t - rec.s0) / rec.duration)
+            p += (1.0 - sigma) * rec.offset
+            v -= (dsigma_du / rec.duration) * rec.offset
+            a -= (d2sigma_du2 / rec.duration ** 2) * rec.offset
+            return p, v, a, rec.name, rec.cycle
+        return p, v, a, name, cycle
+
+    def _task_at(self, t: float):
+        """The task at trajectory time t >= 0 (prefix included), without the recovery."""
+        if t < self.prefix_time:
+            self._move(self.prefix.start, self.prefix.goal, self.prefix.duration, t)
+            return self._p_out, self._v_out, self._a_out, self.prefix.name, 0
+        cycle_index, phase_index, local_t = self._phase_at(t - self.prefix_time)
+        phase = self.phases[phase_index]
         if not phase.moving:
             np.copyto(self._p_out, phase.goal)
             self._v_out[:] = 0.0
             self._a_out[:] = 0.0
-            return self._p_out, self._v_out, self._a_out, phase.name, cycle_index
-
-        u = local_t / phase.duration
-        sigma, dsigma_du, d2sigma_du2 = self._minimum_jerk(u)
-        delta = phase.goal - phase.start
-
-        self._p_out[:] = phase.start + sigma * delta
-        self._v_out[:] = (dsigma_du / phase.duration) * delta
-        self._a_out[:] = (d2sigma_du2 / (phase.duration ** 2)) * delta
+        else:
+            self._move(phase.start, phase.goal, phase.duration, local_t)
         return self._p_out, self._v_out, self._a_out, phase.name, cycle_index
+
+    def start_recovery(self, s: float, p_from: np.ndarray) -> Recovery:
+        """From virtual time s, rejoin the task path at the point closest to p_from and run on from there.
+
+        The point is searched from where the task stopped to the end of the move it
+        was on (pick, place, home); inside a descent / ascent, on the descent, so it
+        is redone. The reference starts at p_from and is the task from that point
+        plus the offset p_from − path, which decays with minimum jerk at peak speed
+        recovery_speed (at least recovery_min_time): the arm merges back onto the
+        path while the task goes on, instead of cutting across it. Interrupted again
+        during the merge, it restarts from the new p_from in the same window.
+        With descent_from_top, inside a descent / ascent the point is the top of the
+        descent and the task waits there during the merge: a straight move up to it.
+        Returns the merge (its name is the phase reported during it).
+        """
+        s = float(s)
+        t_now = s + self._offset
+        rec = self._recovery
+        hold = False
+        if rec is not None and s < rec.s0 + rec.duration:
+            window, hold, cycle, name = rec.window, rec.hold, rec.cycle, rec.name
+        elif t_now < self.prefix_time:
+            # Interrupted on the way up: on the rise, then the first cycle
+            window, cycle, name = (t_now, self.prefix_time), 0, 'RECOVER_TO_HOME'
+        else:
+            cycle, phase_index, _ = self._phase_at(t_now - self.prefix_time)
+            lo, hi, where = self._windows[phase_index]
+            base = self.prefix_time + cycle * self.cycle_time
+            if lo is None:
+                window = tuple(sorted((t_now, base + hi)))
+            elif self.descent_from_top:
+                window, hold = (base + lo, base + lo), True
+            else:
+                window = (base + lo, base + hi)
+            name = f'RECOVER_TO_{where}'
+        # The path point closest to p_from, every 20 ms of trajectory time (the earliest of equals)
+        p_from = np.array(p_from, dtype=float)
+        times = np.append(np.arange(window[0], window[1], 0.02), window[1])
+        distances = [np.linalg.norm(self._task_at(max(0.0, t))[0] - p_from) for t in times]
+        t_join = float(times[int(np.argmin(distances))])
+        offset = p_from - self._task_at(max(0.0, t_join))[0]
+        duration = max(self.recovery_min_time, 1.875 * float(np.linalg.norm(offset)) / self.recovery_speed)
+        self._recovery = Recovery(s, duration, offset, t_join, window, hold, cycle, name)
+        self._offset = t_join - s - (duration if hold else 0.0)
+        return self._recovery
 
     def reference(self, s: float, s_dot: float, s_ddot: float):
         """Reference at virtual time s advancing at rate s_dot (chain rule on the timed trajectory).

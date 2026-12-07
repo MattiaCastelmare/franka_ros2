@@ -39,12 +39,33 @@ task_clock:
   clock_e_ok:       0.03   # [m]
   clock_e_stop:     0.10   # [m] at this tracking error the reference stops and waits
   clock_s_ddot_max: 2.0    # [1/s^2] s_dot goes 1 -> 0 in 0.5 s at most
+  # Where the task resumes after an interruption (s_dot < 0.1, needs clock_enabled):
+  #   false = where it stopped: the reference waits at the interrupted point and the arm
+  #           goes back to it, mid-descent or mid-transfer included
+  #   true  = it may skip ahead: at the stall the reference restarts from the EE and merges back
+  #           onto the task path at its point closest to the EE, searched from where it stopped
+  #           to the end of the move it was on (pick, place, home); inside a descent / ascent,
+  #           see descent_from_top. The task runs on from there while the offset EE - path
+  #           decays, so the arm never cuts across the task. Interrupted again during the
+  #           merge, it restarts from the EE in the same stretch.
+  resume_at_checkpoint: false
+  home_checkpoint:      false   # false = the stretch of the return to home goes on to the next pick
+  # Interrupted inside a descent / wait down there / ascent (the person is at pick or place):
+  #   true  = straight up to the top of the descent, then the whole descent again
+  #   false = back onto the descent at its point closest to the EE, and down from there
+  descent_from_top:     true
+  recovery_speed:       0.2    # [m/s] peak speed of the offset's decay (move_to_pick ~0.19)
+  recovery_min_time:    1.0    # [s]
 
 # Task geometry, in fr3_link0 (+y = robot left, +z = up), relative to the EE home pose
 geometry:
-  lateral_offset: 0.24   # [m] ±y of pick / place
-  down_offset:    0.08   # [m] pick / place height below home
-  drop_offset:    0.04   # [m] small descent at pick / place
+  lateral_offset: 0.28   # [m] ±y of pick / place
+  down_offset:    0.14   # [m] pick / place height below home
+  drop_offset:    0.08   # [m] small descent at pick / place
+  # [m] the whole task (home, pick, place, descents) this much above 
+  # the start pose, to keep away from the table: the commander first 
+  # rises to the shifted home (RISE_TO_HOME, move_time) and cycles there
+  z_offset:       0.15
 
 # Phase durations [s]
 timing:
@@ -73,6 +94,14 @@ sync:
   hard_reset_thr:   0.05   # [m] Cartesian error -> reset q_d = q
   soft_reset_alpha: 0.95
   cart_err_max:     0.15   # [m] clamp on the position error (<= 0 disables)
+  # [rad] clamp on the orientation error (<= 0 disables), as kuka-thales. Unclamped, a 30° tilt
+  # is pulled back at kp_rot·0.52 = 21 rad/s² against the 6 m/s² of the clamped position: the
+  # CBF, which bends the nominal as little as it can, keeps the tool orientation and dodges
+  # only by translating. Nominal e_rot < 0.5°. Paired replay, CBF alone (mpc_human_replay
+  # pd+cbf, 5 bags x 4 shifts, 0/0.05/0.10/0.20/0.40): almost always identical to unclamped;
+  # person +30 cm, 0.05 and 0.10 worst gap -10.3 -> -5.7 cm (1 bag better, 0 worse); 0.05
+  # worse at the real distance. 0.10 kept; to confirm in Gazebo / on the robot.
+  rot_err_max:      0.10
   q_des_max_error:  0.5    # [rad] |q_d - q| bound
   dq_des_max:       2.0    # [rad/s] |dq_d| bound
 
