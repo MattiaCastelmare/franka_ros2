@@ -1601,15 +1601,12 @@ $\sigma_{\max}$ be the largest singular value and $\epsilon=0.005$
 the relative threshold. Both controllers retain the directions with
 $\sigma_i>\epsilon\sigma_{\max}$.
 Let $r$ be the number of retained directions, which is the numerical rank.
-The matrices $\boldsymbol{U}_r$ and $\boldsymbol{V}_r$ contain the
-corresponding columns of $\boldsymbol{U}$ and $\boldsymbol{V}$, and
-$\boldsymbol{\Sigma}_r$ is the diagonal matrix of the retained singular
-values. The reduced task is
+The matrix $\boldsymbol{U}_r$ contains the corresponding columns of
+$\boldsymbol{U}$. The reduced task is
 \begin{equation}
     \begin{aligned}
     \boldsymbol{J}_r(\boldsymbol{q})
-        &=\boldsymbol{U}_r^T(\boldsymbol{q})\boldsymbol{J}(\boldsymbol{q})
-         =\boldsymbol{\Sigma}_r(\boldsymbol{q})\boldsymbol{V}_r^T(\boldsymbol{q}),\\
+        &=\boldsymbol{U}_r^T(\boldsymbol{q})\boldsymbol{J}(\boldsymbol{q}),\\
     \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)
         &=\boldsymbol{U}_r^T(\boldsymbol{q})
           \ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
@@ -1628,30 +1625,23 @@ tracking accuracy for smaller joint accelerations:
     +\tfrac{\lambda^2}{2}\|\boldsymbol{u}\|_2^2.
     \label{eq:singular_baseline_ls}
 \end{equation}
-In the coordinates $\boldsymbol{y}=\boldsymbol{V}_r^T\boldsymbol{u}$,
-each tracking term depends on one component $y_i$. The penalty makes
-the component orthogonal to $\boldsymbol{V}_r$ zero in the tracking
-solution. Setting the derivative of
-$\tfrac12(\sigma_i y_i-\ddot{x}_{r,i})^2+\tfrac{\lambda^2}{2}y_i^2$ to zero gives
+The DLS solution uses the matrix
 \begin{equation}
-    \begin{aligned}
-    \bigl(\sigma_i(\boldsymbol{q})^2+\lambda^2\bigr)y_i
-      &=\sigma_i(\boldsymbol{q})\ddot{x}_{r,i}(\boldsymbol{q},\dot{\boldsymbol{q}},t),\\
     \boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
-      &=\boldsymbol{V}_r(\boldsymbol{q})\diag\!\left(
-           \frac{\sigma_i(\boldsymbol{q})}{\sigma_i(\boldsymbol{q})^2+\lambda^2}\right).
-    \end{aligned}
+      =\boldsymbol{J}_r^T(\boldsymbol{q})
+       \left[
+           \boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{J}_r^T(\boldsymbol{q})
+           +\lambda^2\boldsymbol{I}_r
+       \right]^{-1}.
     \label{eq:singular_baseline_inverse}
 \end{equation}
-The posture and damping terms use the exact projector
-$\boldsymbol{N}_{B,r}=\boldsymbol{I}_7-\boldsymbol{V}_r\boldsymbol{V}_r^T$
-onto the null space of $\boldsymbol{J}_r$. It satisfies
-$\boldsymbol{J}_r\boldsymbol{N}_{B,r}=\boldsymbol{0}$ because
-$\boldsymbol{V}_r$ has orthonormal columns. Subtracting the damped inverse
-times $\boldsymbol{J}_r$ from the identity would leave a component in the
-retained directions because
-$\boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}\boldsymbol{J}_r$ scales those directions
-by $\sigma_i^2/(\sigma_i^2+\lambda^2)$.
+The posture and damping terms use the pseudoinverse of the reduced
+Jacobian to form the null-space projector
+\begin{equation}
+    \boldsymbol{N}_{B,r}(\boldsymbol{q})
+    =\boldsymbol{I}_7
+     -\boldsymbol{J}_r^{\#}(\boldsymbol{q})\boldsymbol{J}_r(\boldsymbol{q}).
+\end{equation}
 
 The joint acceleration and desired motor torque are then
 \begin{equation}
@@ -1672,48 +1662,34 @@ The joint acceleration and desired motor torque are then
 \subsection{Optimized controller}
 The optimized controller replaces the acceleration penalty in
 equation~\eqref{eq:singular_baseline_ls} with
-$\tfrac{\lambda^2}{2}\boldsymbol{u}^T\boldsymbol{M}\boldsymbol{u}$.
-With the Cholesky factorization $\boldsymbol{M}=\boldsymbol{L}\boldsymbol{L}^T$
-and the coordinates $\boldsymbol{z}=\boldsymbol{L}^T\boldsymbol{u}$,
-this penalty becomes $\tfrac{\lambda^2}{2}\|\boldsymbol{z}\|_2^2$.
-The tracking error becomes
-$\boldsymbol{A}_r\boldsymbol{z}-\ddot{\boldsymbol{x}}_r$ with
-$\boldsymbol{A}_r=\boldsymbol{J}_r\boldsymbol{L}^{-T}$.
-
-Taking the SVD
-$\boldsymbol{A}_r=\widetilde{\boldsymbol{U}}
-\widetilde{\boldsymbol{\Sigma}}\widetilde{\boldsymbol{V}}^T$
-reduces the problem to the same scalar equations as for the baseline,
-using singular values $\tilde{\sigma}_i$ and target components
-$\widetilde{\boldsymbol{U}}^T\ddot{\boldsymbol{x}}_r$. Returning to joint
-coordinates gives the inertia-weighted DLS inverse:
+$\tfrac{\lambda^2}{2}\boldsymbol{u}^T\boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}$.
+The resulting inertia-weighted DLS matrix is
 \begin{equation}
+    \begin{aligned}
     \boldsymbol{J}_{M,r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
-      =\boldsymbol{L}^{-T}(\boldsymbol{q})\widetilde{\boldsymbol{V}}(\boldsymbol{q})
-        \diag\!\left(
-        \frac{\tilde{\sigma}_i(\boldsymbol{q})}{\tilde{\sigma}_i(\boldsymbol{q})^2+\lambda^2}\right)
-        \widetilde{\boldsymbol{U}}^T(\boldsymbol{q}).
+      &={}\boldsymbol{M}^{-1}(\boldsymbol{q})\boldsymbol{J}_r^T(\boldsymbol{q})\\
+      &\quad\cdot\left[
+          \boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{M}^{-1}(\boldsymbol{q})
+          \boldsymbol{J}_r^T(\boldsymbol{q})+\lambda^2\boldsymbol{I}_r
+      \right]^{-1}.
+    \end{aligned}
     \label{eq:singular_weighted_inverse}
 \end{equation}
-In $\boldsymbol{z}$ coordinates, the null-space projector is
-$\boldsymbol{I}_7-\widetilde{\boldsymbol{V}}\widetilde{\boldsymbol{V}}^T$.
-Transforming it back gives
+The projector uses the inertia-weighted pseudoinverse
+$\boldsymbol{J}_{M,r}^{\#}(\boldsymbol{q})$ of the reduced Jacobian,
+with metric $\boldsymbol{M}(\boldsymbol{q})$,
 \begin{equation}
     \boldsymbol{N}_{M,r}(\boldsymbol{q})
-      =\boldsymbol{L}^{-T}(\boldsymbol{q})
-        \bigl(\boldsymbol{I}_7-\widetilde{\boldsymbol{V}}(\boldsymbol{q})
-                    \widetilde{\boldsymbol{V}}^T(\boldsymbol{q})\bigr)
-        \boldsymbol{L}^{T}(\boldsymbol{q}).
+      =\boldsymbol{I}_7
+       -\boldsymbol{J}_{M,r}^{\#}(\boldsymbol{q})\boldsymbol{J}_r(\boldsymbol{q}).
     \label{eq:singular_weighted_projector}
 \end{equation}
-It follows that $\boldsymbol{J}_r\boldsymbol{N}_{M,r}=\boldsymbol{0}$
+It satisfies $\boldsymbol{J}_r\boldsymbol{N}_{M,r}=\boldsymbol{0}$
 and $\boldsymbol{J}_r\boldsymbol{M}^{-1}\boldsymbol{N}_{M,r}^T=\boldsymbol{0}$.
-The first identity is used for joint damping and the second for the mass
-gradient, whose torque contribution is projected before conversion to
-joint acceleration. The tracking acceleration and null-space projector
-come from the reduced task. The mass gradient uses the full translational
-Jacobian $\boldsymbol{J}(\boldsymbol{q})$ and the wall normal. The resulting
-preferred acceleration is
+These properties place the damping and mass-gradient contributions to
+joint acceleration in the null space of the reduced task. The mass
+gradient uses the full translational Jacobian $\boldsymbol{J}(\boldsymbol{q})$
+and the wall normal. The preferred acceleration is
 \begin{equation}
     \boxed{\begin{aligned}
         \boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
@@ -1726,23 +1702,10 @@ preferred acceleration is
     \end{aligned}}
     \label{eq:singular_optimized_preference}
 \end{equation}
-The QP also uses $\boldsymbol{J}(\boldsymbol{q})$ for Cartesian tracking.
-It selects the joint acceleration from the feasible set $\mathcal{F}_k$
-defined by the joint and torque constraints in
-equation~\eqref{eq:optimized_qp}:
-\begin{equation}
-    \boxed{
-        \boldsymbol{u}_{Q,k}
-        =\underset{\boldsymbol{u}\in\mathcal{F}_k}{\operatorname{argmin}}
-          \left\{
-          \tfrac{w}{2}\|\boldsymbol{J}(\boldsymbol{q}_k)\boldsymbol{u}-\ddot{\boldsymbol{x}}_k\|_2^2
-          +\tfrac12\|\boldsymbol{u}-\boldsymbol{u}_{\mathrm{pref},k}\|_2^2
-          \right\}.
-    }
-    \label{eq:singular_optimized_law}
-\end{equation}
-The desired motor torque is $\boldsymbol{\tau}_{d,k}(\boldsymbol{u}_{Q,k})$
-from equation~\eqref{eq:optimized_torque}.
+This preference is supplied to the QP in equation~\eqref{eq:optimized_qp},
+whose Cartesian tracking term uses the full Jacobian $\boldsymbol{J}(\boldsymbol{q})$.
+The selected acceleration $\boldsymbol{u}_{Q,k}$ determines the desired
+motor torque through equation~\eqref{eq:optimized_torque}.
 
 \subsection{Tracking and force reconstruction limits}
 If a direction is discarded at a nonzero singular value, the secondary
