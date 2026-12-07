@@ -1575,15 +1575,20 @@ The controller p95 exceeded 1\,ms only in the optimized circular trial.
 The total computation p95 exceeded 1\,ms in all four trials.
 
 \clearpage
-\section{Circular tracking near a kinematic singularity}
+\section{Circular tracking from a singular configuration}
 \label{sec:singular-circle}
 
 \subsection{Simulation setup}
-Both controllers follow two laps of the same $0.04$\,m circle in the
-$x$--$z$ plane. The initial posture places the reference near the workspace
-boundary with the arm extended. The vertical wall lies at the circle
-centre's $x$ coordinate, approximately $0.589$\,m. At the first crossing
-of the wall plane, the reference velocity is normal to the wall.
+Both controllers start from the same posture, whose translational
+Jacobian has rank two, and follow two laps of a $0.04$\,m circle.
+The circle lies in a vertical plane rotated by $30^\circ$ about the
+$z$ axis relative to the nominal $x$--$z$ plane. The centre is
+$(0.477686,-0.827376,0.333000)$\,m, and the fingertip
+starts at $(0.443045,-0.847376,0.333000)$\,m.
+The vertical wall is at $x=0.495006$\,m, with normal $(-1,0,0)^T$,
+leaving about 52\,mm of initial fingertip clearance.
+The period, startup ramps, gains and contact parameters are unchanged
+from the nominal circular comparison.
 
 \subsection{Reduced Cartesian task}
 Both controllers compute the same target $\ddot{\boldsymbol{x}}$ from
@@ -1714,48 +1719,60 @@ in the null space of $\boldsymbol{J}^{\mathsf T}$ are unobservable from
 external joint torques.
 
 \subsection{Baseline and optimized results}
-The numerical rank stayed at three in all recorded samples along this
-trajectory near a singular configuration. Both controllers completed
-two laps and reached a normal speed of about $0.1256$\,m/s at first impact.
-The optimized controller used $k_m=4$.
+Both controllers completed two laps in 4.5\,s. The numerical rank is two
+in 3138 of 4499 baseline samples and 1124 of 4501 optimized samples.
+Both runs include rank-two motion before contact, but the pre-impact
+rank is two for the baseline and three for the optimized controller.
+The comparison therefore tests motion from a singular initial posture,
+with the optimized controller moving away from rank loss before impact.
 
 \begin{table}[htbp]
 \centering
 \begin{tabular}{lrrr}
 \toprule
-Trial & \shortstack{Pre-impact mass\\(kg)}
-      & \shortstack{Mass reduction\\(\%)}
-      & \shortstack{Pre-impact RMS\\error (mm)}\\
+Metric & Baseline & Optimized & Change (\%)\\
 \midrule
-Baseline & 3.460 & -- & 0.0130\\
-Optimized & 3.119 & 9.85 & 0.0181\\
+Contact onset (s) & 1.167 & 1.173 & --\\
+Pre-impact effective mass (kg) & 6.037 & 4.386 & $-27.34$\\
+Pre-impact normal velocity (m/s) & 0.09441 & 0.09261 & $-1.91$\\
+Pre-impact normal energy (mJ) & 26.907 & 18.810 & $-30.09$\\
+Peak force (N) & 32.365 & 26.045 & $-19.53$\\
+First-cycle impulse (N\,s) & 1.4756 & 0.9127 & $-38.14$\\
+Peak penetration (mm) & 1.616 & 1.299 & $-19.63$\\
+First-cycle duration (ms) & 83.68 & 59.00 & $-29.49$\\
+Pre-impact RMS error (mm) & 0.0337 & 0.4903 & --\\
 \bottomrule
 \end{tabular}
-\caption{First impact in the circular comparison near a kinematic singularity.}
+\caption{First compression--release cycle in the circular comparison
+from a singular initial posture.}
 \label{tab:singular-circle}
 \end{table}
 
-The optimized controller reduces the first-impact effective mass with a
-small increase in pre-impact tracking error (Table~\ref{tab:singular-circle}).
-The maximum estimated overlap between the hand and wall increases from
-$9.40$ to $21.8$\,mm.
+The entry speeds satisfy the 5\% comparison tolerance. Lower contact
+loads come with less accurate pre-impact tracking
+(Table~\ref{tab:singular-circle}). The recorded joint position, velocity
+and torque limits are respected, and all 4501 optimized QP updates are
+accepted. The comparison criterion is false only because the mass
+reduction remains below the 30\% target.
 
-Figures~\ref{fig:singular-baseline-collision}
-and~\ref{fig:singular-optimized-collision} show a lower peak force and
-penetration in the optimized trial.
+The first cycles end at recompression for the baseline and at detachment
+for the optimized controller (Figures~\ref{fig:singular-baseline-collision}
+and~\ref{fig:singular-optimized-collision}). The maximum estimated hand
+overlap is 21.77\,mm and 20.51\,mm, respectively. These overlaps remain
+a limitation of the model, which applies wall force only at the fingertip.
 
 \begin{figure}[p]
 \centering
 \includegraphics[width=\linewidth]{fig11_singular_baseline_collision}
-\caption{Circular baseline near a kinematic singularity, first
+\caption{Circular baseline from a singular initial posture, first
 compression--release cycle.}
 \label{fig:singular-baseline-collision}
 \end{figure}
 
 \begin{figure}[p]
 \centering
-\includegraphics[width=\linewidth]{fig13_singular_optimized_km4_collision}
-\caption{Circular optimized controller near a kinematic singularity,
+\includegraphics[width=\linewidth]{fig13_singular_optimized_collision}
+\caption{Circular optimized controller from a singular initial posture,
 first compression--release cycle.}
 \label{fig:singular-optimized-collision}
 \end{figure}
@@ -1834,16 +1851,16 @@ The observer is enabled in all listed runs.
 \item Circular optimized repeat (force reconstruction), log identifier
   \path{20261204_093200}.
 \end{itemize}
-The report figures were generated by the project's
-\texttt{plot\_run} executable. The circular
-force-reconstruction figure uses the repeat. The nominal results and
+The project's plotting code generated the report figures. The circular
+force estimate uses the repeat. The nominal results and
 timing tables use the four comparison runs.
 
 The circular comparison with singularity handling and its first-impact
-figures use the following logs in \path{runs/singular_mass_gain_20261205_xoZu/}.
+figures use the following logs in
+\path{runs/singular_equal_gains_20261207_2k6n7m14/}.
 \begin{itemize}
-\item Baseline: \path{baseline_20261205_110930.npz}
-\item Optimized: \path{km4_20261205_110811.npz}
+\item Baseline: \path{baseline_20261207_185937.npz}
+\item Optimized: \path{optimized_km2_20261207_190057.npz}
 \end{itemize}
 
 \clearpage
