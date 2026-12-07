@@ -141,7 +141,10 @@ class HumanTracker(Node):
         self.bearing_fallback = bool(config["kf_bearing_fallback"])
         self.kfs = {}
         self.last_valid_time = {}
-        
+        init_margin_m = float(config["kf_init_margin_m"])
+        init_segment_max = ([hi for _, hi in self.validator.bands] if init_margin_m > 0.0
+                            else None)
+
         for side in self.active_sides:
             self.kfs[side] = ArmKalmanFilter(
                 dt=float(config["kf_nominal_dt"]),
@@ -151,6 +154,12 @@ class HumanTracker(Node):
                 initial_velocity_std=float(config["kf_initial_velocity_std"]),
                 visibility_threshold=self.visibility_threshold,
                 mahalanobis_threshold=float(config["kf_mahalanobis_threshold"]),
+                confirm_updates=int(config["kf_confirm_updates"]),
+                init_segment_max=init_segment_max,
+                init_margin_m=max(0.0, init_margin_m),
+                init_neighbour_age_s=float(config["kf_init_neighbour_age_s"]),
+                anchor_confirmed=bool(config["kf_anchor_confirmed"]),
+                bearing_position_only=bool(config["kf_bearing_position_only"]),
             )
             self.last_valid_time[side] = np.full(4, np.nan, dtype=float)
 
@@ -516,9 +525,10 @@ class HumanTracker(Node):
                     filtered_vel[i] = np.nan
                     age[i] = -1.0
 
-            # Determine which keypoints are valid for publication
+            # Determine which keypoints are valid for publication: a tentative keypoint (fewer
+            # than kf_confirm_updates measurements since its start) is still filtered, not published
             keypoint_valid = (
-                self.kfs[side].initialized & np.all(np.isfinite(filtered_pos), axis=1)
+                self.kfs[side].confirmed & np.all(np.isfinite(filtered_pos), axis=1)
                 & (age >= 0.0) & (age <= self.max_state_age_s)
             )
             

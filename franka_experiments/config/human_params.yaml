@@ -71,6 +71,22 @@ human_tracker:
   # A keypoint only predicted (occluded, gated) is kept within validation.segment_bands max of
   # a measured neighbour: its constant velocity alone stretched the arm behind the robot
   kf_limit_segments: true
+  # Outlier handling (utils/arm_kf.py), chosen on the bag replays (replays/kf_consistency, 14/11):
+  # together -52 % of the published jumps > 30 cm, prediction error unchanged
+  # A (re)initialised keypoint is published only after this many accepted measurements: a
+  # single-frame outlier never reaches the consumers (1 = valid from its first frame)
+  kf_confirm_updates: 3
+  # A keypoint is not (re)initialised farther than validation.segment_bands max + this margin
+  # from a confirmed neighbour measured within kf_init_neighbour_age_s (on the 12/11 run,
+  # starts 1.1-1.8 m from the wrist); <= 0 disables the check
+  kf_init_margin_m: 0.15
+  kf_init_neighbour_age_s: 0.10
+  # kf_limit_segments anchors only to confirmed neighbours: a fresh outlier dragged a sound
+  # predicted wrist by 1.8 m on the 12/11 run
+  kf_anchor_confirmed: true
+  # The bearing update of a gated measurement corrects the position, not the velocity
+  # (it kicked a shoulder to 1.7 m/s on the 12/11 run)
+  kf_bearing_position_only: true
 
   # Plausibility of the 3D keypoints before the Kalman filter (utils/human_validation.py)
   validation:

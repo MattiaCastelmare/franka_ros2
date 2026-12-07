@@ -247,3 +247,142 @@ def test_process_noise_can_differ_per_keypoint():
 def test_process_noise_must_be_one_valid_value_per_keypoint(sigma_a):
     with pytest.raises(ValueError):
         ArmKalmanFilter(dt=DT, process_accel_std=sigma_a)
+
+
+# ---------------------------------------------------------------------------
+# Outlier handling: tentative keypoints, plausible starts, confirmed anchors,
+# position-only bearing updates (the 12/11 real-robot run, see human_params.yaml)
+# ---------------------------------------------------------------------------
+
+ARM = np.array([[0.0, 0.0, 0.0], [0.30, 0.0, 0.0], [0.55, 0.0, 0.0], [0.65, 0.0, 0.0]])
+NO_INDEX = np.array([True, True, True, False])
+
+
+def _step(kf, points, **kw):
+    """One step measuring the finite rows of points."""
+    seen = np.all(np.isfinite(points), axis=1)
+    return kf.step(points, np.where(seen, 1.0, 0.0), np.where(seen, 1.0, 0.0), dt=DT, **kw)
+
+
+def _arm_without_index(**kw):
+    """Shoulder, elbow and wrist settled on ARM; the index never measured."""
+    kf = ArmKalmanFilter(dt=DT, process_accel_std=3.0, measurement_std=0.03, **kw)
+    p = np.where(NO_INDEX[:, None], ARM, np.nan)
+    for _ in range(30):
+        _step(kf, p)
+    return kf
+
+
+def test_a_keypoint_is_tentative_until_confirm_updates_measurements():
+    kf = ArmKalmanFilter(dt=DT, confirm_updates=3)
+    for k in range(1, 4):
+        _step(kf, ARM)
+        assert kf.initialized.all()
+        assert kf.confirmed.all() == (k >= 3)
+    kf.reset(2)
+    _step(kf, ARM)
+    assert kf.confirmed.tolist() == [True, True, False, True]
+    # The default keeps the plain filter: confirmed from its first measurement
+    plain = ArmKalmanFilter(dt=DT)
+    _step(plain, ARM)
+    assert plain.confirmed.all()
+
+
+def test_confirm_updates_must_be_positive():
+    with pytest.raises(ValueError):
+        ArmKalmanFilter(dt=DT, confirm_updates=0)
+
+
+def test_a_start_far_from_a_fresh_confirmed_neighbour_is_refused():
+    """12/11: the index started 1.8 m from a wrist measured a frame earlier."""
+    kf = _arm_without_index(init_segment_max=MAX_LENGTHS, init_margin_m=0.15)
+    outlier = ARM.copy()
+    outlier[3] = ARM[2] + [1.8, 0.0, 0.0]
+    pos, _, measured = _step(kf, outlier)
+    assert kf.init_refused[3] and not kf.initialized[3] and not measured[3]
+    assert np.isnan(pos[3]).all()
+    assert measured[:3].all() and not kf.init_refused[:3].any()
+    # A plausible index starts as usual
+    plausible = ARM.copy()
+    plausible[3] = ARM[2] + [0.10, 0.0, 0.0]
+    _, _, measured = _step(kf, plausible)
+    assert measured[3] and kf.initialized[3] and not kf.init_refused[3]
+
+
+def test_a_stale_or_tentative_neighbour_refuses_no_start():
+    far = ARM.copy()
+    far[3] = ARM[2] + [1.8, 0.0, 0.0]
+    # The wrist unmeasured for longer than init_neighbour_age_s: it may be the wrong one
+    kf = _arm_without_index(init_segment_max=MAX_LENGTHS, init_neighbour_age_s=0.1)
+    gap = np.where(np.array([True, True, False, False])[:, None], ARM, np.nan)
+    for _ in range(4):                          # 133 ms without the wrist
+        _step(kf, gap)
+    far_only = np.where(np.array([True, True, False, True])[:, None], far, np.nan)
+    _, _, measured = _step(kf, far_only)
+    assert measured[3] and kf.initialized[3]
+    # A wrist just (re)started, still tentative, is no reference either
+    kf = _arm_without_index(init_segment_max=MAX_LENGTHS, confirm_updates=3)
+    kf.reset(2)
+    _step(kf, np.where(NO_INDEX[:, None], ARM, np.nan))   # wrist restarts, 1 update
+    _, _, measured = _step(kf, far)
+    assert measured[3] and kf.initialized[3]
+
+
+def test_init_segment_max_needs_three_lengths():
+    with pytest.raises(ValueError):
+        ArmKalmanFilter(dt=DT, init_segment_max=(0.4, 0.33))
+
+
+def _drag_wrist(anchor_confirmed):
+    """12/11: shoulder, elbow and wrist only predicted, the index just started 1.8 m from
+    the wrist: the only measured neighbour of the wrist is that outlier."""
+    kf = _arm_without_index(confirm_updates=3, anchor_confirmed=anchor_confirmed)
+    p = np.full((4, 3), np.nan)
+    p[3] = ARM[2] + [1.8, 0.0, 0.0]
+    _, _, measured = _step(kf, p)
+    assert measured.tolist() == [False, False, False, True]
+    assert kf.confirmed.tolist() == [True, True, True, False]
+    pos, _ = kf.limit_segments(measured, MAX_LENGTHS)
+    return np.linalg.norm(pos[2] - ARM[2])
+
+
+def test_limit_segments_takes_no_tentative_anchor():
+    assert _drag_wrist(anchor_confirmed=False) > 1.0      # the wrist pulled onto the outlier
+    assert _drag_wrist(anchor_confirmed=True) < 0.02      # no anchor: its own prediction
+
+
+def test_a_position_only_bearing_update_leaves_the_velocity():
+    """12/11: a bearing update kicked a shoulder to 1.7 m/s."""
+    moved = KEYPOINT + np.array([0.05, 0.0, 0.0])
+    measurement = np.tile(KEYPOINT, (4, 1))
+    measurement[2] = _behind_the_arm(moved, 4.0)
+
+    full = _settled_at_keypoint()
+    pos_full, vel_full, _ = full.step(measurement, np.ones(4), np.ones(4), dt=DT,
+                                      ray_origin=CAMERA)
+    still = ArmKalmanFilter(dt=DT, process_accel_std=3.0, measurement_std=0.03,
+                            bearing_position_only=True)
+    for _ in range(30):
+        still.step(np.tile(KEYPOINT, (4, 1)), np.ones(4), np.ones(4), dt=DT)
+    v_before = still.x[2, 3:6].copy()
+    pos, vel, measured = still.step(measurement, np.ones(4), np.ones(4), dt=DT,
+                                    ray_origin=CAMERA)
+    assert still.bearing_only[2] and not measured[2]
+    assert np.allclose(vel[2], v_before)                  # F keeps v: no correction reached it
+    assert np.linalg.norm(vel_full[2]) > 0.1              # the full update kicks it (0.25 m/s)
+    assert pos[2, 0] == pytest.approx(pos_full[2, 0], rel=0.3)   # the position still moves
+    assert pos[2, 0] > 0.01
+    P_pp, P_vv, _ = still.get_covariances()
+    assert np.all(np.linalg.eigvalsh(still.P[2]) > 0.0)   # Joseph form: still a covariance
+
+
+def test_the_shipped_tracker_config_enables_the_outlier_handling():
+    import os
+    import yaml
+    path = os.path.join(os.path.dirname(__file__), '..', 'config', 'human_params.yaml')
+    with open(path) as f:
+        cfg = yaml.safe_load(f)['human_tracker']
+    assert int(cfg['kf_confirm_updates']) >= 2
+    assert float(cfg['kf_init_margin_m']) > 0.0
+    assert 0.0 < float(cfg['kf_init_neighbour_age_s']) <= float(cfg['max_state_age_s'])
+    assert cfg['kf_anchor_confirmed'] is True and cfg['kf_bearing_position_only'] is True

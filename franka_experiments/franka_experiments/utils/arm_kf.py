@@ -52,8 +52,25 @@ class ArmKalmanFilter:
         visibility_threshold: float = 0.5,
         keypoint_names: Sequence[str] = DEFAULT_KEYPOINT_NAMES,
         mahalanobis_threshold: float = 11.34,
+        confirm_updates: int = 1,
+        init_segment_max: Sequence[float] | None = None,
+        init_margin_m: float = 0.15,
+        init_neighbour_age_s: float = 0.1,
+        anchor_confirmed: bool = False,
+        bearing_position_only: bool = False,
     ) -> None:
-        
+        """Outlier handling (the defaults keep the plain filter):
+
+        - ``confirm_updates``: a keypoint is ``confirmed`` only after this many accepted
+          measurements since its (re)initialisation; until then it is tentative.
+        - ``init_segment_max``: max length of the three segments; a keypoint is not
+          (re)initialised farther than that + ``init_margin_m`` from a confirmed neighbour
+          updated within ``init_neighbour_age_s``.
+        - ``anchor_confirmed``: limit_segments anchors only to confirmed neighbours.
+        - ``bearing_position_only``: the bearing update of a gated measurement corrects the
+          position only, never the velocity.
+        """
+
         if len(keypoint_names) != 4:
             raise ValueError("Exactly four keypoint names are required.")
         if dt <= 0.0:
@@ -102,6 +119,22 @@ class ArmKalmanFilter:
         self._ray_origin = None
         # Accepted measurements since the last (re)initialization
         self.update_count = np.zeros(self.num_keypoints, dtype=np.int64)
+        # Time since the last accepted measurement (inf when uninitialized)
+        self.since_update = np.full(self.num_keypoints, np.inf, dtype=float)
+
+        if int(confirm_updates) < 1:
+            raise ValueError("confirm_updates must be at least 1.")
+        if init_segment_max is not None and len(init_segment_max) != self.num_keypoints - 1:
+            raise ValueError("init_segment_max needs one length per segment.")
+        self.confirm_updates = int(confirm_updates)
+        self.init_segment_max = (None if init_segment_max is None
+                                 else np.asarray(init_segment_max, dtype=float))
+        self.init_margin_m = float(init_margin_m)
+        self.init_neighbour_age_s = float(init_neighbour_age_s)
+        self.anchor_confirmed = bool(anchor_confirmed)
+        self.bearing_position_only = bool(bearing_position_only)
+        # Measurements refused at initialisation (implausible against a neighbour), this step
+        self.init_refused = np.zeros(self.num_keypoints, dtype=bool)
 
         self._set_dt(float(dt))
 
@@ -144,6 +177,27 @@ class ArmKalmanFilter:
             self.P[index, 0:3, 0:3] += R_custom
         self.initialized[index] = True
         self.update_count[index] = 1
+        self.since_update[index] = 0.0
+
+    @property
+    def confirmed(self) -> np.ndarray:
+        """(4,) initialized keypoints with at least confirm_updates accepted measurements."""
+        return self.initialized & (self.update_count >= self.confirm_updates)
+
+    def _plausible_start(self, index: int, position: np.ndarray) -> bool:
+        """False if a fresh confirmed neighbour is farther than its segment can span."""
+        if self.init_segment_max is None:
+            return True
+        for neighbour in (index - 1, index + 1):
+            if not 0 <= neighbour < self.num_keypoints:
+                continue
+            if not (self.confirmed[neighbour]
+                    and self.since_update[neighbour] <= self.init_neighbour_age_s):
+                continue
+            span = self.init_segment_max[min(index, neighbour)] + self.init_margin_m
+            if np.linalg.norm(position - self.x[neighbour, 0:3]) > span:
+                return False
+        return True
 
     def _predict_keypoint(self, index: int) -> None:
         if not self.initialized[index]:
@@ -151,10 +205,14 @@ class ArmKalmanFilter:
 
         self.x[index] = self.F @ self.x[index]
         self.P[index] = self.F @ self.P[index] @ self.F.T + self.Q[index]
+        self.since_update[index] += self.dt
 
     def _update_keypoint(self, index: int, position: np.ndarray, R_custom: np.ndarray | None = None) -> bool:
         """Execute the update and return True if the measurement is accepted, False if rejected by the gate."""
         if not self.initialized[index]:
+            if not self._plausible_start(index, position):
+                self.init_refused[index] = True
+                return False
             self._initialize_keypoint(index, position, R_custom)
             return True
         R = self.R if R_custom is None else R_custom
@@ -178,14 +236,19 @@ class ArmKalmanFilter:
 
         self._correct(index, self.H, innovation, innovation_covariance, R)
         self.update_count[index] += 1
+        self.since_update[index] = 0.0
 
         return True
 
     def _correct(self, index: int, H: np.ndarray, innovation: np.ndarray,
-                 innovation_covariance: np.ndarray, R: np.ndarray) -> None:
+                 innovation_covariance: np.ndarray, R: np.ndarray,
+                 position_only: bool = False) -> None:
         # K = P H^T S^-1, computed without explicitly inverting S
         PHt = self.P[index] @ H.T
         kalman_gain = np.linalg.solve(innovation_covariance.T, PHt.T).T
+        if position_only:
+            # Suboptimal gain, still a valid update: the Joseph form below holds for any K
+            kalman_gain[3:6] = 0.0
 
         self.x[index] = self.x[index] + kalman_gain @ innovation
 
@@ -220,7 +283,8 @@ class ArmKalmanFilter:
         nis = float(innovation @ np.linalg.solve(innovation_covariance, innovation))
         if nis > self.bearing_threshold:
             return False
-        self._correct(index, H, innovation, innovation_covariance, R_across)
+        self._correct(index, H, innovation, innovation_covariance, R_across,
+                      position_only=self.bearing_position_only)
         return True
 
     def step(
@@ -286,6 +350,7 @@ class ArmKalmanFilter:
         self.nis.fill(np.nan)
         self.gated.fill(False)
         self.bearing_only.fill(False)
+        self.init_refused.fill(False)
         self._ray_origin = None if ray_origin is None else np.asarray(ray_origin, dtype=float)
 
         finite_measurement = np.all(np.isfinite(positions_array), axis=1)
@@ -332,10 +397,16 @@ class ArmKalmanFilter:
         bound: as long as the true keypoint lies inside the ball (max_lengths are
         anthropometric maxima), the projection onto that convex set never moves the estimate
         away from it. Removing the stretching velocity has no such guarantee.
+
+        With anchor_confirmed, a tentative neighbour (just (re)initialised, possibly on an
+        outlier) is no anchor: it would drag a sound keypoint onto the outlier.
         """
+        anchors = np.asarray(measured, dtype=bool)
+        if self.anchor_confirmed:
+            anchors = anchors & self.confirmed
         for index in np.flatnonzero(self.initialized & ~np.asarray(measured, dtype=bool)):
             for neighbour in (index - 1, index + 1):
-                if not 0 <= neighbour < self.num_keypoints or not measured[neighbour]:
+                if not 0 <= neighbour < self.num_keypoints or not anchors[neighbour]:
                     continue
                 offset = self.x[index, 0:3] - self.x[neighbour, 0:3]
                 length = float(np.linalg.norm(offset))
@@ -398,3 +469,4 @@ class ArmKalmanFilter:
             self.P[index] = 0.0
             self.initialized[index] = False
             self.update_count[index] = 0
+            self.since_update[index] = np.inf
