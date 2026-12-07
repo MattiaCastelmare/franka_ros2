@@ -17,7 +17,8 @@ real:=true  (default)  franka bringup (driver + broadcasters) + RT pinning + RVi
                        (+ RealSense driver with control_mode:=cbf or human:=true)
 real:=false            Gazebo + robot_state_publisher + joint_state_publisher +
                        clock bridge + RViz, all under the same namespace as the
-                       real robot so every node sees the same topics.
+                       real robot so every node sees the same topics
+                       (gui:=false: Gazebo server only, no RViz).
                        (+ with human:=true, camera topics of human_bag replayed on
                         Gazebo's clock; default /bags/cbf_final, human_bag:='' = none)
 
@@ -225,7 +226,7 @@ def _simulation_actions(p, controllers_yaml, cm_name):
     actions = []
     ns = p['namespace']
 
-    # ── Gazebo (GUI + physics) ──────────────────────────────────────────────
+    # ── Gazebo (GUI + physics; gui:=false = the server only) ─────────────────
     actions.append(SetEnvironmentVariable(
         'GZ_SIM_RESOURCE_PATH',
         os.path.dirname(get_package_share_directory('franka_description')),
@@ -234,7 +235,7 @@ def _simulation_actions(p, controllers_yaml, cm_name):
         PythonLaunchDescriptionSource(os.path.join(
             get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py',
         )),
-        launch_arguments={'gz_args': 'empty.sdf -r'}.items(),
+        launch_arguments={'gz_args': 'empty.sdf -r' + ('' if _as_bool(p['gui']) else ' -s')}.items(),
     ))
     actions.append(Node(
         package='ros_gz_bridge', executable='parameter_bridge', name='clock_bridge',
@@ -298,7 +299,8 @@ def _simulation_actions(p, controllers_yaml, cm_name):
         target_action=torque_spawner,
         on_exit=[TimerAction(period=2.0, actions=_commander_nodes(p, True))])))
 
-    actions.append(TimerAction(period=3.0, actions=[_rviz_node(p, True)]))
+    if _as_bool(p['gui']):
+        actions.append(TimerAction(period=3.0, actions=[_rviz_node(p, True)]))
 
     actions += [_logger_node(p, True), _visualizer_node(True)]
     if _as_bool(p['human']):
@@ -457,7 +459,11 @@ def _commander_nodes(p, use_sim_time):
         output='screen',
         additional_env=_SINGLE_THREAD_BLAS,
         # With the MPC it is only the task: preview, phase, clock, no q̈
-        parameters=[{'use_sim_time': use_sim_time, 'reference_only': mpc}],
+        parameters=[{'use_sim_time': use_sim_time, 'reference_only': mpc,
+                     **({'resume_at_checkpoint': _as_bool(p['resume_at_checkpoint'])}
+                        if p['resume_at_checkpoint'] else {}),
+                     **({'clock_enabled': _as_bool(p['task_clock'])} if p['task_clock'] else {}),
+                     **({'z_offset': float(p['task_z_offset'])} if p['task_z_offset'] else {})}],
     )]
     if mpc:
         nodes.append(Node(
@@ -468,7 +474,12 @@ def _commander_nodes(p, use_sim_time):
             output='screen',
             additional_env=_SINGLE_THREAD_BLAS,
             parameters=[{'use_sim_time': use_sim_time,
-                         **({'human_mode': p['mpc_human_mode']} if p['mpc_human_mode'] else {})}],
+                         **({'human_mode': p['mpc_human_mode']} if p['mpc_human_mode'] else {}),
+                         **({'margin_mode': p['mpc_margin_mode']} if p['mpc_margin_mode'] else {}),
+                         **({'n_branches': int(p['mpc_branches'])} if p['mpc_branches'] else {}),
+                         **({'branch_step': int(p['mpc_branch_step'])} if p['mpc_branch_step'] else {}),
+                         **({'forecast_model': p['mpc_forecast_model']} if p['mpc_forecast_model'] else {}),
+                         **({'transit_scale': float(p['mpc_transit_scale'])} if p['mpc_transit_scale'] else {})}],
         ))
     return nodes
 
@@ -532,6 +543,7 @@ def _launch_all(context):
         'control_mode': LaunchConfiguration('control_mode').perform(context).strip().lower(),
         'human': LaunchConfiguration('human').perform(context),
         'human_bag': LaunchConfiguration('human_bag').perform(context).strip(),
+        'gui': LaunchConfiguration('gui').perform(context),
         'obstacle_velocity_source': LaunchConfiguration('obstacle_velocity_source').perform(context),
         'vobs_in_hdot': LaunchConfiguration('vobs_in_hdot').perform(context),
         'human_prediction': LaunchConfiguration('human_prediction').perform(context).strip(),
@@ -541,6 +553,14 @@ def _launch_all(context):
         'run_name': LaunchConfiguration('run_name').perform(context),
         'commander': LaunchConfiguration('commander').perform(context).strip().lower(),
         'mpc_human_mode': LaunchConfiguration('mpc_human_mode').perform(context).strip().lower(),
+        'mpc_margin_mode': LaunchConfiguration('mpc_margin_mode').perform(context).strip().lower(),
+        'mpc_branches': LaunchConfiguration('mpc_branches').perform(context).strip(),
+        'mpc_branch_step': LaunchConfiguration('mpc_branch_step').perform(context).strip(),
+        'mpc_forecast_model': LaunchConfiguration('mpc_forecast_model').perform(context).strip(),
+        'mpc_transit_scale': LaunchConfiguration('mpc_transit_scale').perform(context).strip(),
+        'resume_at_checkpoint': LaunchConfiguration('resume_at_checkpoint').perform(context).strip().lower(),
+        'task_clock': LaunchConfiguration('task_clock').perform(context).strip().lower(),
+        'task_z_offset': LaunchConfiguration('task_z_offset').perform(context).strip(),
     }
     if p['control_mode'] not in _CONTROL_MODES:
         raise RuntimeError(f"control_mode must be one of {_CONTROL_MODES}, got '{p['control_mode']}'")
@@ -614,10 +634,59 @@ def generate_launch_description():
                             'its task preview (the pick & place node runs with reference_only)'
             ),
             DeclareLaunchArgument(
+                'resume_at_checkpoint',
+                default_value='',
+                description="pick & place task after an interruption: true = merge back onto the task at its "
+                            "point closest to the EE, before the next pick / place / home; false = back where "
+                            "it stopped; '' = pick_place.yaml"
+            ),
+            DeclareLaunchArgument(
+                'task_clock',
+                default_value='',
+                description="pick & place task clock: true = the task waits for the arm, false = it runs "
+                            "on time and a skipped operation is retried next cycle; '' = pick_place.yaml"
+            ),
+            DeclareLaunchArgument(
+                'task_z_offset',
+                default_value='',
+                description="[m] the whole pick & place task this much above the start pose (away from "
+                            "the table; RISE_TO_HOME first); '' = pick_place.yaml"
+            ),
+            DeclareLaunchArgument(
                 'mpc_human_mode',
                 default_value='',
                 description="mpc_commander human_mode: prediction (CV forecast in the human rows) | "
-                            "static (arm frozen, ablation); '' = mpc.yaml"
+                            "static (arm frozen, ablation) | learned (trained forecast); '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_margin_mode',
+                default_value='',
+                description="mpc_commander margin_mode: sigma (from the Kalman covariance) | "
+                            "conformal (calibrated online); '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_branches',
+                default_value='',
+                description="mpc_commander n_branches: modes of the learned forecast the plan answers for "
+                            "(mpc_human_mode:=learned); '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_branch_step',
+                default_value='',
+                description="mpc_commander branch_step: inputs common to the branches, 10 = one plan answering "
+                            "for every mode; '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_forecast_model',
+                default_value='',
+                description="mpc_commander forecast_model: file in config/ or absolute path (arm_forecast.npz: 3 modes, "
+                            "arm_forecast_1mode.npz: 1 mode); '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'mpc_transit_scale',
+                default_value='',
+                description="mpc_commander transit_scale: w_position times this where the task moves, full "
+                            "where it stops (pick, place, home); 1 = the same at every step; '' = mpc.yaml"
             ),
             DeclareLaunchArgument(
                 'human',
@@ -671,6 +740,11 @@ def generate_launch_description():
                 'run_name',
                 default_value=time.strftime('%Y%m%d_%H%M%S'),
                 description='human_logging output folder experiment_logs/<control_mode>/<run_name>'
+            ),
+            DeclareLaunchArgument(
+                'gui',
+                default_value='true',
+                description='real:=false: false = Gazebo server only and no RViz (headless batch runs)'
             ),
             DeclareLaunchArgument(
                 'rosbag_record',
