@@ -1,4 +1,4 @@
-"""Shared student utility for directional mass and projected gradient torque.
+"""Directional effective mass and its analytical joint gradient.
 
 The position Jacobian and its analytical time variation use world-aligned
 axes at the controlled point, as does the fixed direction ``normal``.
@@ -60,20 +60,3 @@ class DirectionalMassObjective:
         C = self.robot.coriolis_matrix(q, x)
         gradient = -2.0 * mass**2 * (Jdot.T @ self.normal - C.T @ x)
         return mass, gradient
-
-
-def projected_mass_torque(M, J, gradient, gain):
-    """Return the mass-gradient torque [N m] in the dynamic task null space.
-
-    ``J`` is the task Jacobian and ``M`` the joint inertia matrix. ``gradient``
-    is in kg/rad, so ``gain`` is in N m rad/kg. For positive-definite ``M``
-    and full-row-rank ``J``, the exact solves give ``J M^-1 tau_mass = 0``.
-    No inverse damping, joint-limit objective or gradient scaling is added.
-    """
-    M = np.asarray(M, dtype=float)
-    J = np.asarray(J, dtype=float)
-    gradient = np.asarray(gradient, dtype=float)
-    B = np.linalg.solve(M, J.T)
-    Jbar_T = np.linalg.solve(J @ B, B.T)
-    N_tau = np.eye(M.shape[0]) - J.T @ Jbar_T
-    return -float(gain) * (N_tau @ gradient)

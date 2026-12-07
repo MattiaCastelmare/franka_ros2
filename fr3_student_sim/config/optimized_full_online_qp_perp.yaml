@@ -1,6 +1,5 @@
 # Controller: fr3_sim/controllers/optimized_full_online_qp_perp.py
-# Same Cartesian feedback and mass gradient in one QP with joint braking bounds.
-# Mass descent uses only the online analytical gradient: no offline q_posture_ref.
+# Cartesian feedback and online mass descent with discrete joint and torque limits.
 initial_q: [0.0, -0.1517, 0.0, -2.6105, 0.0, 4.0295, 0.785]
 
 approach:
@@ -13,23 +12,21 @@ approach:
 tracking:
   kp_position: 100.0                # [1/s^2] same Cartesian position-error gain as baseline_perp
   kd_position: 20.0                 # [1/s] same Cartesian velocity-error gain as baseline_perp
-  nullspace_damping: 12.0           # [1/s] mass-priority tuning before contact at ~0.35 s; see README
+  nullspace_damping: 12.0           # [1/s] secondary damping before nominal contact at ~0.35 s
   qp_weight: 1000               # relative tracking weight in the single QP
   startup_ramp_duration: 0.1        # [s] online mass-gradient ramp; complete before nominal contact (~0.35 s)
 
 mass_minimization:
-  gain: 4.0                         # [N m rad/kg] online mass-priority tuning; see README and runs report
+  gain: 4.0                         # [N m rad/kg] online mass-gradient gain
   direction: [-1.0, 0.0, 0.0]       # fixed world direction; parallel to current wall normal
 
 safety:
-  joint_limit_method: discrete      # braking = barrier bounds; discrete = next step with stopping distance
-  position_margin: 0.06            # [rad] operational margin for both methods; simulator stop at 0.05
-  discrete_braking_deceleration: [9, 8, 8, 15, 10, 23, 46]  # [rad/s^2] used only by discrete
+  joint_limit_method: discrete      # next-sample limits with stopping distance
+  position_margin: 0.06            # [rad] operational margin; simulator stop at 0.05
+  discrete_braking_deceleration: [9, 8, 8, 15, 10, 23, 46]  # [rad/s^2] assumed stopping deceleration
   discrete_position_reserve: 0.001  # [rad] allowance for nominal prediction error
   velocity_max: [2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26]  # [rad/s]
   torque_max: [87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0]    # [N m], command AND nominal motor incl. g
-  position_barrier_rate: 6.0        # [1/s] used only by braking
-  velocity_barrier_rate: 60.0       # [1/s] used only by braking
 
 qp:
   eps_abs: 1.0e-6

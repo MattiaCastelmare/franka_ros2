@@ -1,8 +1,4 @@
-"""Weighted acceleration QP with shared hard joint/torque validation.
-
-OSQP setup, numeric updates, persistent warm starts and acceptance checks are
-shared with historical solvers without importing their implementations.
-"""
+"""Weighted acceleration QP with hard joint and torque validation."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -91,7 +87,7 @@ class _ConstrainedAccelerationQP:
             values['warm_start'] = True
         values['verbose'] = False
         self.settings = values
-        self._primary = None
+        self._solver = None
         self._P_pattern = sparse.triu(np.ones((self.n, self.n)), format='csc')
         self._P_rows = self._P_pattern.indices
         self._P_columns = np.repeat(np.arange(self.n), np.diff(self._P_pattern.indptr))
@@ -107,14 +103,14 @@ class _ConstrainedAccelerationQP:
         result.data[:] = values[self._P_rows, self._P_columns]
         return result
 
-    def _run(self, level, P, linear, A, lower, upper):
+    def _run(self, P, linear, A, lower, upper):
         started = perf_counter()
-        solver = getattr(self, '_' + level)
+        solver = self._solver
         if solver is None:
             solver = osqp.OSQP()
             solver.setup(P=self._hessian(P), q=linear, A=self._matrix(A),
                          l=lower, u=upper, **self.settings)
-            setattr(self, '_' + level, solver)
+            self._solver = solver
         else:
             solver.update(Px=P[self._P_rows, self._P_columns], q=linear,
                           Ax=A.ravel(order='F'), l=lower, u=upper)
@@ -135,7 +131,7 @@ class _ConstrainedAccelerationQP:
     def _solve_qp(self, P, linear, M, c, lower, upper, torque_limits, A, l, u,
                   *, description='QP'):
         try:
-            result, milliseconds = self._run('primary', P, linear, A, l, u)
+            result, milliseconds = self._run(P, linear, A, l, u)
         except Exception as exc:
             raise QPInfeasibleError(f'{description} solver failed: {exc}') from exc
         violation = self._violation(result.x, M, c, lower, upper, torque_limits)

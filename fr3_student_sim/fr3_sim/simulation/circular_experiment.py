@@ -5,8 +5,11 @@ from pathlib import Path
 import yaml
 
 
-def resolve_circular_experiment(task, wall):
+def resolve_circular_experiment(task, wall, experiment=None):
     """Apply the singular experiment's shared pose, geometry and SVD settings."""
+    if experiment:
+        task = deepcopy(task)
+        task.setdefault('circle', {})['experiment'] = experiment
     experiment = task.get('circle', {}).get('experiment', 'normal')
     if experiment not in ('normal', 'singular'):
         raise ValueError('circle.experiment must be normal or singular')

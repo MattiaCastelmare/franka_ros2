@@ -6,8 +6,7 @@
 
 ``controller`` selects baseline.py, baseline_perp.py,
 optimized_full_online_qp_perp.py, optimized_full_online_qp_circular.py
-or an absolute custom Python file. Legacy controller
-selectors remain aliases. When a run ends (duration, ``done``, safety
+or an absolute custom Python file. When a run ends (duration, ``done``, safety
 stop) the log is saved in ``log_dir`` and everything shuts down.
 """
 import math
@@ -38,6 +37,7 @@ ARGS = {
                                   '"none" = only the robot, commanded from the terminal'),
     'task_config': ('', 'Task YAML passed to the controller as self.params '
                         '(empty = matching controller YAML)'),
+    'circle_experiment': ('', 'Circular experiment: normal or singular (empty = task YAML)'),
     'wall_config': ('', 'Wall YAML (empty = config/wall.yaml)'),
     'wall': ('true', 'Enable the virtual wall'),
     'observer': ('true', 'Enable the momentum observer and log collision detections'),
@@ -49,8 +49,7 @@ ARGS = {
     'gui': ('true', 'Open the Gazebo window'),
     'log_dir': ('', 'Where the .npz logs go (empty = runs/ in the fr3_student_sim source folder)'),
     'run_name': ('', 'Prefix of the log file (empty = controller name)'),
-    'real_time_factor': ('0.5', 'Gazebo speed vs wall clock. 0.5 leaves the Python controller '
-                                'time to run at 1 kHz; raise it only for light controllers'),
+    'real_time_factor': ('0.20', 'Requested simulation speed relative to wall clock'),
     # realism (all off by default: the plant is then exactly the students' model)
     'joint_friction': ('false', "Keep franka_description's joint friction/damping in Gazebo "
                                 '(the model does not know it: ~0.3 N m unmodelled torque)'),
@@ -149,7 +148,10 @@ def _launch(context):
         task = yaml.safe_load(f) or {}
     with open(wall_cfg) as f:
         wall = yaml.safe_load(f) or {}
-    task, wall = resolve_circular_experiment(task, wall)
+    if a['circle_experiment'] and os.path.basename(controller) not in (
+            'baseline.py', 'optimized_full_online_qp_circular.py'):
+        raise ValueError('circle_experiment applies only to the circular controllers')
+    task, wall = resolve_circular_experiment(task, wall, experiment=a['circle_experiment'])
     duration = float(a['duration'] or 20.0)
     if not a['duration'] and os.path.basename(controller) in ('baseline.py', 'optimized_full_online_qp_circular.py'):
         circle = task.get('circle', {})
@@ -208,6 +210,7 @@ def _launch(context):
                      'seed': int(a['seed']), 'mass_error': float(a['mass_error']),
                      'joint_friction': on('joint_friction'),
                      'task_config': task_cfg, 'wall_config': wall_cfg,
+                     'circle_experiment': a['circle_experiment'],
                      'wall_enabled': on('wall'),
                      'observer_enabled': on('observer'), 'observer_config': observer_cfg,
                      'stop_at_detachment': on('stop_at_detachment'), 'duration': duration,
