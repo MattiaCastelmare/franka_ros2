@@ -290,6 +290,39 @@ RUN apt-get update \
  && chown -R ${USERNAME}:${USERNAME} /ros2_ws
 
 # ============================================================================
+# RTMW whole-body pose (human_tracker pose_model: rtmw, utils/rtmw_pose.py; from kuka-thales,
+# scripts/install_rtmw.sh there).
+#
+# onnxruntime-gpu 1.23.2 with its CUDA 12 / cuDNN 9 libraries (pip wheels: no system CUDA, the GPU
+# comes from the nvidia runtime at run time) and rtmlib 0.0.16, in /opt/rtmw/site-packages, OUT of the
+# user's site-packages: the CPU onnxruntime of franka_sim and the numpy 1.26 / protobuf < 5 of
+# MediaPipe stay as they are for every other node; human_tracker puts this folder first on its own
+# sys.path only with pose_model rtmw. The dependencies pip --target brings that the image already has
+# are removed (they would shadow them in the tracker). The ONNX models (YOLOX-tiny person boxes,
+# RTMW-m 256x192, 133 keypoints) in /opt/rtmw/checkpoints. ~3.3 GB. Last layer: adding it rebuilds
+# nothing above.
+# ============================================================================
+ARG RTMW_DIR=/opt/rtmw
+RUN SP=${RTMW_DIR}/site-packages \
+ && mkdir -p "$SP" ${RTMW_DIR}/checkpoints \
+ && python3 -m pip install --no-cache-dir --target "$SP" "onnxruntime-gpu[cuda,cudnn]==1.23.2" \
+ && python3 -m pip install --no-cache-dir --no-deps --target "$SP" "rtmlib==0.0.16" \
+ && rm -rf "$SP"/numpy "$SP"/numpy.libs "$SP"/numpy-*.dist-info "$SP"/google "$SP"/protobuf-*.dist-info \
+           "$SP"/packaging "$SP"/packaging-*.dist-info "$SP"/flatbuffers "$SP"/flatbuffers-*.dist-info \
+           "$SP"/bin \
+ && XDG_CACHE_HOME=/tmp/rtmw_cache PYTHONPATH=$SP:/home/${USERNAME}/.local/lib/python3.10/site-packages python3 -c "\
+import os, shutil; \
+from rtmlib.tools.file import download_checkpoint; \
+urls = ('https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/yolox_tiny_8xb8-300e_humanart-6f3252f9.zip', \
+        'https://download.openmmlab.com/mmpose/v1/projects/rtmw/onnx_sdk/rtmw-dw-l-m_simcc-cocktail14_270e-256x192_20231122.zip'); \
+[shutil.copy(p, os.path.join('${RTMW_DIR}/checkpoints', os.path.basename(p))) for p in map(download_checkpoint, urls)]" \
+ && rm -rf /tmp/rtmw_cache \
+ && ls ${RTMW_DIR}/checkpoints \
+ && PYTHONPATH=$SP:/home/${USERNAME}/.local/lib/python3.10/site-packages python3 -c "import onnxruntime as o, rtmlib; \
+print('onnxruntime', o.__version__, o.get_available_providers(), '<-', o.__file__)" \
+ && chown -R ${USERNAME}:${USERNAME} ${RTMW_DIR}
+
+# ============================================================================
 # Runtime
 # ============================================================================
 USER ${USERNAME}
