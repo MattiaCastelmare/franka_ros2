@@ -251,6 +251,11 @@ class ArmMeasurer:
         self.depth_std_m = float(depth_std_m)
         self.depth_std_quad = float(depth_std_quad)
         self.intrinsics = None   # (fx, fy, cx, cy)
+        # > 0: an index whose own depth is farther than the wrist's by more than this reads the
+        # scene through a gap between the fingers (a hand spans <= 0.20 m): it takes the wrist's
+        # depth, as a borrowed one. Set by human_tracker for RTMW, whose index is the fingertip:
+        # +0.25 m beyond the wrist in 10 % of its frames on the bags, 2.3 % for MediaPipe's knuckle
+        self.index_gap_m = 0.0
 
     def set_intrinsics(self, fx, fy, cx, cy):
         self.intrinsics = (float(fx), float(fy), float(cx), float(cy))
@@ -295,7 +300,11 @@ class ArmMeasurer:
             return positions, depths, measurement_covs, borrowed_depth
 
         rotation, translation = camera_tf
-        valid_depths = own_depths[own_depths > 0.0]
+        # Index (3) read through a gap between the fingers: the wrist's (2) depth (index_gap_m)
+        through_gap = (self.index_gap_m > 0.0 and len(own_depths) == 4 and own_depths[2] > 0.0
+                       and own_depths[3] - own_depths[2] > self.index_gap_m)
+        valid_depths = np.delete(own_depths, 3) if through_gap else own_depths
+        valid_depths = valid_depths[valid_depths > 0.0]
         fallback_depth = None
         if self.fallback_depth_std_m > 0.0 and len(valid_depths) >= 2:
             ref_median = float(np.median(valid_depths))
@@ -304,8 +313,11 @@ class ArmMeasurer:
                 fallback_depth = float(np.median(consistent))
 
         for i, (u, v) in pixels.items():
-            borrowed = own_depths[i] <= 0.0
-            d = fallback_depth if borrowed else own_depths[i]
+            if i == 3 and through_gap:
+                borrowed, d = True, float(own_depths[2])
+            else:
+                borrowed = own_depths[i] <= 0.0
+                d = fallback_depth if borrowed else own_depths[i]
             if d is None:
                 continue
 

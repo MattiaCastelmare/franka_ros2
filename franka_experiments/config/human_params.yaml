@@ -12,7 +12,38 @@ human_tracker:
   prediction_topic: /human/arm_prediction
   landmarks_2d_topic: /human/arm_landmarks_2d
 
-  # MediaPipe and RGB-D
+  # Pose model (7/12/2026, from kuka-thales): rtmw = RTMW whole-body on the GPU (utils/rtmw_pose.py, in the
+  # image's /opt/rtmw): the "index" keypoint is the index FINGERTIP and the wrist the hand model's; mediapipe =
+  # MediaPipe Pose (CPU), index on the knuckles, 9.2 cm (p50) short of the fingertip. KUKA robot 3/12/2026,
+  # MPC pick & place: latency 44 vs 72 ms, hand jumps > 10 cm 5 vs 12 /min, no skeleton on the background.
+  # Without a GPU or the runtime the tracker falls back to mediapipe (error in its log). easy_torque
+  # human_pose_model:= overrides it
+  pose_model: rtmw
+  rtmw:
+    env_dir: /opt/rtmw         # onnxruntime-gpu + rtmlib + the ONNX models (Dockerfile, RTMW layer)
+    det_every: 10              # person detector (YOLOX-tiny) every n frames, boxes from the keypoints between
+    min_human: 0.5             # face + hand score to take a new person (the robot stays below)
+    max_people: 3              # poses per frame at most (~5.5 ms each on an RTX 5080, CUDA)
+    reject_frames: 0           # after a re-detection keep the old place out this long (0: as MediaPipe)
+    hand_point: index_tip      # index_tip | index_mcp (the knuckle, as MediaPipe: ablation)
+    wrist: hand                # hand (hand model's wrist) | body (COCO wrist)
+    # visibility = (score - low) / (high - low): RTMW keeps 0.5-0.8 on occluded joints (KUKA bags: p50 0.66
+    # where MediaPipe gives < 0.3), 0.74-0.89 (p10-p50) on visible ones. With 0.4 the tracker's
+    # visibility_threshold 0.40 keeps a score >= 0.6
+    score_low: 0.4
+    score_high: 0.9
+    # The fingertip's depth patch reads the scene between the fingers: farther than the wrist's by more than
+    # this (a hand spans <= 0.20 m) it takes the wrist's depth, as borrowed (0 = off)
+    index_gap_m: 0.25
+    # TensorRT FP16: NOT in the image (onnxruntime would fall back to the CPU, ~49 ms a frame): keep false
+    tensorrt: false
+    cpu_threads: 2
+    # Person detector (every det_every frames): cpu (default) or cuda. On CUDA the NonMaxSuppression in its graph
+    # takes ~142 ms (RTX 5080 Laptop, onnxruntime-gpu 1.23.2): on the CPU ~20-35 ms with det_threads 4
+    det_device: cpu
+    det_threads: 4
+
+  # MediaPipe (pose_model: mediapipe) and RGB-D
   model_complexity: 1
   min_detection_confidence: 0.40
   min_tracking_confidence: 0.30

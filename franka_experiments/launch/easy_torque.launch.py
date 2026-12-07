@@ -500,7 +500,9 @@ def _human_nodes(p, use_sim_time):
     return [
         LogInfo(msg=f'[easy_torque] human perception: tracker, distance → {_HUMAN_PER_LINK_TOPIC}'),
         camera_tf,
-        human_node('human_tracker', 'human_tracker'),
+        # pose_model: rtmw (GPU, index on the fingertip) | mediapipe; '' = human_params.yaml (rtmw)
+        human_node('human_tracker', 'human_tracker',
+                   {'pose_model': p['human_pose_model']} if p['human_pose_model'] else None),
         human_node('human_distance', 'human_distance', {'joint_state_topic': _FAST_JOINT_STATES}),
     ]
 
@@ -667,6 +669,7 @@ def _launch_all(context):
         'mpc_branch_step': LaunchConfiguration('mpc_branch_step').perform(context).strip(),
         'mpc_forecast_model': LaunchConfiguration('mpc_forecast_model').perform(context).strip(),
         'mpc_transit_scale': LaunchConfiguration('mpc_transit_scale').perform(context).strip(),
+        'human_pose_model': LaunchConfiguration('human_pose_model').perform(context).strip().lower(),
         'mpc_profile': LaunchConfiguration('mpc_profile').perform(context).strip().lower() or 'full',
         'mpc_fast_hz': LaunchConfiguration('mpc_fast_hz').perform(context).strip(),
         'mpc_build_hz': LaunchConfiguration('mpc_build_hz').perform(context).strip(),
@@ -826,6 +829,12 @@ def generate_launch_description():
                 default_value='',
                 description="mpc_commander transit_scale: w_position times this where the task moves, full "
                             "where it stops (pick, place, home); 1 = the same at every step; '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'human_pose_model',
+                default_value='',
+                description="human_tracker pose model: rtmw (RTMW on the GPU, index on the fingertip) | "
+                            "mediapipe (MediaPipe Pose, CPU); '' = human_params.yaml (rtmw)"
             ),
             DeclareLaunchArgument(
                 'mpc_profile',

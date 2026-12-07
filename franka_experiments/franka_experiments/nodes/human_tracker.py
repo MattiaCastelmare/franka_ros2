@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Human-arm tracking node.
 
-RGB-D -> MediaPipe -> 3D keypoints in fr3_link0 -> Kalman filter
+RGB-D -> RTMW (GPU) or MediaPipe Pose (pose_model) -> 3D keypoints in fr3_link0 -> Kalman filter
 -> current arm state and constant-velocity prediction.
 
 Distances, controllers and visualization are intentionally kept outside this
@@ -129,11 +129,34 @@ class HumanTracker(Node):
         self.R_camera_to_base = None
         self.t_camera_to_base = None
 
-        # MediaPipe pose estimation, made to detect again when it tracks something not a person
+        # Pose model: RTMW whole-body on the GPU (utils/rtmw_pose.py, the image's /opt/rtmw; its index
+        # is the fingertip) or MediaPipe Pose (CPU, index on the knuckles); the pose_model ROS parameter
+        # overrides the yaml. Either is made to detect again when it tracks something not a person
+        self.pose_model = (str(self.declare_parameter("pose_model", "").value).strip().lower()
+                           or str(config.get("pose_model", "mediapipe")).lower())
+        if self.pose_model not in ("mediapipe", "rtmw"):
+            raise ValueError("pose_model must be 'mediapipe' or 'rtmw'.")
         model_complexity = int(np.clip(config["model_complexity"], 0, 2))
-        self.pose = create_pose(model_complexity, config["min_detection_confidence"],
-                                config["min_tracking_confidence"],
-                                smooth_landmarks=bool(config["smooth_landmarks"]))
+        if self.pose_model == "rtmw":
+            rtmw = dict(config.get("rtmw", {}))
+            index_gap_m = float(rtmw.pop("index_gap_m", 0.25))
+            try:
+                from franka_experiments.utils.rtmw_pose import RtmwPose
+                self.pose = RtmwPose(**rtmw)
+            except Exception as exc:   # not in the image, no CUDA, no models
+                # MediaPipe rather than no tracker: without it the person is invisible to the robot
+                self.get_logger().error(f"RTMW unavailable ({exc}): falling back to MediaPipe Pose.")
+                self.pose_model = "mediapipe"
+            else:
+                # The fingertip's depth patch reads the scene between the fingers (ArmMeasurer.index_gap_m)
+                self.measurer.index_gap_m = index_gap_m
+                model_info = (f"pose_model=rtmw ({self.pose.provider}), "
+                              f"index_gap_m={self.measurer.index_gap_m:.2f}")
+        if self.pose_model == "mediapipe":
+            self.pose = create_pose(model_complexity, config["min_detection_confidence"],
+                                    config["min_tracking_confidence"],
+                                    smooth_landmarks=bool(config["smooth_landmarks"]))
+            model_info = f"pose_model=mediapipe, model_complexity={model_complexity}"
         self.redetector = PoseRedetector(self.pose, config["validation"]["redetect_after_s"],
                                          config["validation"]["redetect_cooldown_s"])
 
@@ -223,7 +246,7 @@ class HumanTracker(Node):
 
         self.get_logger().info(
             f"HumanTracker ready: side={self.pose_side}, "
-            f"base_frame={self.base_frame}, model_complexity={model_complexity}, "
+            f"base_frame={self.base_frame}, {model_info}, "
             f"inference_hz={self.inference_hz:.1f}"
         )
 
@@ -449,7 +472,7 @@ class HumanTracker(Node):
         reason = self.validator.not_a_person(self.active_sides)
         if self.redetector.update(reason is not None, current_time, self.last_image):
             self.get_logger().info(
-                f"MediaPipe re-detection: the tracked pose is not a person ({reason})",
+                f"Pose re-detection ({self.pose_model}): the tracked pose is not a person ({reason})",
                 throttle_duration_sec=5.0)
 
         # Engage Logic: on one arm, higher visibility, shoulder and elbow measured in 3D and
