@@ -14,7 +14,7 @@ setup(
         (os.path.join('share', package_name, 'launch'),
          glob.glob('launch/*.launch.py')),
         (os.path.join('share', package_name, 'config'),
-         glob.glob('config/*.yaml') + glob.glob('config/*.rviz')),
+         glob.glob('config/*.yaml') + glob.glob('config/*.rviz') + glob.glob('config/*.npz')),
         (os.path.join('share', package_name, 'scripts'),
          glob.glob('scripts/*.py') + glob.glob('scripts/*.sh')),
         # Test infrastructure

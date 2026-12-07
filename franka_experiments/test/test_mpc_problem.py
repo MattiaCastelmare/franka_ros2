@@ -529,3 +529,173 @@ def test_mpc_yaml_sets_every_setting():
         cbf = yaml.safe_load(f)['params']
     T = params['human_lookahead_s']
     assert T == 0.0 or abs(T - cbf['k1_cbf'] / cbf['k0_cbf']) < 0.01, (T, cbf['k1_cbf'] / cbf['k0_cbf'])
+
+# ── Branches ──
+
+def _branched(M=3, k_b=2, **settings):
+    return _problem(n_branches=M, branch_step=k_b, solver='daqp', **settings)
+
+
+def test_a_tree_has_common_inputs_then_one_sequence_per_branch():
+    p = _branched(M=3, k_b=2)
+    N, n = p.n_steps, p.n_joints
+    assert p.nu == n * (2 + 3 * (N - 2)) and p.ns == p.n_pairs * N * 3
+    assert np.array_equal(p.inputs[0, :2], p.inputs[2, :2])
+    assert not set(p.inputs[0, 2:].ravel()) & set(p.inputs[1, 2:].ravel())
+    assert sorted(set(p.inputs.ravel())) == list(range(p.nu))
+    with pytest.raises(ValueError, match='daqp'):
+        _problem(n_branches=2, solver='osqp')
+    with pytest.raises(ValueError, match='branch_step'):
+        _branched(k_b=0)
+
+
+def test_each_branch_sees_the_rollout_of_its_own_sequence():
+    p = _branched()
+    rng = np.random.default_rng(1)
+    p.begin_cycle(rng.normal(size=7), rng.normal(size=7), np.zeros(7))
+    U = rng.normal(size=p.nu)
+    rq, rqd, n = p.rows['q'], p.rows['qd'], p.n_joints
+    for row, (k, i) in enumerate(p.nodes):
+        q, qd = p.rollout(p.q0, p.qd0, p.branch_sequence(U, i))
+        first = rq.start + n * row
+        assert np.allclose(p.A[first:first + n, p.iU] @ U + p.q_free[k - 1], q[k - 1])
+        first = rqd.start + n * row
+        assert np.allclose(p.A[first:first + n, p.iU] @ U + p.qd_free[k - 1], qd[k - 1])
+
+
+def test_equal_branches_give_the_single_plan():
+    """Same rows on every branch: the tree has no reason to split, whatever the weights."""
+    def run(p, weights=None):
+        p.begin_cycle(0.1 * np.ones(7), 0.2 * np.ones(7), np.zeros(7), weights)
+        for k in range(1, p.n_steps + 1):
+            p.add_tracking_term(k, np.eye(7), 0.5 * np.ones(7), 10.0 * np.eye(7))
+            for branch in range(p.n_branches):
+                p.set_human_rows(k, np.eye(7)[0], [0.1], [0.05], p.q_free[k - 1], branch)
+        return p.solve(np.zeros(p.nu))
+    single = run(_problem(solver='daqp', human_lookahead_s=0.3))
+    tree = _branched(M=3, k_b=2, human_lookahead_s=0.3)
+    U = run(tree, [0.5, 0.3, 0.2])
+    assert U is not None
+    for i in range(3):
+        assert np.allclose(tree.branch_sequence(U, i), single, atol=1e-4)
+
+
+def test_common_inputs_answer_for_every_mode_and_later_ones_for_their_own():
+    """Mode 1 pushes joint 1 up from step 3 on, mode 2 lets it free. The later inputs differ; each
+    branch keeps its own rows; the common inputs prepare for the mode that needs it."""
+    p = _branched(M=2, k_b=2, qddot_max=5.0)
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7), [0.5, 0.5])
+    a = np.eye(7)[0]
+    for k in range(1, p.n_steps + 1):
+        p.add_tracking_term(k, np.eye(7), np.zeros(7), 10.0 * np.eye(7))
+        if k >= 3:
+            p.set_human_rows(k, a, [0.18], [0.0], np.zeros(7), branch=0)   # 0.18 + q_1 ≥ d_safe + δ = 0.2
+    U = p.solve(np.zeros(p.nu))
+    assert U is not None and p.diag.max_slack < 1e-6
+    q0, _ = p.rollout(np.zeros(7), np.zeros(7), p.branch_sequence(U, 0))
+    q1, _ = p.rollout(np.zeros(7), np.zeros(7), p.branch_sequence(U, 1))
+    assert np.all(q0[2:, 0] >= 0.02 - 1e-6)
+    assert q1[-1, 0] < q0[-1, 0] - 1e-3        # the free branch stays closer to its target
+    assert np.allclose(p.branch_sequence(U, 0)[:14], p.branch_sequence(U, 1)[:14])
+    assert p.branch_sequence(U, 0)[0] > 0.0    # and the common input already moves for mode 1
+
+
+def test_the_later_cost_of_a_branch_weighs_its_probability():
+    def hessian_of_a_later_input(weights):
+        p = _branched(M=2, k_b=1)
+        p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7), weights)
+        col = p.inputs[1, 5, 0]
+        return p.H[col, col], p.H[p.inputs[1, 0, 0], p.inputs[1, 0, 0]]
+    later_rare, common_rare = hessian_of_a_later_input([0.9, 0.1])
+    later_even, common_even = hessian_of_a_later_input([0.5, 0.5])
+    assert later_even == pytest.approx(5.0 * later_rare)
+    assert common_rare > 0.0 and common_even > 0.0
+
+
+def test_shift_plan_takes_the_common_inputs_from_the_most_probable_branch():
+    p = _branched(M=2, k_b=2)
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7), [0.2, 0.8])
+    assert p.most_probable_branch == 1
+    U = np.arange(p.nu, dtype=float)
+    shifted = p.shift_plan(U)
+    seq = p.branch_sequence(U, 1).reshape(p.n_steps, 7)
+    assert np.array_equal(p.branch_sequence(shifted, 1).reshape(p.n_steps, 7)[:-1], seq[1:])
+    assert np.array_equal(p.branch_sequence(shifted, 0)[:14], seq[1:3].ravel())
+
+
+def test_the_diagnostics_of_a_tree_stay_consistent():
+    p = _branched(M=2, k_b=2)
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7))
+    for k in range(1, p.n_steps + 1):
+        p.add_tracking_term(k, np.eye(7), np.ones(7), 10.0 * np.eye(7))
+        p.set_human_rows(k, np.eye(7)[0], [0.05], [0.0], p.q_free[k - 1], branch=k % 2)
+    U = p.solve(np.zeros(p.nu))
+    assert U is not None and p.diag.solved
+    assert p.diag.human_rows == p.n_steps
+    assert p.diag.cost_full >= 0.0 and np.isfinite(p.diag.stage_cost) and np.isfinite(p.diag.lambda_human)
+
+
+# ── Table rows ──────────────────────────────────────────────────────────────
+
+def test_table_rows_add_a_block_and_one_slack_per_node():
+    p = _problem(table_points=2)
+    N, K = p.n_steps, p.n_pairs
+    assert p.rows['table'].stop - p.rows['table'].start == 2 * N
+    assert p.ns_human == K * N and p.ns == K * N + N
+    assert 'table' not in _problem().rows and _problem().ns == K * N
+    t = _branched(M=3, k_b=2, table_points=1)
+    assert t.ns == t.n_pairs * t.n_steps * 3 + len(t.nodes) and len(t.nodes) == 2 + 3 * (t.n_steps - 2)
+
+
+def test_table_row_is_the_linearised_height():
+    """z̄ + jz·(q_k − q̄) + t ≥ table_height + table_margin + r, on the slack of its node; the rows
+    start inert every cycle."""
+    p = _problem(table_points=2, table_height=0.1, table_margin=0.05)
+    rng = np.random.default_rng(7)
+    p.begin_cycle(rng.normal(size=7), rng.normal(size=7), np.zeros(7))
+    R = p.rows['table']
+    assert not p.A[R, p.iU].any() and np.all(p.l[R] <= -INF)
+    k = 4
+    jz, z_bar, radii, q_bar = rng.normal(size=(2, 7)), np.array([0.3, 0.2]), np.array([0.05, 0.06]), rng.normal(size=7)
+    p.set_table_rows(k, jz, z_bar, radii, q_bar)
+    slack = p.nu + p.ns_human + (k - 1)
+    for j in range(2):
+        row = R.start + 2 * (k - 1) + j
+        ratios = []
+        for _ in range(3):
+            U, s = rng.normal(size=p.nu), rng.uniform(0.0, 0.1, size=p.ns)
+            q, _ = p.rollout(p.q0, p.qd0, U)
+            lhs = z_bar[j] + jz[j] @ (q[k - 1] - q_bar) + s[slack - p.nu]
+            ratios.append((p.A[row] @ _z(p, U, s) - p.l[row]) / (lhs - (0.1 + 0.05 + radii[j])))
+        assert ratios[0] > 0.0 and np.allclose(ratios, ratios[0])
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7))
+    assert not p.A[R, p.iU].any() and np.all(p.l[R] <= -INF)
+
+
+@pytest.mark.parametrize('solver', SOLVERS)
+def test_a_table_row_holds_in_the_solution(solver):
+    """The task pulls joint 1 to -0.1; a 'point' with z = q_1 must stay at 0 + margin + r = 0.08."""
+    p = _problem(solver=solver, table_points=1, table_height=0.0, table_margin=0.05)
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7))
+    goal = np.zeros(7)
+    goal[0] = -0.1
+    _track_joint_goal(p, goal)
+    jz = np.eye(7)[0]
+    for k in range(1, p.n_steps + 1):
+        q_free = p.q_free[k - 1]
+        p.set_table_rows(k, jz, [q_free[0] + 0.2], [0.03], q_free)    # z̄ = 0.2 at q̄_k = q_free
+    U = p.solve(np.zeros(p.nu))
+    assert U is not None
+    q, _ = p.rollout(np.zeros(7), np.zeros(7), U)
+    assert np.all(0.2 + q[:, 0] >= 0.08 - 2e-3) and p.diag.max_slack < 1e-3
+
+
+def test_table_rows_of_a_common_step_are_one_node():
+    p = _branched(M=2, k_b=3, table_points=1)
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7))
+    p.set_table_rows(2, np.eye(7)[0], [0.3], [0.05], np.zeros(7), branch=1)    # k ≤ k_b: branch 0's node
+    row = p.rows['table'].start + p.node_index[(2, 0)]
+    assert np.isfinite(p.l[row]) and p.A[row, p.inputs[0, 0, 0]] != 0.0
+    p.set_table_rows(5, np.eye(7)[0], [0.3], [0.05], np.zeros(7), branch=1)
+    row = p.rows['table'].start + p.node_index[(5, 1)]
+    assert p.A[row, p.inputs[1, 4, 0]] != 0.0 and p.A[row, p.inputs[0, 4, 0]] == 0.0

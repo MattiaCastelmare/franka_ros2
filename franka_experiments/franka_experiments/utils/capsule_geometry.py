@@ -11,6 +11,8 @@ import numpy as np
 Capsule = dict[str, object]
 ControlPoint = dict[str, object]
 
+CAPSULE_KEYPOINTS = ((0, 1), (1, 2), (2, 3))   # upper arm, forearm, hand: the keypoints at their ends
+
 
 def _vec3(value, name: str) -> np.ndarray:
     """Return a finite NumPy vector with shape (3,)."""
@@ -73,6 +75,27 @@ def point_to_capsule_distance(
     return float(distance), closest_axis_point, alpha
 
 
+def points_to_capsules(
+    points: np.ndarray,
+    point_radii: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+    capsule_radii: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """point_to_capsule_distance for P spheres against C capsules, at once.
+
+    points (..., P, 3), point_radii (P,), starts and ends (..., C, 3), capsule_radii (C,), the leading
+    dimensions broadcast. Returns the signed distances (..., P, C), the vectors (..., P, C, 3) from each
+    closest axis point to the point, and the parameters alpha (..., P, C) of those axis points.
+    """
+    axis = (ends - starts)[..., None, :, :]
+    relative = points[..., None, :] - starts[..., None, :, :]
+    alpha = np.clip((relative * axis).sum(axis=-1) / np.maximum((axis * axis).sum(axis=-1), 1.0e-12), 0.0, 1.0)
+    gaps = relative - alpha[..., None] * axis
+    distances = np.linalg.norm(gaps, axis=-1) - point_radii[:, None] - capsule_radii
+    return distances, gaps, alpha
+
+
 class HumanArmGeometry:
     """Build three capsules from shoulder, elbow, wrist and hand."""
 
@@ -111,7 +134,7 @@ class HumanArmGeometry:
             raise ValueError("valid must have shape (4,)")
 
         names = ("human_upper_arm", "human_forearm", "human_hand")
-        endpoint_pairs = ((0, 1), (1, 2), (2, 3))
+        endpoint_pairs = CAPSULE_KEYPOINTS
         margin = self.safety_margin + float(extra_margin)
 
         capsules: list[Capsule] = []

@@ -99,7 +99,7 @@ class Recording:
             vis = d[f'{s}/vis']
             self.pub[s] = dict(pub=d[f'{s}/pub'], pos=d[f'{s}/pub_pos'], vel=d[f'{s}/pub_vel'],
                                valid=d[f'{s}/pub_valid'], cov=d[f'{s}/pub_cov'],
-                               seen=d[f'{s}/pub_seen'], conf=vis.mean(axis=1))
+                               seen=d[f'{s}/pub_seen'], measured=d[f'{s}/measured'], conf=vis.mean(axis=1))
             ok = (d[f'{s}/measured'] & (d[f'{s}/own_depth'] > 0.0)
                   & np.isfinite(d[f'{s}/z']).all(axis=2))
             self.truth_src[s] = (d[f'{s}/z'], ok)

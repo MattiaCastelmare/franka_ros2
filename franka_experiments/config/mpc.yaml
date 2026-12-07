@@ -7,6 +7,8 @@ io:
   qddot_nom_topic:       __auto__            # qddot_nom of fr3_control.yaml
   q_des_topic:           /NS_1/q_des_state   # the plan's next state, as the commander's q_d
   task_trajectory_topic: /task/trajectory    # task preview (pick_place_qddot_commander, reference_only)
+  task_clock_topic:      /task/clock         # [s, s_dot, ...]: s_dot turns the preview's speed into the task's
+                                             # (transit_scale). '' or not published = s_dot 1
   plan_topic:            /mpc/plan           # planned TCP path, drawn by human_visualizer
   diagnostics_topic:     /mpc/diagnostics    # one MpcDiagnostics per solve, logged by human_logging
   qddot_safe_topic:      __auto__            # qddot_safe of fr3_control.yaml: with a CBF downstream, its output
@@ -30,6 +32,9 @@ horizon:
   dt:             0.05     # [s] also the period of the control loop
   n_steps:        10       # N: horizon 0.5 s (the CV forecast is good to ~0.3 s)
   pairs_per_step: 4        # K human rows per step
+  n_branches:     1        # M: plans that differ after branch_step, one per human mode. 1 = a single plan (daqp only)
+  branch_step:    3        # k_b: the first k_b inputs are common to the branches. Higher: safer, smoother and less tree;
+                           # n_steps: one plan answering for every mode (paired replay, docs of the novelty)
   solver:         daqp     # daqp (dense active set, in the image) | osqp (ADMM: stalls with active human rows)
   terminal:       soft     # soft | hard | none: stop at the end of the horizon ('none', not 'off': YAML reads off as false)
   trust_region:   0.0      # [rad/s²] 0 = off
@@ -41,7 +46,14 @@ limits:
 
 weights:
   w_position:      1000.0  # ‖p_tcp − p_ref‖² [m²]
+  transit_scale:   1.0     # w_position · transit_scale where the task moves, w_position where it stops:
+                           # w_k = w_position·(s + (1 − s)·exp(−(v_k/stop_speed)²)). 1 = uniform
+  stop_speed:      0.05    # [m/s] v_k: the task's speed at step k, the preview's over the clock rate s_dot
   w_orientation:   300.0   # ‖e_R‖² [rad²]
+  rot_err_max:     0.0     # [rad] e_R capped at this in the tracking term, as pick_place's rot_err_max
+                           # (kuka-thales); 0 = no cap. Off: in paired replay (5 bags x 4 shifts) 0.10
+                           # let the tool drift up to 180° with nothing pulling it back, shield active
+                           # 109 -> 169 s with the person 22 cm closer, no safety gain anywhere
   w_posture:       1.0     # ‖q − q_home‖², the null space
   w_velocity:      0.1     # ‖q̇_k‖²
   w_accel:         0.01    # ‖u_k‖²
@@ -58,14 +70,27 @@ safety:
   delta:  0.05             # [m] on top of d_safe: the MPC keeps away first, the shield rarely acts
   human_lookahead_s: 0.42  # [s] T: also d + T·ḣ ≥ d_safe + δ + m, slowing the approach as the shield's
                            # HOCBF does: T = k1_cbf/k0_cbf of fr3_control.yaml (10.5/25). 0 = distance only
+  # The table, a known plane: the plan keeps the lowest control points above it, so it dodges the
+  # person sideways or up instead of down. The CBF downstream still guards the table seen by the depth
+  table_points: 3          # lowest control points per step held above it (0 = no table rows)
+  table_height: 0.0        # [m] table top, z in fr3_link0 (0 = the plane the base stands on: measure it)
+  table_margin: 0.05       # [m] above the table, on top of each point's radius (0.05)
 
 human:
   human_enabled:     true
-  human_mode:        prediction   # prediction (CV forecast) | static (arm frozen: ablation A1)
+  human_mode:        prediction   # prediction (CV forecast) | static (arm frozen: ablation A1) | learned (forecast_model)
+  forecast_model:    arm_forecast.npz   # human_mode learned: in config/ or an absolute path, 3 modes; arm_forecast_1mode.npz: 1 mode
   prediction_cap_s:  0.3          # [s] forecast along the Kalman velocity up to here, then held
   velocity_deadband: 0.15         # [m/s] as the CBF: below it the arm is treated as still
   t_blind:           0.085        # [s] perception latency, as the CBF's latency_t_blind
-  k_sigma:           1.0          # margin m(τ) = min(k_sigma · σ_pred(τ), margin_max)
+  margin_mode:       sigma        # sigma: m(τ) = min(k_sigma · σ_pred(τ), margin_max)
+                                  # conformal: k_sigma calibrated online on the error of the rows' distances
+                                  # (utils/arm_forecast.py); k_sigma as above until calibrated
+  k_sigma:           1.0
   margin_max:        0.15         # [m]
+  conformal_alpha:   0.02         # share of the plans it aims at having a row's distance off by more than the margin
+  conformal_gamma:   0.001        # step of the adaptation of alpha: slow, or the margin shakes the command
+  conformal_window:  1200         # plans in the quantile, only with the robot near: 60 s of them at 20 Hz
+  conformal_min_scores: 30        # k_sigma until this many plans
   max_state_age_s:   0.3          # [s] older arm state: its capsules are dropped
   d_activate:        0.40         # [m] only pairs closer than this become rows
