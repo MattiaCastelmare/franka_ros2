@@ -21,6 +21,13 @@ real:=false            Gazebo + robot_state_publisher + joint_state_publisher +
                        (gui:=false: Gazebo server only, no RViz).
                        (+ with human:=true, camera topics of human_bag replayed on
                         Gazebo's clock; default /bags/cbf_final, human_bag:='' = none)
+real:=false simulator:=python
+                       the FR3 twin instead of Gazebo (franka_experiments/twin):
+                       torque_simulator is the robot plus rt_torque_controller in
+                       Python at 1 kHz (libfranka's limitRate and one-cycle delay,
+                       the motors' inertia, joint noise, the joint_velocity_violation
+                       reflex), with the real robot's controller gains; wall clock.
+                       human_source:=synthetic: synthetic_human instead of the tracker.
 
 Examples
     ros2 launch franka_experiments easy_torque.launch.py              # real robot
@@ -28,6 +35,8 @@ Examples
     ros2 launch franka_experiments easy_torque.launch.py control_mode:=cbf human:=true
     ros2 launch franka_experiments easy_torque.launch.py real:=false \\
         control_mode:=cbf human:=true human_bag:=/bags/varied
+    ros2 launch franka_experiments easy_torque.launch.py real:=false simulator:=python \\
+        commander:=mpc control_mode:=cbf human:=true human_source:=synthetic
 
 commander:=mpc replaces the pick & place controller with mpc_commander: the pick & place
 node keeps running as the task only (reference_only: publishes /task/trajectory, no q̈)
@@ -81,6 +90,8 @@ _QDDOT_NOM_TOPIC = '/NS_1/qddot_nom'
 _QDDOT_SAFE_TOPIC = '/NS_1/qddot_safe'
 _FAST_JOINT_STATES = '/NS_1/franka/joint_states'
 _CONTROL_MODES = ('nominal', 'cbf')
+_SIMULATORS = ('gazebo', 'python')
+_HUMAN_SOURCES = ('', 'synthetic')
 _COMMANDERS = ('pick_place', 'mpc')
 
 # human_distance's output, merged by cbf_safety_filter with real_time_distance's
@@ -317,6 +328,78 @@ def _simulation_actions(p, controllers_yaml, cm_name):
     return actions
 
 
+def _twin_robot_description(p):
+    """URDF of the FR3 with its hand for robot_state_publisher, the fingers fixed as in Gazebo
+    (the twin publishes the 7 arm joints only)."""
+    xacro_file = os.path.join(
+        get_package_share_directory('franka_description'),
+        'robots', p['arm_id'], f"{p['arm_id']}.urdf.xacro",
+    )
+    doc = xacro.process_file(xacro_file, mappings={
+        'arm_id': p['arm_id'], 'hand': 'true', 'ee_id': 'franka_hand'})
+    for joint in doc.getElementsByTagName('joint'):
+        if (joint.getAttribute('type') == 'prismatic'
+                and joint.getAttribute('name').startswith(f"{p['arm_id']}_finger_joint")):
+            joint.setAttribute('type', 'fixed')
+            for mimic in joint.getElementsByTagName('mimic'):
+                joint.removeChild(mimic)
+    return doc.toxml()
+
+
+def _python_twin_actions(p, controllers_yaml):
+    """simulator:=python: the FR3 twin (twin/torque_simulator.py) in place of Gazebo + rt_torque_controller.
+
+    torque_simulator is called rt_torque_controller and reads the controllers YAML generated for the real
+    robot, so it has the real controller's gains, timeouts and envelope. Same topics as the real robot:
+    franka/joint_states from the twin, joint_states (30 Hz) for robot_state_publisher. Wall clock."""
+    ns = p['namespace']
+    actions = [
+        Node(
+            package='robot_state_publisher', executable='robot_state_publisher', namespace=ns,
+            parameters=[{'robot_description': _twin_robot_description(p)}],
+            output='log',
+        ),
+        Node(
+            package='joint_state_publisher', executable='joint_state_publisher',
+            name='joint_state_publisher', namespace=ns,
+            parameters=[{'source_list': ['franka/joint_states'], 'rate': 30,
+                         'use_robot_description': False}],
+            output='log',
+        ),
+        Node(
+            package='franka_experiments', executable='torque_simulator', name='rt_torque_controller',
+            namespace=ns, output='screen', additional_env=_SINGLE_THREAD_BLAS,
+            parameters=[controllers_yaml] + ([os.path.expanduser(p['twin_params'])] if p['twin_params'] else []),
+        ),
+        TimerAction(period=1.0, actions=_filter_and_dynamics_nodes(p, False)),
+        TimerAction(period=3.0, actions=_commander_nodes(p, False)),
+        _logger_node(p, False),
+        _visualizer_node(False),
+    ]
+    if _as_bool(p['gui']):
+        actions.append(TimerAction(period=1.0, actions=[_rviz_node(p, False)]))
+    if _as_bool(p['human']):
+        if p['human_source'] == 'synthetic':
+            actions += [
+                LogInfo(msg=f'[easy_torque] synthetic person → human_distance → {_HUMAN_PER_LINK_TOPIC}'),
+                Node(package='franka_experiments', executable='synthetic_human', name='synthetic_human',
+                     output='screen'),
+                Node(package='franka_experiments', executable='human_distance', name='human_distance',
+                     output='screen', additional_env=_SINGLE_THREAD_BLAS,
+                     parameters=[{'joint_state_topic': _FAST_JOINT_STATES}]),
+            ]
+        else:
+            actions.extend(_human_nodes(p, False))
+            if p['human_bag']:
+                # Camera topics only, on the wall clock like the twin
+                actions.append(TimerAction(period=3.0, actions=[ExecuteProcess(
+                    cmd=['ros2', 'bag', 'play', os.path.expanduser(p['human_bag']), '--loop',
+                         '--read-ahead-queue-size', '1000', '--topics', *_CAMERA_TOPICS],
+                    output='screen',
+                )]))
+    return actions
+
+
 def _cbf_enabled(p) -> bool:
     return p['control_mode'] == 'cbf'
 
@@ -544,6 +627,9 @@ def _launch_all(context):
         'human': LaunchConfiguration('human').perform(context),
         'human_bag': LaunchConfiguration('human_bag').perform(context).strip(),
         'gui': LaunchConfiguration('gui').perform(context),
+        'simulator': LaunchConfiguration('simulator').perform(context).strip().lower(),
+        'human_source': LaunchConfiguration('human_source').perform(context).strip().lower(),
+        'twin_params': LaunchConfiguration('twin_params').perform(context).strip(),
         'obstacle_velocity_source': LaunchConfiguration('obstacle_velocity_source').perform(context),
         'vobs_in_hdot': LaunchConfiguration('vobs_in_hdot').perform(context),
         'human_prediction': LaunchConfiguration('human_prediction').perform(context).strip(),
@@ -566,6 +652,13 @@ def _launch_all(context):
         raise RuntimeError(f"control_mode must be one of {_CONTROL_MODES}, got '{p['control_mode']}'")
     if p['commander'] not in _COMMANDERS:
         raise RuntimeError(f"commander must be one of {_COMMANDERS}, got '{p['commander']}'")
+    if p['simulator'] not in _SIMULATORS:
+        raise RuntimeError(f"simulator must be one of {_SIMULATORS}, got '{p['simulator']}'")
+    if p['human_source'] not in _HUMAN_SOURCES:
+        raise RuntimeError(f"human_source must be one of {_HUMAN_SOURCES}, got '{p['human_source']}'")
+    twin = not _as_bool(p['real']) and p['simulator'] == 'python'
+    if p['human_source'] == 'synthetic' and not twin:
+        raise RuntimeError('human_source:=synthetic needs real:=false simulator:=python')
 
     real = _as_bool(p['real'])
     use_fake = real and _as_bool(p['use_fake_hardware'])
@@ -590,13 +683,15 @@ def _launch_all(context):
         # the CBF output with the filter, the nominal commander without it
         accel_topic=_QDDOT_SAFE_TOPIC if _cbf_enabled(p) else _QDDOT_NOM_TOPIC,
     )
-    if not real:
-        rt_params['d_gains'] = _SIM_D_GAINS
+    if not real and not twin:
+        rt_params['d_gains'] = _SIM_D_GAINS   # Gazebo only: the twin keeps the real robot's gains
     controllers_yaml = pick_controllers_yaml(p['controllers_yaml'], use_fake, rt_params)
     cm_name = resolve_controller_manager_name(p['namespace'])
 
     if real:
         return _real_robot_actions(p, controllers_yaml, cm_name, use_fake)
+    if twin:
+        return _python_twin_actions(p, controllers_yaml)
     return _simulation_actions(p, controllers_yaml, cm_name)
 
 
@@ -639,6 +734,20 @@ def generate_launch_description():
                 description="pick & place task after an interruption: true = merge back onto the task at its "
                             "point closest to the EE, before the next pick / place / home; false = back where "
                             "it stopped; '' = pick_place.yaml"
+            ),
+            DeclareLaunchArgument(
+                'simulator',
+                default_value='gazebo',
+                description='real:=false: gazebo = Gazebo + rt_torque_controller (C++); python = the FR3 '
+                            'twin (franka_experiments/twin/torque_simulator.py): rt_torque_controller '
+                            'law at 1 kHz, libfranka limits and delay, motors inertia, reflex, no Gazebo'
+            ),
+            DeclareLaunchArgument(
+                'twin_params',
+                default_value='',
+                description="simulator:=python: a yaml of torque_simulator parameters on top of the controller's "
+                            "(rt_torque_controller: ros__parameters: armature, mass_scale, joint_noise, "
+                            "one_cycle_delay, real_time_factor, ...); '' = the twin's defaults"
             ),
             DeclareLaunchArgument(
                 'task_clock',
@@ -745,6 +854,13 @@ def generate_launch_description():
                 'gui',
                 default_value='true',
                 description='real:=false: false = Gazebo server only and no RViz (headless batch runs)'
+            ),
+            DeclareLaunchArgument(
+                'human_source',
+                default_value='',
+                description="human:=true: '' = the tracker (camera on the real robot, human_bag in "
+                            "simulation); synthetic = synthetic_human, a scripted arm reaching next to the "
+                            "pick point (real:=false simulator:=python only)"
             ),
             DeclareLaunchArgument(
                 'rosbag_record',

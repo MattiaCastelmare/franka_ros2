@@ -7,7 +7,7 @@ package_name = 'franka_experiments'
 setup(
     name=package_name,
     version='0.0.1',
-    packages=[package_name, package_name + '.nodes', package_name + '.utils'],
+    packages=[package_name, package_name + '.nodes', package_name + '.utils', package_name + '.twin'],
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
@@ -72,6 +72,9 @@ setup(
             'pick_place_velocity_commander = franka_experiments.nodes.pick_place_velocity_commander:main',
             'pick_place_qddot_commander = franka_experiments.nodes.pick_place_qddot_commander:main',
             'mpc_commander = franka_experiments.nodes.mpc_commander:main',
+            # === FR3 twin (easy_torque real:=false simulator:=python) ===
+            'torque_simulator = franka_experiments.twin.torque_simulator:main',
+            'synthetic_human = franka_experiments.twin.synthetic_human:main',
         ],
     },
 )
