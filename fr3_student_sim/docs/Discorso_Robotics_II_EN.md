@@ -2,19 +2,19 @@
 
 ## Slide 1 – Introduction
 
-Our Robotics II project  focuses on optimizing the effective inertia at the collision point in order to reduce the energy involved in the impact.
+Our Robotics II project focuses on optimizing the effective inertia at the collision point in order to reduce the energy involved in the impact.
 
-For this project, we used the Franka Emika R3 robot, a redundant manipulator with seven joints. The main idea is to exploit its kinematic redundancy to change the configuration during motion, while following the desired Cartesian trajectory, in order to achieve a less severe collision with the environment.
+For this project, we used the Franka Emika FR3 robot, a redundant manipulator with seven joints. The main idea is to exploit its kinematic redundancy to change the configuration during motion, while following the desired Cartesian trajectory, in order to achieve a less severe collision with the environment.
 
 ## Slide 2 – Outline
 
-We will start by introducing the objective of the project and the model used to describe the interaction between the robot and the environment.
+We will start with the project objective, the contact model and the concept of effective mass.
 
-Then, we will introduce the concept of effective mass and describe the two control strategies: the Baseline controller and the Optimized controller.
+Then we will explain Baseline and Optimized and compare their results for the two nominal trajectories, first the circular path and then the perpendicular approach.
 
-After that, we will present the generalized momentum observer, which is used to detect collisions and reconstruct contact forces.
+Next, we will explain how the generalized momentum observer detects contact and reconstructs the force, then examine its performance on the same trajectories.
 
-Finally, we will show the simulation results, analyze motion from a singular initial posture, and discuss the main limitations of our approach.
+Finally, we will explain how we handle a singular initial posture, show the results for that case and close with the timing and limitations.
 
 ## Slide 3 – Objective
 
@@ -80,7 +80,7 @@ We can exploit these additional degrees of freedom to change the robot posture a
 
 ## Slide 7 – Baseline control
 
-We now move to the first control strategy, which is used as a reference to evaluate the performance of the optimized controller.
+We now move to the first control strategy, which is used as a reference to evaluate the performance of the Optimized controller.
 
 The Baseline controller is based on feedback linearization in Cartesian space.
 
@@ -160,29 +160,11 @@ We also introduced an operating margin of 0.06 radians from the physical joint l
 
 However, this prediction is based on the nominal model. During contact, external joint torques can modify the actual motion of the robot.
 
-## Slide 11 – Momentum observer
-
-To detect collisions and estimate contact forces, we implemented an observer based on the generalized momentum of the robot.
-
-The generalized momentum is defined as the product of the inertia matrix and the joint velocity vector.
-
-The observer compares the generalized momentum calculated from the robot state with the momentum estimated through the dynamic model, generating a residual vector.
-
-The advantage of this approach is that it does not require joint acceleration measurements or a Cartesian force sensor.
-
-Under nominal conditions, the residual behaves as a first-order low-pass filter of the external joint torques. We used an observer gain of 30, which corresponds to a time constant of approximately 33 milliseconds.
-
-A collision is detected when the absolute value of at least one residual component exceeds a threshold of 0.1 newton meters.
-
-To reconstruct the contact force more accurately, we then inverted the filter behavior in discrete time, using two consecutive residual samples.
-
-Through the pseudoinverse of the transpose of the Jacobian, we reconstruct the three Cartesian force components and project the result along the wall normal. Fitting all three components is important because our contact model includes tangential friction. This force reconstruction is performed offline using the saved samples.
-
-It is important to point out that the observer is used to monitor and evaluate the collision. Its signal does not modify the control law: both controllers continue tracking the trajectory during contact.
+We will now see how Baseline and Optimized perform in the two nominal simulations.
 
 # STUDENT 2
 
-## Slide 12 – Simulation setup
+## Slide 11 – Simulation setup
 
 To evaluate the performance of the two controllers, we used Gazebo as the simulation environment and Pinocchio to compute the robot kinematics and dynamics, including the analytical derivatives required to calculate the mass gradient.
 
@@ -200,7 +182,7 @@ We used a real-time factor of 0.2 to provide more computation time for each simu
 
 Finally, all the main simulations were performed under nominal conditions, without measurement noise or joint friction.
 
-## Slide 13 – Simulation replay: circular trajectory
+## Slide 12 – Simulation replay: circular trajectory
 
 In this animation, we can observe the behavior of the two controllers during the circular trajectory.
 
@@ -212,39 +194,11 @@ The fingertip follows approximately the same path, but the posture in which the 
 
 This is the result of exploiting kinematic redundancy.
 
-The animation is slowed down near contact to make the differences between the two configurations easier to observe.
+The animation slows near contact so we can compare the postures at impact. The next slides quantify the first impact and show what happens across both laps.
 
-## Slide 14 – Simulation replay: perpendicular approach
+## Slide 13 – Circular trajectory: numerical results
 
-In this second animation, we can observe the behavior of the controllers during the perpendicular approach to the wall.
-
-Unlike the circular trajectory, in this case the reference motion is directly along the wall normal.
-
-We considered this second trajectory to evaluate the effectiveness of the optimization under a different impact condition that is also easier to interpret.
-
-Once again, we can observe that the Optimized controller changes the robot posture before the collision while maintaining the same Cartesian tracking objective.
-
-The orange marker indicates contact when the normal force exceeds 0.25 newtons. This threshold is used only for the visualization and is different from the observer threshold.
-
-## Slide 15 – Comparison of contact forces
-
-Before analyzing the individual simulation results in detail, we can observe a direct comparison of the normal contact forces.
-
-On the left, we have the circular trajectory, while on the right, we have the perpendicular approach.
-
-The curves are aligned with the beginning of contact so that we can directly compare the evolution of the force.
-
-In both cases, we observe that the Optimized controller produces a lower peak force than the Baseline controller.
-
-We can also observe a reduction in the duration of the first contact cycle.
-
-The area under the force curve, which represents the normal impulse, is also smaller with the optimized controller.
-
-These curves provide an initial view of the impact differences between the two controllers, which we will now examine together with entry speed and tracking error.
-
-## Slide 16 – Circular trajectory: numerical results
-
-We now quantitatively analyze the results obtained for the circular trajectory.
+The first-impact measurements quantify the differences we saw in the circular replay.
 
 The effective mass immediately before impact decreases from approximately 7.19 kilograms with the Baseline controller to 4.20 kilograms with the Optimized controller.
 
@@ -260,7 +214,7 @@ The peak force also decreases by 23.72 percent, while the normal impulse decreas
 
 Tracking is slightly less accurate with the Optimized controller, but the pre-impact root mean square, or RMS, position error remains small, approximately 0.23 millimeters. This error is evaluated from the start of the run up to the sample immediately before contact.
 
-## Slide 17 – Circular trajectory: Baseline first impact
+## Slide 14 – Circular trajectory: Baseline first impact
 
 In this slide, we analyze the first impact of the Baseline controller in more detail.
 
@@ -274,9 +228,9 @@ Then, during the release phase, the force decreases.
 
 The total duration of the first cycle is 86 milliseconds, and the normal impulse is approximately 2.04 newton seconds.
 
-These values represent the reference used to evaluate the optimized controller.
+These values represent the reference used to evaluate the Optimized controller.
 
-## Slide 18 – Circular trajectory: Optimized first impact
+## Slide 15 – Circular trajectory: Optimized first impact
 
 We now consider the same impact using the Optimized controller.
 
@@ -292,7 +246,7 @@ The combination of a lower force and a shorter contact duration produces a signi
 
 Therefore, in addition to reducing the effective mass, we obtain an improvement in the physical quantities that characterize the collision.
 
-## Slide 19 – Circular trajectory: Baseline over two laps
+## Slide 16 – Circular trajectory: Baseline over two laps
 
 In this slide, we observe the behavior of the Baseline controller during the entire simulation, which includes two consecutive laps.
 
@@ -306,7 +260,7 @@ In fact, the controller does not implement a stopping or retreat strategy after 
 
 The objective of this simulation is to observe the system behavior during the entire trajectory execution.
 
-## Slide 20 – Circular trajectory: Optimized over two laps
+## Slide 17 – Circular trajectory: Optimized over two laps
 
 Here we can observe the same simulation using the Optimized controller.
 
@@ -322,7 +276,17 @@ It is important to point out that the second lap does not start again from the i
 
 This shows that, in the considered simulation, the strategy maintains the benefits of the optimization during continuous trajectory execution.
 
-## Slide 21 – Perpendicular approach: numerical results
+## Slide 18 – Simulation replay: perpendicular approach
+
+We now move to the perpendicular approach. The reference motion is directly along the wall normal.
+
+We considered this second trajectory to evaluate the effectiveness of the optimization under a different impact condition that is also easier to interpret.
+
+Once again, we can observe that the Optimized controller changes the robot posture before the collision while maintaining the same Cartesian tracking objective.
+
+The orange marker indicates contact when the normal force exceeds 0.25 newtons. The marker is a visual aid. The momentum observer introduced later uses a threshold on the joint residuals.
+
+## Slide 19 – Perpendicular approach: numerical results
 
 We now move to the results obtained for the perpendicular trajectory.
 
@@ -340,7 +304,7 @@ Once again, we observe a small reduction in tracking accuracy, but the pre-impac
 
 These results confirm that effective mass reduction is also beneficial for a trajectory with different characteristics from the circular one.
 
-## Slide 22 – Perpendicular approach: Baseline first impact
+## Slide 20 – Perpendicular approach: Baseline first impact
 
 By analyzing the first impact of the Baseline controller, we can observe that contact occurs after approximately 350 milliseconds.
 
@@ -352,7 +316,7 @@ The force reaches a peak of approximately 86.81 newtons, while the maximum penet
 
 The first contact cycle lasts 65 milliseconds, and the normal impulse is approximately 3.67 newton seconds.
 
-## Slide 23 – Perpendicular approach: Optimized first impact
+## Slide 21 – Perpendicular approach: Optimized first impact
 
 Using the Optimized controller, contact occurs after approximately 347 milliseconds, with a normal velocity very similar to that of the Baseline controller.
 
@@ -364,13 +328,47 @@ The duration of the first contact cycle decreases from 65 to 57 milliseconds, wh
 
 We can therefore observe the same general behavior obtained for the circular trajectory, although the percentage reductions in force and impulse are different.
 
+## Slide 22 – Comparison of contact forces
+
+These plots bring the two nominal force histories together.
+
+On the left, we have the circular trajectory, while on the right, we have the perpendicular approach.
+
+The curves are aligned with the beginning of contact so that we can directly compare the evolution of the force.
+
+In both cases, we observe that the Optimized controller produces a lower peak force than the Baseline controller.
+
+We can also observe a reduction in the duration of the first contact cycle.
+
+The area under the force curve, which represents the normal impulse, is also smaller with the Optimized controller.
+
+These curves use the force recorded by the simulator. Next, we will look at how the momentum observer detects contact and how we reconstruct the force from its residuals.
+
 # STUDENT 3
+
+## Slide 23 – Momentum observer
+
+To detect collisions and estimate contact forces, we implemented an observer based on the generalized momentum of the robot.
+
+The generalized momentum is defined as the product of the inertia matrix and the joint velocity vector.
+
+The observer compares the generalized momentum calculated from the robot state with the momentum estimated through the dynamic model, generating a residual vector.
+
+The advantage of this approach is that it does not require joint acceleration measurements or a Cartesian force sensor.
+
+Under nominal conditions, the residual behaves as a first-order low-pass filter of the external joint torques. We used an observer gain of 30, which corresponds to a time constant of approximately 33 milliseconds.
+
+A collision is detected when the absolute value of at least one residual component exceeds a threshold of 0.1 newton meters.
+
+To reconstruct the contact force more accurately, we then inverted the filter behavior in discrete time, using two consecutive residual samples.
+
+Through the pseudoinverse of the transpose of the Jacobian, we reconstruct the three Cartesian force components and project the result along the wall normal. Fitting all three components is important because our contact model includes tangential friction. This force reconstruction is performed offline using the saved samples.
+
+Both controllers keep tracking during contact. We use the observer output to evaluate collision detection and reconstruct the force offline. We will first look at detection on the circular path.
 
 ## Slide 24 – Collision detection: circular trajectory
 
-We now move to the analysis of the generalized momentum observer performance.
-
-In these plots, we can observe the evolution of the seven joint residuals, the residual norm, the contact force, and the binary collision detection signal.
+These plots show the seven joint residuals, the residual norm, the contact force and the binary detection signal for the circular run with Optimized.
 
 For the circular trajectory, the collision is detected with a delay of only 4 milliseconds after the actual beginning of contact.
 
@@ -434,7 +432,7 @@ Therefore, before applying this technique to the real robot, it would be necessa
 
 ## Slide 28 – Circular tracking from a singular posture
 
-As an additional experiment, both controllers start from the same posture with a rank-two translational Jacobian. They follow two laps of a four-centimeter circle in a vertical plane rotated by 30 degrees around the vertical axis. The wall is still vertical, now at approximately 0.495 meters along the x-axis, and the fingertip starts about 52 millimeters away from it.
+We now turn to the singular-start experiment. Both controllers start from the same posture with a rank-two translational Jacobian. They follow two laps of a four-centimeter circle in a vertical plane rotated by 30 degrees around the vertical axis. The wall is still vertical, now at approximately 0.495 meters along the x-axis, and the fingertip starts about 52 millimeters away from it.
 
 At rank loss, fewer than three Cartesian directions can be controlled independently. Close to this condition, inverting very small singular values can also produce large joint accelerations, even for a small requested Cartesian acceleration.
 
@@ -452,19 +450,19 @@ This replay uses the same Baseline and Optimized logs as the results and plots o
 
 The two views share the same camera and simulation time. Playback slows near each approach, while the force curves and the time cursor retain the recorded simulation times. The orange marker appears when the simulated normal force exceeds 0.25 newtons; this is a display threshold, separate from the momentum-observer detection threshold.
 
-We can see how the optimized robot changes its posture during motion while the fingertip follows a similar path. The following comparison quantifies the resulting changes in effective mass, entry speed and impact loads.
+We can see how the Optimized robot changes its posture during motion while the fingertip follows a similar path. The following comparison quantifies the resulting changes in effective mass, entry speed and impact loads.
 
 ## Slide 30 – Singular-start numerical results
 
 In the current experiment, effective mass decreases from 6.037 to 4.386 kilograms, a reduction of 27.34 percent. This is a useful reduction, but it does not reach the 30 percent target achieved in the nominal comparisons.
 
-The normal entry speeds are approximately 0.09441 and 0.09261 meters per second. Their difference is 1.91 percent, within our five-percent comparison tolerance, so the optimized robot is not reaching the wall at a much lower speed.
+The normal entry speeds are approximately 0.09441 and 0.09261 meters per second. Their difference is 1.91 percent, within our five-percent comparison tolerance, so the Optimized robot is not reaching the wall at a much lower speed.
 
 Normal kinetic energy decreases from 26.907 to 18.810 millijoules, or 30.09 percent. Peak force decreases by 19.53 percent and peak penetration by 19.63 percent. These improvements come with a larger pre-impact RMS tracking error, which increases from 0.0337 to 0.4903 millimeters.
 
 Both trials complete two laps and include numerical rank two before contact. Immediately before impact, however, Baseline still has rank two, while Optimized has moved to rank three. We are therefore comparing motion from a singular initial posture, rather than claiming that both impacts occur at the same rank loss.
 
-All optimized QP updates pass the constraint checks. The comparison criterion is false only because the mass reduction remains below the target, rather than because the run stops or violates the checked limits.
+All Optimized QP updates pass the constraint checks. The comparison criterion is false only because the mass reduction remains below the target, rather than because the run stops or violates the checked limits.
 
 ## Slide 31 – Singular start: Baseline first impact
 
@@ -486,7 +484,7 @@ The benefit in impact loads comes with the tracking error discussed in the previ
 
 In addition to collision performance, we also verified constraint satisfaction and the computational cost of the controller.
 
-In both nominal optimized runs, every QP update produced a solution that passed the constraint checks.
+In both nominal Optimized runs, every QP update produced a solution that passed the constraint checks.
 
 We solved 4412 optimization problems for the circular trajectory and 570 for the perpendicular trajectory.
 
@@ -512,11 +510,11 @@ By exploiting the kinematic redundancy of the Franka Emika robot, we obtained an
 
 The normal velocities before impact remained comparable, showing that the result was not obtained simply by slowing down the robot.
 
-The lower effective mass gives lower normal kinetic energy at comparable entry speeds, and the optimized runs also show lower peak contact forces and impulse. The impact comparison concerns the controllers as a whole: they also differ in their pseudoinverses, damping and handling of limits, so these runs do not isolate the effect of the mass-gradient term alone.
+The lower effective mass gives lower normal kinetic energy at comparable entry speeds, and the Optimized runs also show lower peak contact forces and impulse. The impact comparison concerns the controllers as a whole: they also differ in their pseudoinverses, damping and handling of limits, so these runs do not isolate the effect of the mass-gradient term alone.
 
 In these nominal runs, the pre-impact RMS tracking error remains below 0.3 millimeters.
 
-Starting from a singular posture, we still obtain a mass reduction of 27.34 percent, although the target is not reached and the optimized pre-impact RMS error increases to about 0.49 millimeters. The optimized robot also moves away from rank loss before impact.
+Starting from a singular posture, we still obtain a mass reduction of 27.34 percent, although the target is not reached and the Optimized pre-impact RMS error increases to about 0.49 millimeters. The Optimized robot also moves away from rank loss before impact.
 
 However, our approach still presents some limitations.
 
