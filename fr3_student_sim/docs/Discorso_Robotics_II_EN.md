@@ -50,19 +50,13 @@ The four nominal runs use the same wall position, stiffness of 20,000 newtons pe
 
 ## Slide 5 – Effective inertia
 
-We now introduce the main concept of our project, which is the effective mass.
+On the previous slide, we modelled the force between the wall and the fingertip. Here we ask how the robot responds to that force and define what we will measure in the simulations.
 
-Unlike the physical mass of the robot, the effective mass depends on both the joint configuration and the direction of interaction.
+The first equation uses the Jacobian to express the robot’s inertia at the fingertip. For the impact, we focus on the direction perpendicular to the wall. The denominator in the second equation is a proportionality factor. Multiplying it by a force applied along the wall normal gives the acceleration that this force produces in the same direction. The reciprocal of that factor is the effective mass $m_n$. The larger this mass, the less the fingertip accelerates along the normal for the same force.
 
-If we apply the same force along the wall normal, the fingertip can accelerate more or less depending on the robot’s posture. A higher effective mass means less acceleration in that direction.
+The effective mass depends on the robot’s posture. On the next slide, we will see how redundancy lets us change that posture while following the same fingertip path. Optimized uses this freedom to seek a lower effective mass before impact.
 
-From a physical point of view, this quantity describes how much the robot resists acceleration along the contact direction because of its inertia.
-
-We can then associate a normal kinetic energy with the collision, which is equal to one half of the effective mass multiplied by the square of the normal velocity.
-
-From this equation, we can see that, for the same normal velocity, reducing the effective mass produces a proportional reduction in the normal kinetic energy before impact. This is the energy associated with motion along the wall normal, rather than the total kinetic energy of the robot or a direct measurement of energy transferred to the wall.
-
-Another quantity used to evaluate the collision is the impulse, obtained by integrating the normal contact force over the first compression and release cycle.
+The last line gives two quantities we will use to compare Baseline and Optimized. Just before contact, we compute the normal kinetic energy from the effective mass and the entry speed along the wall normal. At the same entry speed, a lower effective mass means lower normal kinetic energy. During contact, we measure the normal impulse as the area under the normal force curve over the first compression and release cycle.
 
 ## Slide 6 – Kinematic redundancy
 
