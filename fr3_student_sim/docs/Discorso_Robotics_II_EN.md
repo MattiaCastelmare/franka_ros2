@@ -54,9 +54,7 @@ We now introduce the main concept of our project, which is the effective mass.
 
 Unlike the physical mass of the robot, the effective mass depends on both the joint configuration and the direction of interaction.
 
-Starting from the joint-space inertia matrix and the Jacobian, we can define the Cartesian inertia matrix at the fingertip.
-
-The effective mass along the wall normal is then defined as the inverse of the projection of the inverse Cartesian inertia matrix along the normal direction.
+If we apply the same force along the wall normal, the fingertip can accelerate more or less depending on the robot’s posture. A higher effective mass means less acceleration in that direction.
 
 From a physical point of view, this quantity describes how much the robot resists acceleration along the contact direction because of its inertia.
 
