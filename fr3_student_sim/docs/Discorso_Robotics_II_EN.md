@@ -348,184 +348,114 @@ These curves use the force recorded by the simulator. Next, we will look at how 
 
 ## Slide 23 – Momentum observer
 
-To detect collisions and estimate contact forces, we implemented an observer based on the generalized momentum of the robot.
+We now use joint measurements and the robot model to detect contact and reconstruct its force.
 
-The generalized momentum is defined as the product of the inertia matrix and the joint velocity vector.
+The top equations define generalized momentum, pi, as the inertia matrix multiplied by joint velocity. Its derivative follows from the robot dynamics and contains both the applied motor torque and the external joint torques.
 
-The observer compares the generalized momentum calculated from the robot state with the momentum estimated through the dynamic model, generating a residual vector.
+The middle block defines the observer. It uses the known model terms and adds the residual r to predict momentum. The residual is the difference between measured and predicted momentum, multiplied by the positive diagonal gain matrix K-O.
 
-The advantage of this approach is that it does not require joint acceleration measurements or a Cartesian force sensor.
+At startup, we set the predicted momentum equal to the measured one, so the residual starts at zero.
 
-Under nominal conditions, the residual behaves as a first-order low-pass filter of the external joint torques. We used an observer gain of 30, which corresponds to a time constant of approximately 33 milliseconds.
+## Slide 24 – Residual dynamics and collision detection
 
-A collision is detected when the absolute value of at least one residual component exceeds a threshold of 0.1 newton meters.
+The top equation subtracts the observer dynamics from the actual momentum dynamics. With an exact model, this gives a first-order low-pass filtered estimate of the external joint torques.
 
-To reconstruct the contact force more accurately, we then inverted the filter behavior in discrete time, using two consecutive residual samples.
+The middle block shows the transfer function for each joint and its time constant, which is one divided by the observer gain. A higher gain gives a faster response, but can also increase sensitivity to measurement and model errors.
 
-Through the pseudoinverse of the transpose of the Jacobian, we reconstruct the three Cartesian force components and project the result along the wall normal. Fitting all three components is important because our contact model includes tangential friction. This force reconstruction is performed offline using the saved samples.
+The bottom expression defines the collision flag: it becomes one when the absolute value of any residual component is above its threshold. The gain sets the response speed, while the threshold sets when we detect contact. We count a detection event when the flag changes from zero to one.
 
-Both controllers keep tracking during contact. We use the observer output to evaluate collision detection and reconstruct the force offline. We will first look at detection on the circular path.
+Detection and force reconstruction are used to study contact, while both controllers continue tracking. The observer does not change their control commands.
 
-## Slide 24 – Collision detection: circular trajectory
+## Slide 25 – From joint-torque estimate to fingertip force
 
-These plots show the seven joint residuals, the residual norm, the contact force and the binary detection signal for the circular run with Optimized.
+The top block writes the residual dynamics in discrete time using implicit Euler and the interval between consecutive samples. Rearranging this equation gives the external joint-torque estimate in the middle block: the residual plus a correction based on its change over time.
 
-For the circular trajectory, the collision is detected with a delay of only 4 milliseconds after the actual beginning of contact.
+At the bottom, the pseudoinverse of the transposed Jacobian gives the three-dimensional fingertip force that best matches these estimated torques. We then project it onto the wall normal. We estimate all three components because the wall also applies tangential friction.
 
-We can also observe that, although four contact episodes occur, only two detection events are recorded.
+## Slides 26–27 – Collision detection: circular and perpendicular trials
 
-This behavior is due to the dynamics of the observer.
+These plots show that the detector identifies the main contacts in both experiments. The 4 milliseconds shown on the right measure the delay between the start of the simulated wall force and detection, with the same delay for Baseline and Optimized. Detection starts when at least one joint residual crosses the 0.1-newton-meter threshold. This is a joint-torque threshold, used to avoid treating every small residual as contact.
 
-Since the residual is a filtered signal, it can remain above the threshold during a short detachment from the wall. As a result, when the next contact occurs, there is no new transition of the binary signal from zero to one.
+The 33 milliseconds describe the observer time constant, obtained as one divided by its gain of 30 per second. This sets how quickly the residual follows changes in external torque; it is not a fixed waiting time before detection. The residual can cross the threshold while it is still growing, which explains the much shorter detection delay.
 
-This does not mean that the observer fails to detect the presence of external torques, but that it does not distinguish the two contacts as separate events.
+For the circular trial, the four contact episodes include a main impact and a recontact in each lap. Only two detection events are recorded because the filtered residual stays above threshold during the brief release, so the flag does not reset before recontact. We therefore use the simulated wall force to define the impact intervals. Fast detection also does not mean accurate force peaks, as the next plots show.
 
-## Slide 25 – Collision detection: perpendicular approach
+## Slides 28–29 – Force reconstruction: circular and perpendicular trials
 
-We now consider the observer behavior during the perpendicular approach.
+These two plots check force reconstruction in the circular and perpendicular trials. The black curve is the simulated wall force, the dashed orange curve is the estimate from the filtered residual, and the blue curve uses filter inversion. Correcting for the known filter gives a force close to the simulated one, as expected with the nominal model and no noise. This checks our implementation of force reconstruction from joint measurements.
 
-Once again, the collision is detected after approximately 4 milliseconds, with both the Baseline and Optimized controllers.
+We apply the correction offline to check its accuracy, but it uses only current and previous samples and could also run online. We still need to test its sensitivity to noise, model errors and timing errors. Collision detection continues to use the filtered residual.
 
-This result is interesting because the observer time constant is approximately 33 milliseconds.
+## Slide 30 – Circular tracking from a singular posture
 
-However, to detect a collision, it is not necessary to wait until the residual reaches the actual value of the external torque. It is sufficient for at least one of its components to exceed the selected threshold.
+We now test circular tracking from a posture where the translational Jacobian has rank two. Both controllers use the nominal circular gains and complete two laps, but their tracking law must also work at rank loss.
 
-The choice of the observer gain and the threshold represents a trade-off.
+The top block uses singular value decomposition, or SVD, to find the available Cartesian directions. We keep singular values greater than 0.005 times the largest one, and their number gives the numerical rank. The matrix U-r contains the directions we keep, and its transpose projects both the Jacobian and the desired tracking acceleration into this reduced task.
 
-A higher gain would make the observer faster, while a lower threshold would allow us to detect smaller contacts. However, both choices could increase sensitivity to measurement errors and model uncertainties.
+The middle block calculates the tracking acceleration using damped least squares, or DLS. Tracking requires a specific Cartesian acceleration. If joint motion has only a small effect on the fingertip in one direction, producing that acceleration can require a very large joint acceleration. The ordinary pseudoinverse divides by the singular values, which causes this amplification when they are small. DLS limits it by accepting some tracking error. Baseline uses standard DLS, while Optimized uses inertia-weighted DLS.
 
-## Slide 26 – Force reconstruction: circular trajectory
+Lambda is also 0.005, but it has a different role from the threshold: the threshold selects directions, while lambda limits the inverse gains in the directions we keep.
 
-In addition to collision detection, we analyzed the possibility of reconstructing the contact force from the observer residuals.
+The bottom block uses undamped pseudoinverses to build the null-space projectors. Here, we select joint motions that leave the retained task unchanged, instead of asking for a specific Cartesian acceleration. The inverse singular values cancel in the projector, so the code builds it directly from the SVD bases without dividing by small values. Using DLS in this projector would allow secondary terms to affect the retained tracking directions. We therefore use damping for tracking and an exact projector for the secondary terms.
 
-In this plot, we compare three quantities: the actual force recorded by the simulator, the force estimated directly from the filtered residual, and the force reconstructed through filter inversion.
+Optimized sends this reduced-task preference to the QP, while the QP tracking cost still uses the full Cartesian task. We also calculate effective mass using the full physical Jacobian and the wall normal.
 
-The estimate obtained directly from the residual underestimates the peak force by 44.4 percent, with a peak delay of 21 milliseconds.
+The secondary terms can still affect directions that we discard. Also, force components in the null space of the transposed Jacobian cannot be reconstructed. The accurate three-component force estimates shown earlier were from the nominal full-rank trials.
 
-This behavior is a consequence of the low-pass nature of the observer, which attenuates rapid variations in external torques.
+## Slide 31 – Simulation replay from a singular posture
 
-By using discrete filter inversion, we can compensate for most of this effect.
+The replay shows Baseline on the left and Optimized on the right, using the same logs as the next results. Both start from the same rank-two posture and complete two laps, while Optimized changes its joint posture during motion.
 
-The reconstructed force has a peak error below 0.01 newtons and a delay of only 2 milliseconds.
+Both views use the same camera and simulation time, with slower playback near contact. The force curves below connect the arm motion to each impact. The orange marker shows fingertip contact in the replay; it is separate from observer detection.
 
-For this analysis, we repeated the circular simulation using the same controller parameters because three samples were missing during the first contact cycle of the original simulation.
+The paths look similar even though the arm postures are different. The next table compares the recorded entry speeds and tracking errors.
 
-The new simulation allowed us to obtain a complete sequence of samples and therefore a more reliable reconstruction.
+## Slide 32 – Singular-start numerical results
 
-## Slide 27 – Force reconstruction: perpendicular approach
+The first two rows show that effective mass decreases by 27.34 percent, while entry speed changes by only 1.91 percent, within our five-percent tolerance. The next rows show the effect on impact: normal entry energy decreases by about 30 percent, and peak force and penetration by about 20 percent.
 
-We then applied the same procedure to the perpendicular trajectory.
+The last row shows the main trade-off: pre-impact RMS error increases from 0.0337 to 0.4903 millimeters. The mass reduction therefore comes with less accurate tracking than in the nominal circular comparison.
 
-Once again, the force estimated directly from the filtered residual has a delay of approximately 20 milliseconds and underestimates the peak force by 40.6 percent.
+The blue box shows that both runs include rank two before contact, but just before impact Baseline has rank two and Optimized has reached rank three. The experiment starts from a singular posture, but the two impacts happen at different ranks, so we cannot say that singularity alone explains the smaller mass reduction.
 
-Using filter inversion, we again obtain a peak error below 0.01 newtons and a delay of 2 milliseconds.
+Both trials complete two laps and all Optimized QP updates pass the checks, but the mass reduction stays below the 30-percent target. The experiment runs successfully without reaching this target.
 
-We can therefore observe that, under nominal simulation conditions, the reconstruction reproduces the contact force very accurately.
+## Slide 33 – Singular start: Baseline first impact
 
-However, this technique has an important limitation.
+These four Baseline plots show the first impact. The dashed vertical line marks contact onset, and we use the mass and speed from the previous sample to calculate the normal entry energy shown on the right.
 
-Filter inversion requires calculating the difference between two consecutive residual samples, divided by the sampling interval.
+The speed plot shows the fingertip moving back from the wall as force and penetration decrease. After about 84 milliseconds, it starts moving into the wall again before the force reaches zero. We end the first-cycle measurement at this change of direction, so the next compression is counted separately.
 
-This term can amplify measurement noise and the effects of model uncertainties.
+We use this force history to compare with the Optimized result on the next slide.
 
-Therefore, before applying this technique to the real robot, it would be necessary to evaluate its robustness under non-ideal conditions.
+## Slide 34 – Singular start: Optimized first impact
 
-## Slide 28 – Circular tracking from a singular posture
+The Optimized plots use the same layout. Force and penetration reach lower peaks, and the normal entry energy shown on the right is also lower: about 18.8 millijoules, compared with 26.9 for Baseline.
 
-We now turn to the singular-start experiment. Both controllers start from the same posture with a rank-two translational Jacobian. They follow two laps of a four-centimeter circle in a vertical plane rotated by 30 degrees around the vertical axis. The wall is still vertical, now at approximately 0.495 meters along the x-axis, and the fingertip starts about 52 millimeters away from it.
+Here, the force reaches zero and the fingertip detaches after 59 milliseconds, so the first cycle ends at detachment, before recompression. Together with the previous table, these curves show lower fingertip loads at similar entry speed, with the larger tracking error we have already discussed. We now check the constraints and computation time.
 
-At rank loss, fewer than three Cartesian directions can be controlled independently. Close to this condition, inverting very small singular values can also produce large joint accelerations, even for a small requested Cartesian acceleration.
+## Slide 35 – Constraints and computation time
 
-We therefore use the singular value decomposition, or SVD, of the Jacobian to identify the available Cartesian directions. We retain a direction only when its singular value is greater than 0.005 times the largest singular value. The retained directions define the reduced task, whose dimension can change as the robot moves.
+This table returns to the two nominal Optimized trials. The top row shows that every QP solution passes the checks. The next rows show minimum joint clearances just above the 0.06-radian operating margin and peak nominal motor torque below 80 percent of the limit. Since the clearances are small, we need to check joint motion as well as impact loads.
 
-For tracking, we use damped least squares, or DLS, with damping factor 0.005. Baseline uses the standard formulation, whereas Optimized uses an inertia-weighted formulation. Damping limits the inverse gains at the cost of allowing some tracking error.
+The QP checks cover the command constraints in the nominal model, while the position and velocity checks use the saved samples. Contact torques can change the actual acceleration, so these checks do not prove safety for all possible contacts.
 
-The secondary terms use undamped pseudoinverses of the reduced Jacobian to construct their null-space projectors. These projectors preserve the retained task directions; a discarded direction with a small but nonzero singular value can still be affected by secondary motion.
+The bottom rows separate controller time from total computation time. The p95 is the time within which 95 percent of the updates finish. The perpendicular controller is below one millisecond at p95, but the total also includes the observer, contact-force calculation and data recording. This total is above one millisecond in both trials, as shown below the table.
 
-For Optimized, the preferred acceleration uses this reduced task, while the QP still penalizes tracking error in the full Cartesian task. The joint and torque constraints remain active.
+Slowing the simulation gives the software more time per step. On the real robot, a one-kilohertz loop must complete both computation and communication within one millisecond.
 
-## Slide 29 – Simulation replay from a singular posture
+## Slide 36 – Conclusions and future work
 
-This replay uses the same Baseline and Optimized logs as the results and plots on the following slides. Both robots start from the same rank-two posture and follow the same circular reference for two laps.
+Our main result is about 41 percent less pre-impact effective mass in the two nominal comparisons, at similar entry speeds. The contact-load box shows the practical benefit: peak force decreases by about 24 percent and 21 percent, and impulse decreases in both experiments. The singular-start case also gives lower loads, but its mass reduction stays below the target.
 
-The two views share the same camera and simulation time. Playback slows near each approach, while the force curves and the time cursor retain the recorded simulation times. The orange marker appears when the simulated normal force exceeds 0.25 newtons; this is a display threshold, separate from the momentum-observer detection threshold.
+We compare the complete controllers, which use different pseudoinverses, damping and ways of handling limits. The results include all these effects, so we cannot assign the whole benefit to the mass gradient alone.
 
-We can see how the Optimized robot changes its posture during motion while the fingertip follows a similar path. The following comparison quantifies the resulting changes in effective mass, entry speed and impact loads.
+The tracking and clearance box shows the main limitation. Nominal pre-impact RMS error stays below 0.3 millimeters, but parts of the hand cross the wall plane, also in the singular-start trials. The model applies force only at the fingertip. On the real robot, the hand could touch first, changing the contact point, Jacobian and effective mass. The most important next step is to model contact on the hand and links, and add clearance or orientation constraints.
 
-## Slide 30 – Singular-start numerical results
+The final box also lists tests with measurement noise, model errors, joint friction and missed updates, using the same conditions for Baseline and Optimized. These tests should check tracking, entry speed, loads, detection and force reconstruction together.
 
-In the current experiment, effective mass decreases from 6.037 to 4.386 kilograms, a reduction of 27.34 percent. This is a useful reduction, but it does not reach the 30 percent target achieved in the nominal comparisons.
+We also need to check that the full loop meets its timing requirements on the target hardware before testing it on the Franka Emika R3.
 
-The normal entry speeds are approximately 0.09441 and 0.09261 meters per second. Their difference is 1.91 percent, within our five-percent comparison tolerance, so the Optimized robot is not reaching the wall at a much lower speed.
-
-Normal kinetic energy decreases from 26.907 to 18.810 millijoules, or 30.09 percent. Peak force decreases by 19.53 percent and peak penetration by 19.63 percent. These improvements come with a larger pre-impact RMS tracking error, which increases from 0.0337 to 0.4903 millimeters.
-
-Both trials complete two laps and include numerical rank two before contact. Immediately before impact, however, Baseline still has rank two, while Optimized has moved to rank three. We are therefore comparing motion from a singular initial posture, rather than claiming that both impacts occur at the same rank loss.
-
-All Optimized QP updates pass the constraint checks. The comparison criterion is false only because the mass reduction remains below the target, rather than because the run stops or violates the checked limits.
-
-## Slide 31 – Singular start: Baseline first impact
-
-For Baseline, first contact starts at 1.167 seconds. The robot reaches the wall with an effective mass of 6.037 kilograms and normal kinetic energy of 26.907 millijoules, shown in the right-hand column.
-
-The normal force reaches 32.365 newtons, while peak penetration is 1.616 millimeters. The first compression and release cycle lasts about 83.68 milliseconds and ends when the fingertip begins moving into the wall again, rather than at detachment.
-
-This gives us the reference impact for the comparison, starting from the same initial posture and following the same Cartesian reference as Optimized.
-
-## Slide 32 – Singular start: Optimized first impact
-
-For Optimized, contact starts at 1.173 seconds. The effective mass before impact is 4.386 kilograms, while normal kinetic energy is 18.810 millijoules.
-
-Peak force decreases to 26.045 newtons and peak penetration to 1.299 millimeters. This first cycle ends at detachment after 59 milliseconds, so the lower force is also applied over a shorter interval than in the baseline cycle.
-
-The benefit in impact loads comes with the tracking error discussed in the previous table. Geometric clearance also remains a limitation: the maximum estimated hand-wall overlap is 21.77 millimeters for Baseline and 20.51 millimeters for Optimized. Both values are significant because the virtual wall reacts only at the fingertip, not at the hand body.
-
-## Slide 33 – Constraints and computation time
-
-In addition to collision performance, we also verified constraint satisfaction and the computational cost of the controller.
-
-In both nominal Optimized runs, every QP update produced a solution that passed the constraint checks.
-
-We solved 4412 optimization problems for the circular trajectory and 570 for the perpendicular trajectory.
-
-We did not observe any torque command saturation, and the minimum recorded distance from the joint limits remained above the operating margin of 0.06 radians.
-
-The maximum motor torque remained below 80 percent of the configured limit.
-
-Regarding computation time, we considered the 95th percentile, which represents the time within which 95 percent of the iterations are completed.
-
-At this percentile, the Optimized controller requires approximately 1.46 milliseconds for the circular trajectory and 0.63 milliseconds for the perpendicular trajectory.
-
-When we also include the observer, contact force evaluation and data recording, the computation p95 increases to approximately 2.55 milliseconds for the circular run and 1.12 milliseconds for the perpendicular run. Both exceed the one-millisecond period.
-
-This represents a limitation for real-time implementation at a frequency of 1000 hertz.
-
-In the simulation, we were able to use a reduced real-time factor, but on the real robot, it would be necessary to further optimize the computational cost and guarantee that the timing deadlines are respected.
-
-## Slide 34 – Conclusions and future work
-
-We can therefore conclude that the proposed approach allowed us to achieve and exceed the initial objective of the project in both nominal simulations.
-
-By exploiting the kinematic redundancy of the Franka Emika robot, we obtained an effective mass reduction of approximately 41 percent before impact, for both the circular and perpendicular trajectories.
-
-The normal velocities before impact remained comparable, showing that the result was not obtained simply by slowing down the robot.
-
-The lower effective mass gives lower normal kinetic energy at comparable entry speeds, and the Optimized runs also show lower peak contact forces and impulse. The impact comparison concerns the controllers as a whole: they also differ in their pseudoinverses, damping and handling of limits, so these runs do not isolate the effect of the mass-gradient term alone.
-
-In these nominal runs, the pre-impact RMS tracking error remains below 0.3 millimeters.
-
-Starting from a singular posture, we still obtain a mass reduction of 27.34 percent, although the target is not reached and the Optimized pre-impact RMS error increases to about 0.49 millimeters. The Optimized robot also moves away from rank loss before impact.
-
-However, our approach still presents some limitations.
-
-The first one concerns the contact model, which only considers the fingertip. In some configurations, we observed that the robot hand could come into contact with the wall before the fingertip. This could change both the actual collision point and the associated effective mass.
-
-The second limitation concerns the nominal conditions of the simulations. We have not yet systematically evaluated the system behavior in the presence of measurement noise, dynamic model errors, and joint friction.
-
-Finally, the computational cost must be further reduced and evaluated to allow real-time implementation.
-
-As future work, it would therefore be interesting to introduce geometric constraints into the optimization problem, model collisions on other robot links, evaluate controller robustness, and finally validate the proposed approach experimentally on the real robot.
-
-## Slide 35 – Thank you for your attention
+## Slide 37 – Thank you for your attention
 
 This concludes the presentation of our project. Thank you for your attention.
