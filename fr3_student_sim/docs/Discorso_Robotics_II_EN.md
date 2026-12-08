@@ -76,13 +76,13 @@ We now move to the first control strategy, which is used as a reference to evalu
 
 The Baseline controller is based on feedback linearization in Cartesian space.
 
-First, we calculate the desired Cartesian acceleration using a feedforward term and two proportional and derivative feedback terms, which depend on the position and velocity errors.
+We start with the reference acceleration $\ddot p_d$ and add a proportional correction for the position error and a derivative correction for the velocity error.
 
-Then, we subtract the Jacobian derivative contribution and use the Jacobian pseudoinverse to obtain the desired joint acceleration.
+Next, we subtract the Jacobian derivative term, $\dot J\dot q$, and use the pseudoinverse to obtain the joint acceleration needed for fingertip tracking.
 
-We add a term projected into the null space, which brings the robot towards its initial configuration and damps redundant joint motion.
+The second box defines $\ddot q_N$, a preferred joint acceleration for posture control. The term $k_{q,B}(q_0-q)$ pulls the joints towards their initial angles. The term $-k_{\mathrm{ns},B}\dot q$ opposes joint motion and damps it.
 
-Under nominal conditions, in free motion and with a full-row-rank Jacobian, this term does not affect the required Cartesian acceleration.
+Before adding this posture term to the tracking command, we project it into the Jacobian’s null space. In the nominal case, the projected term leaves the fingertip acceleration unchanged. The sum gives the Baseline joint acceleration command $u_B$.
 
 Finally, through inverse dynamics, we transform the desired joint acceleration into motor torques.
 
@@ -90,21 +90,23 @@ The Baseline controller does not include any term designed to reduce the effecti
 
 ## Slide 8 – Optimized control: mass gradient
 
-The Optimized controller maintains the same Cartesian tracking objective but introduces a secondary objective: effective mass reduction.
+Optimized keeps the same fingertip tracking objective as Baseline. It uses the extra freedom in the joints to look for postures with a lower effective mass along the wall normal.
 
-To achieve this, we calculate the gradient of the effective mass with respect to the seven joint coordinates.
+To read the first box, imagine applying a one-newton force to the fingertip along the wall normal $n$. The vector $h=J^T n$ gives the torque that this force produces at each of the seven joints. The vector $\xi=M^{-1}h$ gives the joint accelerations contributed by those torques. Their scalar product, $h^T\xi$, is the inverse of the effective mass we defined on slide 5.
 
-The gradient describes how the effective mass changes with the robot configuration. By moving in the opposite direction of the gradient, we can promote configurations with a lower effective mass.
+We then ask how the effective mass changes when we make a small change to each joint angle. A change in posture affects both the inertia matrix $M$ and the way the contact force maps to joint torques through $h$. The first term in brackets shows how the change in $M$ affects the effective mass. The second shows how the change in $h$ affects it. The seven derivatives form the gradient, which we calculate analytically at each control step. The negative gradient indicates the direction in which the effective mass decreases locally.
 
-In our project, the gradient is calculated analytically online at every control step.
+The middle box shows how we preserve fingertip tracking. The inertia-weighted projector $N_M$ lets us keep the part of a joint acceleration that leaves the fingertip acceleration unchanged, as shown by $JN_M=0$. The mass-gradient correction starts as a torque. We project it with $N_M^T$ and use $M^{-1}$ to turn it into a joint acceleration. The second identity, $JM^{-1}N_M^T=0$, shows that this correction also preserves the fingertip acceleration in the nominal model.
 
-Unlike the Baseline controller, we use an inertia-weighted pseudoinverse and the corresponding null-space projector.
+The last box builds the preferred acceleration $u_{\mathrm{pref}}$ for the seven joints by adding three terms.
 
-The mass-gradient term is expressed as a torque contribution. The transpose projector places it in the dynamically consistent null space, while the inverse inertia matrix converts it into joint acceleration. This keeps its nominal Cartesian acceleration contribution equal to zero.
+The first term, $J_M^\#\ddot x$, is for tracking. We take the corrected Cartesian target $\ddot x$ from slide 7 and use the inertia-weighted pseudoinverse $J_M^\#$ to find a joint acceleration that produces it.
 
-We therefore obtain a preferred acceleration consisting of three contributions: Cartesian tracking, damping of redundant motion, and effective mass minimization.
+The second term is for damping. We use $N_M\dot q$ to pick out the part of the joint velocity that leaves the fingertip position unchanged to first order. We then multiply it by $-k_{\mathrm{ns}}$ to get an acceleration that opposes that motion.
 
-The last contribution is gradually activated during the first 100 milliseconds to avoid sudden torque variations and reduce startup transients.
+The third term is for reducing effective mass. We start with the torque $-k_m\nabla_q m_n$. The minus sign selects the direction opposite to the gradient, and $k_m$ sets the strength of the correction. We project this torque with $N_M^T$ to preserve the nominal fingertip acceleration, then use $M^{-1}$ to turn it into joint acceleration. The factor $\alpha(t)$ brings in this term gradually over the first 100 milliseconds.
+
+The sum is the acceleration we would like the joints to follow. On the next slide, the QP uses it as a reference while enforcing the joint and torque limits.
 
 ## Slide 9 – Optimized control: quadratic program
 
@@ -144,7 +146,7 @@ Starting from the joint velocity towards the limit and an assumed braking decele
 
 In the braking formula, $N_b$ counts the full braking steps and $D_h$ is the corresponding stopping distance. The sign sigma selects the direction towards the upper or lower joint limit, so only motion towards that limit contributes to its stopping distance.
 
-The available distance must be greater than or equal to the stopping distance.
+The last box shows two checks on the predicted state. The first requires the magnitude of each joint’s predicted velocity at the next sample to stay at or below its speed limit $V_i$. The absolute value makes the same limit apply in both directions. The second requires the remaining distance $d^+$ to the position limit to be at least as large as the distance $D_h$ needed to stop.
 
 These conditions are converted into lower and upper acceleration bounds before solving the QP, so the solver still receives linear inequalities.
 
