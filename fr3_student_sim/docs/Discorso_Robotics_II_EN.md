@@ -352,6 +352,8 @@ At startup, we set the predicted momentum equal to the measured one, so the resi
 
 ## Slide 24 – Residual dynamics and collision detection
 
+With the observer defined, we can look at how the residual responds to an external torque and how we use it to detect contact.
+
 The top equation subtracts the observer dynamics from the actual momentum dynamics. With an exact model, this gives a first-order low-pass filtered estimate of the external joint torques.
 
 The middle block shows the transfer function for each joint and its time constant, which is one divided by the observer gain. A higher gain gives a faster response, but can also increase sensitivity to measurement and model errors.
@@ -362,11 +364,15 @@ Detection and force reconstruction are used to study contact, while both control
 
 ## Slide 25 – From joint-torque estimate to fingertip force
 
+Besides detecting contact, we want to estimate the force acting at the fingertip. This slide shows how we go from the filtered residual to that force.
+
 The top block writes the residual dynamics in discrete time using implicit Euler and the interval between consecutive samples. Rearranging this equation gives the external joint-torque estimate in the middle block: the residual plus a correction based on its change over time.
 
 At the bottom, the pseudoinverse of the transposed Jacobian gives the three-dimensional fingertip force that best matches these estimated torques. We then project it onto the wall normal. We estimate all three components because the wall also applies tangential friction.
 
 ## Slides 26–27 – Collision detection: circular and perpendicular trials
+
+We next check how quickly the detector responds in the two experiments and whether it separates the different contact episodes.
 
 These plots show that the detector identifies the main contacts in both experiments. The 4 milliseconds shown on the right measure the delay between the start of the simulated wall force and detection, with the same delay for Baseline and Optimized. Detection starts when at least one joint residual crosses the 0.1-newton-meter threshold. This is a joint-torque threshold, used to avoid treating every small residual as contact.
 
@@ -398,6 +404,8 @@ The secondary terms can still affect directions that we discard. Also, force com
 
 ## Slide 31 – Simulation replay from a singular posture
 
+We next look at the motion to see how changes in arm posture relate to the impacts.
+
 The replay shows Baseline on the left and Optimized on the right, using the same logs as the next results. Both start from the same rank-two posture and complete two laps, while Optimized changes its joint posture during motion.
 
 Both views use the same camera and simulation time, with slower playback near contact. The force curves below connect the arm motion to each impact. The orange marker shows fingertip contact in the replay; it is separate from observer detection.
@@ -405,6 +413,8 @@ Both views use the same camera and simulation time, with slower playback near co
 The paths look similar even though the arm postures are different. The next table compares the recorded entry speeds and tracking errors.
 
 ## Slide 32 – Singular-start numerical results
+
+To compare the controllers, we look at mass reduction, entry speed and tracking accuracy in the singular-start experiment.
 
 The first two rows show that effective mass decreases by 27.34 percent, while entry speed changes by only 1.91 percent, within our five-percent tolerance. The next rows show the effect on impact: pre-impact normal kinetic energy decreases by about 30 percent, peak force and penetration by about 20 percent, and first-cycle impulse by about 38 percent.
 
@@ -416,6 +426,8 @@ Both trials complete two laps and all Optimized QP updates pass the checks, but 
 
 ## Slide 33 – Singular start: Baseline first impact
 
+We first look at how compression and release define the first impact interval, using Baseline as the reference.
+
 These four Baseline plots show the first impact. The dashed vertical line marks contact onset, and we use the mass and speed from the previous sample to calculate the pre-impact normal kinetic energy shown on the right.
 
 The speed plot shows the fingertip moving back from the wall as force and penetration decrease. After about 84 milliseconds, it starts moving into the wall again before the force reaches zero. We end the first-cycle measurement at this change of direction, so the next compression is counted separately.
@@ -424,11 +436,15 @@ We use this force history to compare with the Optimized result on the next slide
 
 ## Slide 34 – Singular start: Optimized first impact
 
+We then look at Optimized to compare the force peaks and the way the first contact cycle ends.
+
 The Optimized plots use the same layout. Force and penetration reach lower peaks, and the pre-impact normal kinetic energy shown on the right is also lower: about 18.8 millijoules, compared with 26.9 for Baseline.
 
 Here, the force reaches zero and the fingertip detaches after 59 milliseconds, so the first cycle ends at detachment, before recompression. Together with the previous table, these curves show lower fingertip loads at similar entry speed, with the larger tracking error we have already discussed. We now check the constraints and computation time.
 
 ## Slide 35 – Constraints and computation time
+
+Before drawing conclusions, we check the joint and torque limits and the computation time of the nominal trials.
 
 This table returns to the four nominal trials. For Optimized, the top row shows that every QP solution passes the checks. The next rows show minimum joint clearances just above the 0.06-radian operating margin and peak nominal motor torque below 80 percent of the limit. Since the clearances are small, we need to check joint motion as well as impact loads.
 
@@ -439,6 +455,8 @@ The bottom rows separate controller time from total computation time for both Ba
 Slowing the simulation gives the software more time per step. On the real robot, a one-kilohertz loop must complete both computation and communication within one millisecond.
 
 ## Slide 36 – Conclusions and future work
+
+Finally, we bring together the main results and the changes needed before testing on the real robot.
 
 Our main result is about 41 percent less pre-impact effective mass in the two nominal comparisons, at similar entry speeds. The contact-load box shows the practical benefit: peak force decreases by about 24 percent and 21 percent, and impulse decreases in both experiments. The singular-start case also gives lower loads, but its mass reduction stays below the target.
 
