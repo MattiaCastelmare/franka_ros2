@@ -1775,59 +1775,40 @@ first compression--release cycle.}
 \end{figure}
 
 \clearpage
-\section{Discussion and limits}
-The measured changes in contact loads and tracking reflect the behaviour
-of the two controllers as a whole, including differences in the Jacobian
-pseudoinverse, damping of redundant joint motion and handling of limits.
+\section{Conclusions}
+The nominal experiments show that online effective mass reduction can
+be combined with Cartesian tracking through a single weighted QP,
+achieving lower impact loads at comparable entry speeds. This benefit
+comes with increased tracking error, which remains small in the nominal
+trials. The singular-start experiment gives a smaller mass reduction
+and a larger tracking error, showing that the same performance should
+not be assumed for every initial configuration.
 
-The simulation checks clearance with a box around the hand and applies
-the wall force at the fingertip. In the nominal circular optimized trial, the box first
-overlaps the wall plane 43\,ms before fingertip contact and reaches a
-maximum overlap of 11.92\,mm. In the perpendicular optimized trial, the overlap
-starts 16\,ms before contact and reaches 7.15\,mm.
+The lower contact loads are obtained at nearly unchanged entry speeds,
+so the improvement does not come simply from slowing the approach.
+However, the comparison evaluates the complete controllers: differences
+in redundancy resolution, damping and constraint handling also affect
+the response.
 
-If the hand touches the wall first on the real robot, both the Jacobian at
-the contact point and the effective mass for that collision could change.
-Simulating contact on the hand and arm links would help determine whether
-the low-mass postures leave enough clearance. Requirements on tool
-orientation or clearance would limit the choice of postures.
+The main modelling limitation concerns the contact point. Some optimized
+postures bring the hand beyond the wall plane before fingertip contact,
+while the simulated wall force acts only at the fingertip. On the real
+robot, an earlier hand contact would change both the contact Jacobian
+and the relevant effective mass. Before applying the approach to the
+real robot, the first priority is therefore to ensure that the selected
+postures preserve clearance and that the intended fingertip contact
+occurs first. Contact modelling should include the hand and arm links.
 
-The discrete joint bounds use the nominal acceleration predicted from the
-torque command. Contact forces can change the actual motion.
+The joint constraints also rely on nominal motion predictions, whereas
+contact forces can change the actual acceleration. Respecting the
+limits in these nominal trials does not establish robustness to
+disturbances or model errors.
 
-\section{Conclusions and future work}
-With a single weighted QP, the effective mass before impact fell by
-41.56\% in the nominal circular trial and 41.12\% in the perpendicular trial, at
-entry speeds close to the baselines. Peak force fell by
-23.72\% and 20.75\%, respectively, and first-cycle impulse by 45.51\% and
-28.73\%. The pre-impact RMS tracking error increased in both experiments
-and stayed below 0.30\,mm.
-
-The passive elastic model gives a good estimate of the change in peak
-force, and the way the force changes throughout contact with the controller
-active helps explain the measured duration and impulse. Both circular
-controllers complete two continuous laps, and their first contact
-times differ by 1\,ms on each lap.
-
-A first step towards testing robustness in simulation is to repeat the
-perpendicular trials with noise in the measured joint positions and
-velocities. The two runs in each pair would share the same noise levels
-and random seed, with several seeds tested to see how much the results vary.
-Further tests should change the simulated link masses and inertias while
-keeping the controller model the same,
-and enable joint friction and damping. Testing each change separately
-before combining them would help identify which has the largest effect.
-Further tests should also check how missed updates affect joint motion
-and the observer.
-
-At comparable entry speeds, the comparison should check whether the
-reductions in effective mass and contact loads still hold. It should
-also check the recorded samples for limit violations, count false
-detections and measure detection delay and normal-force estimation error.
-
-Before testing on the real Franka Emika R3, it is also important to check
-whether the hand can touch the wall before the fingertip and to measure
-how long the full control loop takes at 1\,kHz.
+Further validation should assess sensitivity to measurement noise,
+model errors, joint friction and missed updates, checking whether the
+impact benefit remains at comparable entry speeds and within the robot
+limits. The full control loop must also be assessed against the
+1\,ms execution budget required for operation at 1\,kHz.
 
 \clearpage
 \appendix
