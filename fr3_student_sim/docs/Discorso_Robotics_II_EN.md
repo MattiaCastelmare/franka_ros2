@@ -26,7 +26,7 @@ The first one, called Baseline, uses Cartesian proportional-derivative feedback,
 
 The second one, called Optimized, maintains the same tracking objective but also uses the effective mass gradient to change the robot configuration online, while respecting the joint limits.
 
-The initial goal was to reduce the effective mass just before the first impact by at least 30 percent. Both controllers must approach the wall, and the normal entry velocity with Optimized must be within five percent of Baseline.
+Our goal was to reduce the effective mass just before the first impact by at least 30 percent. Both controllers must approach the wall, and the normal entry velocity with Optimized must be within five percent of Baseline.
 
 This last condition is important because we do not want to reduce the impact energy simply by slowing down the robot, but by changing its configuration.
 
