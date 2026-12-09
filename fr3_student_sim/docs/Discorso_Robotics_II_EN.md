@@ -106,7 +106,7 @@ The second term is for damping. We use $N_M\dot q$ to pick out the part of the j
 
 The third term is for reducing effective mass. We start with the torque $-k_m\nabla_q m_n$. The minus sign selects the direction opposite to the gradient, and $k_m$ sets the strength of the correction. We project this torque with $N_M^T$ to preserve the nominal fingertip acceleration, then use $M^{-1}$ to turn it into joint acceleration. The factor $\alpha(t)$ brings in this term gradually over the first 100 milliseconds.
 
-The sum is the acceleration we would like the joints to follow. On the next slide, the QP uses it as a reference while enforcing the joint and torque limits.
+The sum is the acceleration we would like the joints to follow. On the next slide, the QP uses this acceleration as a reference while enforcing the joint and torque limits.
 
 ## Slide 9 – Optimized control: quadratic program
 
