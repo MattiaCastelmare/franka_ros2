@@ -96,7 +96,7 @@ For a one-newton force along the wall normal, $h=J^T n$ gives the joint torques.
 
 We then ask how the effective mass changes when we make a small change to each joint angle. A change in posture affects both the inertia matrix $M$ and the way the contact force maps to joint torques through $h$. The first term in brackets shows how the change in $M$ affects the effective mass. The second shows how the change in $h$ affects it. The seven derivatives form the gradient, which we calculate analytically at each control step. The negative gradient indicates the direction in which the effective mass decreases locally.
 
-The middle box shows how we preserve fingertip tracking. The inertia-weighted projector $N_M$ lets us keep the part of a joint acceleration that leaves the fingertip acceleration unchanged, as shown by $JN_M=0$. The mass-gradient correction starts as a torque. We project it with $N_M^T$ and use $M^{-1}$ to turn it into a joint acceleration. The second identity, $JM^{-1}N_M^T=0$, shows that this correction also preserves the fingertip acceleration in the nominal model.
+The middle box shows how we preserve fingertip tracking. The inertia-weighted projector $N_M$ lets us keep the part of a joint acceleration that leaves the fingertip acceleration unchanged, as shown by $JN_M=0$. The mass-gradient correction starts as a torque. We project it with $N_M^T$ and use $M^{-1}$ to turn it into a joint acceleration. The second identity, $JM^{-1}N_M^T=0$, shows that the projected torque has zero contribution to the fingertip acceleration in the nominal model.
 
 The last box builds the preferred acceleration $u_{\mathrm{pref}}$ for the seven joints by adding three terms.
 
