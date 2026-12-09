@@ -124,7 +124,7 @@ We assigned a weight of 1000 to Cartesian tracking in order to give it more impo
 
 It is important to point out that the QP does not directly minimize the effective mass. Instead, mass reduction is promoted indirectly through the preferred acceleration.
 
-The acceleration bounds come from the joint position, velocity and stopping-distance conditions shown next. We also check torque limits for both the command passed to the simulation interface and the total motor torque, which includes gravity.
+The QP also enforces joint acceleration and torque limits.
 
 The problem is strictly convex and has a unique minimizer whenever a feasible solution exists. To solve it, we use OSQP, a numerical solver for convex quadratic programs.
 
