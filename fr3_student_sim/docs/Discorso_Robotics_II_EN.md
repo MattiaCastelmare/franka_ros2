@@ -42,7 +42,7 @@ We define penetration into the wall using the variable delta, which is positive 
 
 The normal force is modeled using a unilateral spring-damper system. The elastic component depends on penetration, while the damping component is active only during compression.
 
-We also introduced a smooth tangential friction component that opposes sliding along the wall. The force acts only at the fingertip; the consequences of this assumption will be discussed at the end.
+We take the fingertip velocity and subtract its component along the wall normal. What remains is the sliding velocity along the wall. We also introduced a smooth tangential friction component that opposes sliding along the wall. The force acts only at the fingertip; the consequences of this assumption will be discussed at the end.
 
 Finally, using the principle of virtual work, we can transform the Cartesian contact force into external joint torques through the transpose of the Jacobian.
 
