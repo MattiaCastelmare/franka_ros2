@@ -14,6 +14,9 @@ import os
 import re
 
 import numpy as np
+import os as _os_fm, sys as _sys_fm
+_sys_fm.path.insert(0, _os_fm.path.dirname(_os_fm.path.dirname(_os_fm.path.abspath(__file__))) if 'human' in __file__ else _os_fm.path.dirname(_os_fm.path.abspath(__file__)))
+from fastmath import fcross, fnorm  # noqa: E402  9/12: fast 3-vector cross / norm (fastmath.py)
 from scipy.spatial.transform import Rotation
 
 SKIN, SWEATER, TROUSERS, HAIR = '.86 .67 .55 1', '.16 .17 .21 1', '.80 .79 .74 1', '.18 .12 .08 1'
@@ -79,15 +82,15 @@ def wrist_angles(sh, E, wr, Rh, side):
     E = np.atleast_2d(E)
     sg = 1.0 if side == 'r' else -1.0
     a = wr - E
-    a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-9)
-    h = np.cross(E - sh, a)
-    h = h / np.maximum(np.linalg.norm(h, axis=1, keepdims=True), 1e-9)
+    a = a / np.maximum(fnorm(a, axis=1, keepdims=True), 1e-9)
+    h = fcross(E - sh, a)
+    h = h / np.maximum(fnorm(h, axis=1, keepdims=True), 1e-9)
     n0 = -sg * h                                                    # the palm's normal at mid position (medial)
     n, x = Rh[:, 2], Rh[:, 0]
     npj = n[None, :] - (a @ n)[:, None] * a
-    npj = npj / np.maximum(np.linalg.norm(npj, axis=1, keepdims=True), 1e-9)
-    psi = np.arctan2(np.einsum('ij,ij->i', np.cross(n0, npj), a), np.einsum('ij,ij->i', n0, npj))
-    rad = sg * np.cross(a, npj)                                     # the thumb's side of the turned forearm
+    npj = npj / np.maximum(fnorm(npj, axis=1, keepdims=True), 1e-9)
+    psi = np.arctan2(np.einsum('ij,ij->i', fcross(n0, npj), a), np.einsum('ij,ij->i', n0, npj))
+    rad = sg * fcross(a, npj)                                     # the thumb's side of the turned forearm
     xa = a @ x
     flex = np.arctan2(npj @ x, xa)
     dev = np.arctan2(np.einsum('ij,j->i', rad, x), xa)
@@ -117,33 +120,33 @@ def wrist_clamp(sh, el, wr, Rh, side):
     if (sup_c, flex_c, dev_c) == (sup, flex, dev):
         return Rh
     sg = 1.0 if side == 'r' else -1.0
-    a = (wr - el) / max(float(np.linalg.norm(wr - el)), 1e-9)
-    h = np.cross(el - sh, a)
-    h = h / max(float(np.linalg.norm(h)), 1e-9)
+    a = (wr - el) / max(float(fnorm(wr - el)), 1e-9)
+    h = fcross(el - sh, a)
+    h = h / max(float(fnorm(h)), 1e-9)
     n0 = -sg * h
     npj = Rotation.from_rotvec(sg * np.radians(sup_c) * a).apply(n0)   # the palm's normal of the turned forearm
-    rad = sg * np.cross(a, npj)
+    rad = sg * fcross(a, npj)
     x = a + np.tan(np.radians(flex_c)) * npj + np.tan(np.radians(dev_c)) * rad
-    x /= np.linalg.norm(x)
+    x /= fnorm(x)
     z = npj - (npj @ x) * x
-    z /= np.linalg.norm(z)
-    return np.column_stack([x, np.cross(z, x), z])
+    z /= fnorm(z)
+    return np.column_stack([x, fcross(z, x), z])
 
 
 def arm_cost(sh, wr, Rh, side, upper, fore):
     """2/12 (the user: "the arm is twisted; both arms can offer"): the least wrist / forearm excess [rad] over WRIST_ROM of this side's arm
     holding the hand frame Rh at the wrist wr, over 12 elbows of the arm's swivel (two-bone geometry), + the reach shortfall [m] x 10."""
     v = wr - sh
-    dist = float(np.linalg.norm(v))
+    dist = float(fnorm(v))
     a = v / max(dist, 1e-9)
     d = min(dist, (upper + fore) * 0.999)
     x = (upper ** 2 - fore ** 2 + d ** 2) / (2.0 * d)   # the elbow's projection on the shoulder-wrist line
     r = np.sqrt(max(upper ** 2 - x ** 2, 0.0))
-    u1 = np.cross(a, [0.0, 0.0, 1.0])
-    if np.linalg.norm(u1) < 1e-6:
+    u1 = fcross(a, [0.0, 0.0, 1.0])
+    if fnorm(u1) < 1e-6:
         u1 = np.array([1.0, 0.0, 0.0])
-    u1 /= np.linalg.norm(u1)
-    u2 = np.cross(a, u1)
+    u1 /= fnorm(u1)
+    u2 = fcross(a, u1)
     th = np.linspace(0.0, 2 * np.pi, 12, endpoint=False)
     E = sh + x * a + r * (np.cos(th)[:, None] * u1 + np.sin(th)[:, None] * u2)
     return float(wrist_excess(sh, E, wr, Rh, side).min()) + 10.0 * max(0.0, dist - (upper + fore))
@@ -159,10 +162,10 @@ def sagittal_arm(sh, fwd, up, wr_t, upper, fore, flex_max_elbow=145.0, prev_phi=
     Returns (elbow, wrist): the wrist is the reachable point nearest the target when none is exact."""
     down = -np.asarray(up, float)
     fwd = np.asarray(fwd, float) - (np.asarray(fwd, float) @ down) * down
-    fwd /= max(np.linalg.norm(fwd), 1e-9)
+    fwd /= max(fnorm(fwd), 1e-9)
     phis = np.radians(np.arange(0.0, 100.5, 1.0))
     E = sh + upper * (np.cos(phis)[:, None] * down + np.sin(phis)[:, None] * fwd)
-    dist = np.linalg.norm(wr_t - E, axis=1)
+    dist = fnorm(wr_t - E, axis=1)
     ua = (E - sh) / upper
     # the elbow's flexion at each: the angle between the upper arm and the forearm pointing at the target
     fa = (wr_t - E) / np.maximum(dist[:, None], 1e-9)
@@ -175,7 +178,7 @@ def sagittal_arm(sh, fwd, up, wr_t, upper, fore, flex_max_elbow=145.0, prev_phi=
         # and the clamp below rarely acts (clamping alone jumped between the two limits when the forearm pointed backwards)
         a0s = np.sin(phis)[:, None] * np.asarray(up, float) + np.cos(phis)[:, None] * fwd
         md = np.asarray(medial, float) - (np.asarray(medial, float) @ fwd) * fwd - (np.asarray(medial, float) @ down) * down
-        md /= max(np.linalg.norm(md), 1e-9)
+        md /= max(fnorm(md), 1e-9)
         fp = fa - np.sum(fa * ua, axis=1)[:, None] * ua
         psi_all = np.arctan2(fp @ md, np.sum(fp * a0s, axis=1))
         lo_r, hi_r = -np.radians(SHOULDER_ROM['ext_rot']), np.radians(SHOULDER_ROM['int_rot'])
@@ -204,11 +207,11 @@ def sagittal_arm(sh, fwd, up, wr_t, upper, fore, flex_max_elbow=145.0, prev_phi=
         ua = (E[i] - sh) / upper
         a0 = np.sin(ph_) * np.asarray(up, float) + np.cos(ph_) * fwd          # the neutral flexion plane's forward, normal to the humerus
         m0 = np.asarray(medial, float) - (np.asarray(medial, float) @ ua) * ua - (np.asarray(medial, float) @ a0) * a0
-        if np.linalg.norm(m0) > 1e-6:
-            m0 /= np.linalg.norm(m0)
+        if fnorm(m0) > 1e-6:
+            m0 /= fnorm(m0)
             fp = fa_i - (fa_i @ ua) * ua
             th = float(np.arccos(np.clip(fa_i @ ua, -1.0, 1.0)))
-            psi = float(np.arctan2(fp @ m0, fp @ a0)) if np.linalg.norm(fp) > 1e-6 else 0.0
+            psi = float(np.arctan2(fp @ m0, fp @ a0)) if fnorm(fp) > 1e-6 else 0.0
             psi_c = float(np.clip(psi, -np.radians(SHOULDER_ROM['ext_rot']), np.radians(SHOULDER_ROM['int_rot'])))
             th_c = float(np.clip(th, 0.0, np.radians(flex_max_elbow)))
             if abs(psi_c - psi) > 1e-6 or abs(th_c - th) > 1e-6:
@@ -232,11 +235,11 @@ def shoulder_angles(M, sh, E, wr):
     E = np.atleast_2d(E)
     iso = lambda v: np.stack([v @ M[:, 1], v @ M[:, 2], v @ M[:, 0]], axis=-1)   # thorax: X forward, Y up, Z outwards
     yh = iso(sh - E)
-    yh = yh / np.maximum(np.linalg.norm(yh, axis=1, keepdims=True), 1e-9)
+    yh = yh / np.maximum(fnorm(yh, axis=1, keepdims=True), 1e-9)
     fa = iso(wr - E)
-    zh = np.cross(fa, yh)
-    zh = zh / np.maximum(np.linalg.norm(zh, axis=1, keepdims=True), 1e-9)
-    xh = np.cross(yh, zh)
+    zh = fcross(fa, yh)
+    zh = zh / np.maximum(fnorm(zh, axis=1, keepdims=True), 1e-9)
+    xh = fcross(yh, zh)
     q = Rotation.from_matrix(np.stack([xh, yh, zh], axis=-1)).as_quat()          # x y z w
     elev = np.degrees(np.arccos(np.clip(yh[:, 1], -1.0, 1.0)))
     tw = 2.0 * np.arctan2(q[:, 1], q[:, 3])
@@ -262,12 +265,12 @@ def _qwxyz(R):
 
 def _q_z_to(v):
     """Quaternion (w x y z) turning +z onto v."""
-    v = v / max(np.linalg.norm(v), 1e-9)
+    v = v / max(fnorm(v), 1e-9)
     c = float(v[2])
     if c < -0.999999:
         return np.array([0.0, 1.0, 0.0, 0.0])
-    q = np.r_[1.0 + c, np.cross([0.0, 0.0, 1.0], v)]
-    return q / np.linalg.norm(q)
+    q = np.r_[1.0 + c, fcross([0.0, 0.0, 1.0], v)]
+    return q / fnorm(q)
 
 
 SKIN_NPZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'skin', 'mh_skin.npz')
@@ -450,7 +453,7 @@ class TwinBody:
                     p_, R_ = T(n)
                     Lc = (np.asarray(z['verts'], float)[np.asarray(z[f'v_{n}'])[w_ > 0.6]] - p_) @ R_
                     c_ = Lc[:, :2].mean(0)
-                    self.fskin[n] = (c_, float(np.percentile(np.linalg.norm(Lc[:, :2] - c_, axis=1), 97)))
+                    self.fskin[n] = (c_, float(np.percentile(fnorm(Lc[:, :2] - c_, axis=1), 97)))
             self.sh_half = float(z['sh_half']) if 'sh_half' in z.files else None
             self.neck_geo = (np.asarray(z['neck_rel'], float), np.asarray(z['neck_dir'], float), float(z['neck_len'])) \
                 if 'neck_rel' in z.files else None
@@ -520,17 +523,17 @@ class TwinBody:
         twist bone as in game rigs), so the wrist's skin does not wring (candy wrapper)."""
         from mh_skin import frame
         ua, fa = el - sh, wr - el
-        h = np.cross(ua, fa)
-        s_ = float(np.linalg.norm(h)) / max(float(np.linalg.norm(ua) * np.linalg.norm(fa)), 1e-9)
+        h = fcross(ua, fa)
+        s_ = float(fnorm(h)) / max(float(fnorm(ua) * fnorm(fa)), 1e-9)
         ar = getattr(self, 'arm_ref', None)
         if ar is None:
             ar = self.arm_ref = {}
         prev = ar.get(sd, self.seg_ref)
         w = float(np.clip(s_ / 0.25, 0.0, 1.0))
-        ref = w * h / max(float(np.linalg.norm(h)), 1e-12) + (1.0 - w) * (prev - (prev @ ua) * ua / max(float(ua @ ua), 1e-12))
-        if np.linalg.norm(ref) < 0.2:
+        ref = w * h / max(float(fnorm(h)), 1e-12) + (1.0 - w) * (prev - (prev @ ua) * ua / max(float(ua @ ua), 1e-12))
+        if fnorm(ref) < 0.2:
             ref = h if s_ > 1e-3 else prev
-        ref = ref / max(float(np.linalg.norm(ref)), 1e-12)
+        ref = ref / max(float(fnorm(ref)), 1e-12)
         ar[sd] = ref
         self._seg(d, f'upper_arm_{sd}', sh, el, ref)
         rf = ref
@@ -569,8 +572,8 @@ class TwinBody:
             return
         up = np.array([0.0, 0.0, 1.0])
         f = np.r_[facing[:2], 0.0]
-        f /= max(np.linalg.norm(f), 1e-9)
-        left = np.cross(up, f)
+        f /= max(fnorm(f), 1e-9)
+        left = fcross(up, f)
         wrist_t = palm + Rh @ np.array([-0.075, 0.0, 0.0])              # the wrist behind the palm (hand_geoms)
         base = np.r_[torso_xy + self.shift, FLOOR]
         hip_c = base + np.array([0.0, 0.0, L['thigh'] + L['shin'] + 0.07])
@@ -609,16 +612,16 @@ class TwinBody:
             for a in np.linspace(0.0, np.radians(self.max_lean_deg), 8):
                 sh, R_lean = shoulder_at(a)
                 tilt = a
-                if np.linalg.norm(wrist_t - sh) <= 0.99 * reach:
+                if fnorm(wrist_t - sh) <= 0.99 * reach:
                     break
-            excess = np.linalg.norm(wrist_t - sh) - 0.99 * reach
+            excess = fnorm(wrist_t - sh) - 0.99 * reach
             if excess > 0.0 and getattr(self, 'no_step', False):   # 2/12: the FR3 twin's person does not walk (the hand is kept within reach)
                 break
             if excess > 0.0:   # still too far: the body steps that much towards it (kept, smoothed: no jump)
                 hd = np.r_[(wrist_t - sh)[:2], 0.0]
-                stepv = 0.5 * excess * hd[:2] / max(np.linalg.norm(hd), 1e-9)
+                stepv = 0.5 * excess * hd[:2] / max(fnorm(hd), 1e-9)
                 if getattr(self, 'step_max', None):   # 2/12: a slow, smooth step (the user: "no jerks")
-                    nv_ = float(np.linalg.norm(stepv))
+                    nv_ = float(fnorm(stepv))
                     stepv = stepv * min(1.0, self.step_max / max(nv_, 1e-9))
                 self.shift = self.shift + stepv
                 if self.stand_max_y is not None and torso_xy[1] + self.shift[1] > self.stand_max_y:
@@ -647,19 +650,19 @@ class TwinBody:
         # 2/12 (the user: "anatomical limits on every joint"): the elbow flexes 0-145 deg only (AAOS; never backwards): the wrist at least
         # the distance of a 145 deg flexion from the shoulder, at most the straight arm
         d_min = float(np.sqrt(a * a + b * b - 2 * a * b * np.cos(np.radians(180.0 - 145.0))))
-        dist = float(np.clip(np.linalg.norm(dv), d_min, reach * 0.999))
-        u = dv / max(np.linalg.norm(dv), 1e-9)
+        dist = float(np.clip(fnorm(dv), d_min, reach * 0.999))
+        u = dv / max(fnorm(dv), 1e-9)
         wr = sh + u * dist
         cos_a = (a * a + dist * dist - b * b) / (2 * a * dist)
         ang = np.arccos(np.clip(cos_a, -1.0, 1.0))
         pole0 = -up + 0.6 * sgn * left
         pole0 = pole0 - (pole0 @ u) * u
-        pole0 /= max(np.linalg.norm(pole0), 1e-9)
+        pole0 /= max(fnorm(pole0), 1e-9)
         el = sh + a * (np.cos(ang) * u + np.sin(ang) * pole0)
         if getattr(self, 'limits', False):
             # 2/12: the elbow's swivel (16 around the shoulder-wrist axis) that keeps the wrist and the shoulder within their ranges
             # (WRIST_ROM, SHOULDER_ROM), the elbow out of the torso, and closest to the natural down-and-out elbow
-            w2 = np.cross(u, pole0)
+            w2 = fcross(u, pole0)
             th = np.linspace(-np.pi, np.pi, 16, endpoint=False)
             P = np.cos(th)[:, None] * pole0 + np.sin(th)[:, None] * w2
             E = sh + a * (np.cos(ang) * u + np.sin(ang) * P)
@@ -671,7 +674,7 @@ class TwinBody:
                     + 0.6 * elev)
             tc0, tc1 = hip_c + up * 0.10, sh_c - R_lean @ (up * 0.05)   # the torso as a capsule, r 0.15
             tt = np.clip((E - tc0) @ (tc1 - tc0) / max((tc1 - tc0) @ (tc1 - tc0), 1e-9), 0.0, 1.0)
-            din = np.linalg.norm(E - tc0 - tt[:, None] * (tc1 - tc0), axis=1)
+            din = fnorm(E - tc0 - tt[:, None] * (tc1 - tc0), axis=1)
             cost = cost + 5.0 * np.maximum(0.0, 0.15 + 0.045 - din)
             el = E[int(np.argmin(cost))]
             if getattr(self, 'sagittal', False):   # 2/12: no abduction: the elbow in the shoulder's sagittal plane (sagittal_arm)
@@ -725,16 +728,16 @@ class TwinBody:
         0.15 s: the head follows the eyes, smoothly)."""
         tgt = palm + 0.3 * v
         g = getattr(self, 'gripper', None)
-        if g is not None and np.linalg.norm(np.asarray(g) - palm) < 0.30:
+        if g is not None and fnorm(np.asarray(g) - palm) < 0.30:
             tgt = np.asarray(g, float)
         dv = tgt - hp
-        if np.linalg.norm(dv) < 1e-6:
+        if fnorm(dv) < 1e-6:
             return R_head
         yaw_b = np.arctan2(f[1], f[0])
         yaw = np.arctan2(dv[1], dv[0])
         dyaw = np.clip((yaw - yaw_b + np.pi) % (2 * np.pi) - np.pi, np.radians(-70), np.radians(70))
         # 26/11 (the user: "the head bent down"): the eyes do part of a downward look, the head ~60 % of it (at most 25 deg down)
-        pitch = np.clip(0.6 * np.arctan2(dv[2], np.linalg.norm(dv[:2])), np.radians(-25), np.radians(20))
+        pitch = np.clip(0.6 * np.arctan2(dv[2], fnorm(dv[:2])), np.radians(-25), np.radians(20))
         yaw = yaw_b + dyaw
         fwd = np.array([np.cos(yaw) * np.cos(pitch), np.sin(yaw) * np.cos(pitch), np.sin(pitch)])
         fwd = 0.7 * fwd + 0.3 * R_head[:, 1]
@@ -742,11 +745,11 @@ class TwinBody:
         prev = getattr(self, 'gaze_f', fwd)
         k = 1.0 - np.exp(-max(dt, 0.0) / 0.15)
         fwd = prev + k * (fwd - prev)
-        fwd /= max(np.linalg.norm(fwd), 1e-9)
+        fwd /= max(fnorm(fwd), 1e-9)
         self.gaze_f, self.gaze_t = fwd, now
-        right = np.cross(fwd, [0.0, 0.0, 1.0])
-        right /= max(np.linalg.norm(right), 1e-9)
-        up = np.cross(right, fwd)
+        right = fcross(fwd, [0.0, 0.0, 1.0])
+        right /= max(fnorm(right), 1e-9)
+        up = fcross(right, fwd)
         return np.column_stack([right, fwd, up])   # the head's x right, y the face's forward, z up (its geoms: the face on +y)
 
     def pose_data(self, d, torso_xy, facing, palm, Rh, hand):
@@ -757,8 +760,8 @@ class TwinBody:
         now = _t.time()
         up = np.array([0.0, 0.0, 1.0])
         f = np.r_[facing[:2], 0.0]
-        f /= max(np.linalg.norm(f), 1e-9)
-        left = np.cross(up, f)
+        f /= max(fnorm(f), 1e-9)
+        left = fcross(up, f)
         R = np.column_stack([left, f, up])
         org = np.r_[torso_xy + self.shift, FLOOR]
         loc = lambda p: R.T @ (np.asarray(p, float) - org)
@@ -795,7 +798,7 @@ class TwinBody:
             W = W.copy()
             c = (W[MJ['sh_l']] + W[MJ['sh_r']]) / 2
             xs = W[MJ['sh_r']] - W[MJ['sh_l']]
-            xs /= max(np.linalg.norm(xs), 1e-9)
+            xs /= max(fnorm(xs), 1e-9)
             for s_, sg_ in (('l', -1.0), ('r', 1.0)):
                 dsh = c + sg_ * self.sh_half * xs - W[MJ[f'sh_{s_}']]
                 for j_ in ('sh', 'el', 'wr', 'pa'):
@@ -824,10 +827,10 @@ class TwinBody:
         sg_side = 1.0 if side == 'r' else -1.0
         c_sh = (W[MJ['sh_l']] + W[MJ['sh_r']]) / 2
         xs = W[MJ['sh_r']] - W[MJ['sh_l']]
-        ft = np.cross(up, xs)
-        ft = np.r_[ft[:2], 0.0] / max(np.linalg.norm(ft[:2]), 1e-9)
+        ft = fcross(up, xs)
+        ft = np.r_[ft[:2], 0.0] / max(fnorm(ft[:2]), 1e-9)
         hd = np.r_[(wrist_t - c_sh)[:2], 0.0]
-        az = float(np.arctan2(np.cross(ft, hd) @ up, ft @ hd)) * -sg_side   # > 0: towards the reaching side
+        az = float(np.arctan2(fcross(ft, hd) @ up, ft @ hd)) * -sg_side   # > 0: towards the reaching side
         lo, hi = np.radians(TRUNK_CONE[0]), np.radians(TRUNK_CONE[1])
         want = (az - hi) if az > hi else (az - lo) if az < lo else 0.0
         want = float(np.clip(want, -np.radians(ROM['trunk_rot']), np.radians(ROM['trunk_rot'])))
@@ -856,7 +859,7 @@ class TwinBody:
         # step at a time: when the hand is past 85 % of the arm, a step that brings it to 75 %, on a minimum-jerk profile (Flash & Hogan
         # 1985) of 0.45-0.8 s; back to the standing point only once the hand is well inside (60 %). Also in the gesture: a step moves the
         # body without turning it, so the person's axes (the shoulders) stay as they are
-        excess = float(np.linalg.norm(dv)) - 0.85 * reach
+        excess = float(fnorm(dv)) - 0.85 * reach
         st = getattr(self, 'step', None)
         if st is not None and now - st[2] >= st[3]:
             self.shift, st = st[1].copy(), None
@@ -864,14 +867,14 @@ class TwinBody:
             to = None
             if excess > 0.0:
                 hd = np.r_[dv[:2], 0.0]
-                to = self.shift + (float(np.linalg.norm(dv)) - 0.75 * reach) * hd[:2] / max(np.linalg.norm(hd), 1e-9)
+                to = self.shift + (float(fnorm(dv)) - 0.75 * reach) * hd[:2] / max(fnorm(hd), 1e-9)
                 if getattr(self, 'stand_max_y', None) is not None:   # 2/12: never a step into the table
                     to = to.copy()
                     to[1] = min(to[1], self.stand_max_y - torso_xy[1])
-            elif float(np.linalg.norm(dv)) < 0.60 * reach and np.linalg.norm(self.shift) > 0.03 and not frz:
+            elif float(fnorm(dv)) < 0.60 * reach and fnorm(self.shift) > 0.03 and not frz:
                 to = np.zeros(2)
-            if to is not None and np.linalg.norm(to - self.shift) > 0.02:
-                st = (self.shift.copy(), to, now, float(np.clip(np.linalg.norm(to - self.shift) / 0.5, 0.45, 0.8)))
+            if to is not None and fnorm(to - self.shift) > 0.02:
+                st = (self.shift.copy(), to, now, float(np.clip(fnorm(to - self.shift) / 0.5, 0.45, 0.8)))
         if st is not None:
             tau = float(np.clip((now - st[2]) / st[3], 0.0, 1.0))
             self.shift = st[0] + (st[1] - st[0]) * (10 * tau ** 3 - 15 * tau ** 4 + 6 * tau ** 5)
@@ -880,8 +883,8 @@ class TwinBody:
         # 27/11: the elbow within its range (ROM['elbow_flex']): never locked straight or hyperextended, never folded flat
         e0, e1 = np.radians(180.0 - ROM['elbow_flex'][0]), np.radians(180.0 - ROM['elbow_flex'][1])   # the inner angle at the elbow
         d_max, d_min = np.sqrt(a * a + b * b - 2 * a * b * np.cos(e0)), np.sqrt(a * a + b * b - 2 * a * b * np.cos(e1))
-        dist = float(np.clip(np.linalg.norm(dv), d_min, d_max))
-        u = dv / max(np.linalg.norm(dv), 1e-9)
+        dist = float(np.clip(fnorm(dv), d_min, d_max))
+        u = dv / max(fnorm(dv), 1e-9)
         ang = np.arccos(np.clip((a * a + dist * dist - b * b) / (2 * a * dist), -1.0, 1.0))
         # 27/11 (the user: "the elbow bends backwards, unnatural; follow my body's landmarks in the bags"): the elbow went behind the
         # back with the hand at the hip: "down" made perpendicular to a shoulder-wrist line pointing down-forward is BACKWARDS, and the
@@ -897,14 +900,14 @@ class TwinBody:
         # INWARDS (the elbow towards the body, the arm bent backwards). A human elbow points back when the forearm goes forward (the
         # flexion is forward): back, down and a little out
         pdef = -0.6 * M[:, 1] - 0.6 * M[:, 2] + 0.4 * outw
-        pdef = pdef / np.linalg.norm(pdef)
+        pdef = pdef / fnorm(pdef)
         mix = float(os.environ.get('SIM_SWIVEL_DATA', '0.3'))
         e_t = (mix * (M @ self.mm.swivel(M.T @ dv / reach)) + (1.0 - mix) * pdef) if self.mm is not None else pdef
         p0 = e_t - (e_t @ u) * u
-        if np.linalg.norm(p0) < 1e-3:
+        if fnorm(p0) < 1e-3:
             p0 = pdef - (pdef @ u) * u
-        p0 /= max(np.linalg.norm(p0), 1e-9)
-        q0 = np.cross(u, p0)
+        p0 /= max(fnorm(p0), 1e-9)
+        q0 = fcross(u, p0)
         phis = np.radians(np.arange(-180.0, 180.0, 5.0))
         dirs = np.cos(phis)[:, None] * p0 + np.sin(phis)[:, None] * q0
         E = sh + a * (np.cos(ang) * u + np.sin(ang) * dirs)
@@ -925,16 +928,16 @@ class TwinBody:
             pole = ps[1] + (1.0 - np.exp(-dt_f / 0.15)) * (pole - ps[1])
         self.pole_s = (side, pole.copy())
         pole = pole - (pole @ u) * u
-        if np.linalg.norm(pole) < 1e-4:
+        if fnorm(pole) < 1e-4:
             pole = p0
-        pole /= max(np.linalg.norm(pole), 1e-9)
+        pole /= max(fnorm(pole), 1e-9)
         el = sh + a * (np.cos(ang) * u + np.sin(ang) * pole)
         # near the straight arm the IK elbow swings with the pole: its direction from the shoulder low-passed (0.06 s), the upper arm's
         # length kept (the forearm to the wrist differs by a few mm at most)
         es = getattr(self, 'el_s', None)
         if es is not None and es[0] == side and dt_f > 0.0:
             ed = es[1] + (1.0 - np.exp(-dt_f / 0.06)) * ((el - sh) - es[1])
-            el = sh + a * ed / max(np.linalg.norm(ed), 1e-9)
+            el = sh + a * ed / max(fnorm(ed), 1e-9)
         self.el_s = (side, el - sh)
         wr = sh + u * dist
         # 27/11: no elbow could hold the scripted hand within the wrist's ranges (the swivel above): the hand turned within them, the palm
@@ -945,11 +948,11 @@ class TwinBody:
                 break
             Rh = Rc
             dv = palm + Rh @ np.array([-0.075, 0.0, 0.0]) - sh
-            dist = float(np.clip(np.linalg.norm(dv), d_min, d_max))
-            u = dv / max(np.linalg.norm(dv), 1e-9)
+            dist = float(np.clip(fnorm(dv), d_min, d_max))
+            u = dv / max(fnorm(dv), 1e-9)
             ang = np.arccos(np.clip((a * a + dist * dist - b * b) / (2 * a * dist), -1.0, 1.0))
             pl = (el - sh) - ((el - sh) @ u) * u
-            pl = pl / np.linalg.norm(pl) if np.linalg.norm(pl) > 1e-6 else pole
+            pl = pl / fnorm(pl) if fnorm(pl) > 1e-6 else pole
             el = sh + a * (np.cos(ang) * u + np.sin(ang) * pl)
             wr = sh + u * dist
         if os.environ.get('SIM_WRIST_ROM') != '0':   # still out after the arm's passes: the hand turned on the wrist as it is (the palm
@@ -959,7 +962,7 @@ class TwinBody:
             sup_, flex_, dev_ = (float(v[0]) for v in wrist_angles(sh, el, wr, Rh, side))
             elev_, rot_ = (float(v[0]) for v in shoulder_angles(M, sh, el, wr))
             ua_, fa_ = el - sh, wr - el
-            elb_ = float(np.degrees(np.arccos(np.clip(ua_ @ fa_ / max(np.linalg.norm(ua_) * np.linalg.norm(fa_), 1e-9), -1, 1))))
+            elb_ = float(np.degrees(np.arccos(np.clip(ua_ @ fa_ / max(fnorm(ua_) * fnorm(fa_), 1e-9), -1, 1))))
             js = getattr(self, 'jstats', None)
             if js is None:
                 js = self.jstats = {'rows': [], 't': now}
@@ -1018,7 +1021,7 @@ class TwinBody:
         need = 0.22 - float((wo - pel) @ out)
         if need > 0.0:
             ax = Rt[:, 1]
-            th = min(need / max(np.linalg.norm(wo - so), 0.1), np.radians(ROM['hang_abd']))   # 27/11: at most 20 deg (an arm out like a wing otherwise)
+            th = min(need / max(fnorm(wo - so), 0.1), np.radians(ROM['hang_abd']))   # 27/11: at most 20 deg (an arm out like a wing otherwise)
             from scipy.spatial.transform import Rotation as _Rot
             for sg_ in (1.0, -1.0):
                 Rr = _Rot.from_rotvec(sg_ * th * ax).as_matrix()
@@ -1028,7 +1031,7 @@ class TwinBody:
         hdir = po - wo
         from mh_skin import frame as _fr
         self._arm(d, o, so, eo, wo, _fr(hdir, self.seg_ref), f'hang_{o}')
-        self._seg(d, 'hang_hand', wo, wo + 0.13 * hdir / max(np.linalg.norm(hdir), 1e-9))
+        self._seg(d, 'hang_hand', wo, wo + 0.13 * hdir / max(fnorm(hdir), 1e-9))
         self._put(d, f'delt_{o}', so)
         self._put(d, f'elbow_{o}', eo)
         self._put(d, f'wrist_{o}', wo)
@@ -1038,8 +1041,8 @@ class TwinBody:
             self._put(d, f'knee_{s_}', g(f'kn_{s_}'))
             fa, fb = g(f'an_{s_}'), g(f'to_{s_}')
             yv = np.r_[(fb - fa)[:2], 0.0]
-            yv = yv / np.linalg.norm(yv) if np.linalg.norm(yv) > 1e-6 else f
-            self._put(d, f'foot_{s_}', np.r_[((fa + fb) / 2)[:2], FLOOR + 0.045], np.column_stack([np.cross(yv, up), yv, up]))
+            yv = yv / fnorm(yv) if fnorm(yv) > 1e-6 else f
+            self._put(d, f'foot_{s_}', np.r_[((fa + fb) / 2)[:2], FLOOR + 0.045], np.column_stack([fcross(yv, up), yv, up]))
         self.hand_state, self.side_now = hand, side
         if not getattr(self, 'fingers_later', False):
             self.fingers(d, None, palm, Rh, hand)
@@ -1048,7 +1051,7 @@ class TwinBody:
         """27/11: a phalanx's radius for closing it on the object: its skin's radius plus its axis' offset (the skin's surface, whichever
         side faces the object), at least the capsule's."""
         fs = getattr(self, 'fskin', {}).get(f'f{side}_{fname}_{k}')
-        return RAD[k] if fs is None else max(RAD[k], fs[1] + float(np.linalg.norm(fs[0])))
+        return RAD[k] if fs is None else max(RAD[k], fs[1] + float(fnorm(fs[0])))
 
     def penetration(self, V):
         """26/11: the deepest a phalanx goes into the object (> 0 = inside by that much) [m], 9 points along each phalanx (KD-tree)."""
@@ -1182,15 +1185,15 @@ class TwinBody:
         d1 = d0
         if hold_t:
             d1 = np.asarray(tt, float) - p1
-            d1 /= max(np.linalg.norm(d1), 1e-9)
+            d1 /= max(fnorm(d1), 1e-9)
             cang = float(np.clip(d1 @ d0, -1.0, 1.0))
             if np.arccos(cang) > np.radians(60.0):   # limited to 60 deg off the metacarpal, in the same plane
                 pp = d1 - cang * d0
-                pp /= max(np.linalg.norm(pp), 1e-9)
+                pp /= max(fnorm(pp), 1e-9)
                 d1 = np.cos(np.radians(60.0)) * d0 + np.sin(np.radians(60.0)) * pp
         bend = 0.6 * Z - 0.4 * Y
         bend = bend - (bend @ d1) * d1
-        bend /= np.linalg.norm(bend)
+        bend /= fnorm(bend)
         th_max = (0.25, 0.35, 0.3) if (hand == 'hold' and getattr(self, 'grip', '') == 'support') else tuple(0.6 * a for a in c_max)
         c_keep = c_max
         c_max = (th_max[1], th_max[2], 0.0)

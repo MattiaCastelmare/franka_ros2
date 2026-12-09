@@ -19,6 +19,9 @@ The hand's orientation in the world (offer_frame) faces the robot: never the bac
 import os
 
 import numpy as np
+import os as _os_fm, sys as _sys_fm
+_sys_fm.path.insert(0, _os_fm.path.dirname(_os_fm.path.dirname(_os_fm.path.abspath(__file__))) if 'human' in __file__ else _os_fm.path.dirname(_os_fm.path.abspath(__file__)))
+from fastmath import fcross, fnorm  # noqa: E402  9/12: fast 3-vector cross / norm (fastmath.py)
 from scipy.spatial import cKDTree
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -141,7 +144,7 @@ def _axes(V):
 
 def _rot(axis, deg):
     a = np.radians(deg)
-    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    axis = np.asarray(axis, float) / fnorm(axis)
     k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
     return np.eye(3) + np.sin(a) * k + (1 - np.cos(a)) * k @ k
 
@@ -149,12 +152,12 @@ def _rot(axis, deg):
 def _align(a_o, a_h, b_o, b_h):
     """The rotation (object -> hand) taking a_o exactly onto a_h and b_o as near b_h as possible."""
     def basis(a, b):
-        a = np.asarray(a, float) / np.linalg.norm(a)
+        a = np.asarray(a, float) / fnorm(a)
         b = np.asarray(b, float) - (np.asarray(b, float) @ a) * a
-        if np.linalg.norm(b) < 1e-6:
-            b = np.cross(a, [1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else np.cross(a, [0.0, 1.0, 0.0])
-        b /= np.linalg.norm(b)
-        return np.column_stack([a, b, np.cross(a, b)])
+        if fnorm(b) < 1e-6:
+            b = fcross(a, [1.0, 0.0, 0.0]) if abs(a[0]) < 0.9 else fcross(a, [0.0, 1.0, 0.0])
+        b /= fnorm(b)
+        return np.column_stack([a, b, fcross(a, b)])
     return basis(a_h, b_h) @ basis(a_o, b_o).T
 
 
@@ -166,7 +169,7 @@ def _end_section(V, c, la, s_at, half=0.012):
         return None, None
     q = near - c - np.outer((near - c) @ la, la)
     centre = c + s_at * la + q.mean(0)
-    w = np.max(np.linalg.norm(q - q.mean(0), axis=1)) * 2.0
+    w = np.max(fnorm(q - q.mean(0), axis=1)) * 2.0
     return w, centre
 
 
@@ -272,13 +275,13 @@ def place(name, pose, V, rng):
             zl = -Y                                       # its +z up = the right thumb's side
             if name in HANDLE and rng.uniform() < 0.5:   # by the handle: the bar in the fist, the cup's wall beyond the fingers
                 xl = -Z
-                R = np.column_stack([xl, np.cross(zl, xl), zl])
+                R = np.column_stack([xl, fcross(zl, xl), zl])
                 gp = np.array([0.012, 0.0, 0.0])
                 gp[2] = float(palm_top(gp[None, :2])[0]) + HANDLE[name]['bar_r'] + CLEAR
                 t = gp - R @ np.array([HANDLE[name]['axis_x'], 0.0, 0.0])
                 return out('power', 'SIDE', t, R, gp)
             xl = Z                                        # around the body: the handle (if any) away from the palm, out to the robot
-            R = np.column_stack([xl, np.cross(zl, xl), zl])
+            R = np.column_stack([xl, fcross(zl, xl), zl])
             body = V[np.abs(V[:, 0]) < 0.06] if name in HANDLE else V
             r_g = 0.5 * float(np.ptp(body[:, 1]))
             if r_g > 0.055:   # a hand wraps a mug or a can (5 cm radius), not a jar
@@ -325,16 +328,16 @@ def hinge(sh, el, wr, fwd=None):
     """The elbow's flexion axis (twin_body.wrist_angles: upper arm x forearm). 2/12, 12:20: with the elbow nearly straight that cross
     product vanishes and flips (a "supination of 88 deg" then turned the palm to the person, not up): blended, below 30 deg of flexion,
     into the person's right (fwd x up: the axis of the twin's arm, raised in the sagittal plane only)."""
-    a = (wr - el) / max(float(np.linalg.norm(wr - el)), 1e-9)
-    u = (el - sh) / max(float(np.linalg.norm(el - sh)), 1e-9)
-    h = np.cross(u, a)
-    s_ = float(np.linalg.norm(h))
+    a = (wr - el) / max(float(fnorm(wr - el)), 1e-9)
+    u = (el - sh) / max(float(fnorm(el - sh)), 1e-9)
+    h = fcross(u, a)
+    s_ = float(fnorm(h))
     if fwd is not None:
         f = np.r_[np.asarray(fwd, float)[:2], 0.0]
-        ref = np.cross(f / max(np.linalg.norm(f), 1e-9), [0.0, 0.0, 1.0])
+        ref = fcross(f / max(fnorm(f), 1e-9), [0.0, 0.0, 1.0])
         ref = ref - (ref @ a) * a
-        if np.linalg.norm(ref) > 1e-6:
-            ref /= np.linalg.norm(ref)
+        if fnorm(ref) > 1e-6:
+            ref /= fnorm(ref)
             hu = h / max(s_, 1e-9)
             # 2/12, 13:30: the raw cross product IS the anatomical hinge whenever the elbow is bent (an elbow flexes one way only): it is
             # kept as it is, and the reference is turned to agree with it (turning the hinge to the person's right flipped it at every
@@ -343,10 +346,10 @@ def hinge(sh, el, wr, fwd=None):
                 ref = -ref
             w = float(np.clip(s_ / 0.5, 0.0, 1.0))          # sin(30 deg) = 0.5: below 30 deg of flexion, more and more the reference
             h = w * hu + (1.0 - w) * ref
-            s_ = float(np.linalg.norm(h))
+            s_ = float(fnorm(h))
     if s_ < 1e-9:
-        h = np.cross(a, [0.0, 0.0, 1.0])
-        s_ = float(np.linalg.norm(h))
+        h = fcross(a, [0.0, 0.0, 1.0])
+        s_ = float(fnorm(h))
     return h / s_
 
 
@@ -372,28 +375,28 @@ def _hand_from_angles(sh, el, wr, side, sup, flex, dev, fwd=None):
     supination (+) / pronation (-) from the mid position (thumb up, palm medial), wrist flexion (+, towards the palm) / extension,
     radial (+) / ulnar deviation; the same convention as twin_body.wrist_angles."""
     sg = 1.0 if side == 'r' else -1.0
-    a = (wr - el) / max(float(np.linalg.norm(wr - el)), 1e-9)
+    a = (wr - el) / max(float(fnorm(wr - el)), 1e-9)
     h = hinge(sh, el, wr, fwd)
     n0 = -sg * h
     npj = _rot(a, np.degrees(sg * np.radians(sup))) @ n0
-    rad = sg * np.cross(a, npj)
+    rad = sg * fcross(a, npj)
     x = a + np.tan(np.radians(flex)) * npj + np.tan(np.radians(dev)) * rad
-    x /= np.linalg.norm(x)
+    x /= fnorm(x)
     z = npj - (npj @ x) * x
-    z /= np.linalg.norm(z)
-    return np.column_stack([x, np.cross(z, x), z])
+    z /= fnorm(z)
+    return np.column_stack([x, fcross(z, x), z])
 
 
 def angles_of(sh, el, wr, side, R, fwd=None):
     """The inverse of hand_from_angles (the same robust hinge): (supination, flexion, deviation) [deg] of the hand frame R."""
     sg = 1.0 if side == 'r' else -1.0
-    a = (wr - el) / max(float(np.linalg.norm(wr - el)), 1e-9)
+    a = (wr - el) / max(float(fnorm(wr - el)), 1e-9)
     n0 = -sg * hinge(sh, el, wr, fwd)
     z, x = R[:, 2], R[:, 0]
     npj = z - (a @ z) * a
-    npj /= max(float(np.linalg.norm(npj)), 1e-9)
-    sup = sg * np.degrees(np.arctan2(np.cross(n0, npj) @ a, n0 @ npj))
-    rad = sg * np.cross(a, npj)
+    npj /= max(float(fnorm(npj)), 1e-9)
+    sup = sg * np.degrees(np.arctan2(fcross(n0, npj) @ a, n0 @ npj))
+    rad = sg * fcross(a, npj)
     xa = float(a @ x)
     return (float(sup), float(np.degrees(np.arctan2(npj @ x, xa))), float(np.degrees(np.arctan2(rad @ x, xa))))
 
@@ -420,11 +423,11 @@ def pose_cost(pose, side, R, fwd, upright=False):
     The back of the hand towards the robot costs a lot."""
     up = np.array([0.0, 0.0, 1.0])
     f = np.r_[np.asarray(fwd, float)[:2], 0.0]
-    f /= np.linalg.norm(f)
+    f /= fnorm(f)
     sgy = -1.0 if side == 'r' else 1.0          # the thumb's side in the hand frame (y)
     x, y, z = R[:, 0], R[:, 1], R[:, 2]
     want = lambda el_deg: np.cos(np.radians(el_deg)) * f + np.sin(np.radians(el_deg)) * up
-    ang = lambda u, v: float(np.degrees(np.arccos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-12), -1, 1))))
+    ang = lambda u, v: float(np.degrees(np.arccos(np.clip(u @ v / max(fnorm(u) * fnorm(v), 1e-12), -1, 1))))
     if pose in ('palm', 'cupped'):
         cost = ang(z, up)   # 2/12, 14:00 (the user: "tilted, the cup would slide with real gravity"): the palm level
     elif pose == 'end':   # the bar (across the fingers, as the marker) at the robot, 15 deg up, the palm up-ish (POSE_ANGLES)
@@ -483,13 +486,13 @@ def offer_frame(pose, side, fwd, rng, upright=False):
     (horizontal, towards the robot). The back of the hand never faces the robot. The left hand: its own mirror (sg)."""
     up = np.array([0.0, 0.0, 1.0])
     f = np.r_[np.asarray(fwd, float)[:2], 0.0]
-    f /= np.linalg.norm(f)
-    right = np.cross(f, up)
+    f /= fnorm(f)
+    right = fcross(f, up)
     sg = 1.0 if side == 'r' else -1.0
     Zh = np.array([0.0, 0.0, 1.0])
     if pose == 'palm':        # the palm up, the fingers to the robot (a little outwards), fingertips 5-12 deg down (presented)
         x = _rot(up, sg * rng.uniform(-5, 15)) @ f
-        R = np.column_stack([x, np.cross(up, x), up])
+        R = np.column_stack([x, fcross(up, x), up])
         return _rot(R[:, 1], rng.uniform(5, 12)) @ R
     # the thumb-up hand: the right hand's -y up, the palm medial, the fingers forward
     R = np.column_stack([f, -sg * up, -sg * right])

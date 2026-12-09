@@ -515,6 +515,10 @@ class GraspPoseNode(Node):
         except Exception as error:
             self.backend = None
             self.get_logger().error(f'HGGD not available ({error}): idle')
+            # 9/12 (lab Alienware without /ros2_ws/hggd): a subclass with its own backend (grasp_pose_rl) still needs the D405
+            # skeleton thread, which was started only after a successful HGGD load (else 'd405 0': no grasp ever)
+            if getattr(self, 'skeleton_async', False) and getattr(self, 'gripper', None):
+                threading.Thread(target=self._skeleton_worker, daemon=True).start()
 
     def log_stats(self):
         if self.backend is not None and self.stats['cycles']:

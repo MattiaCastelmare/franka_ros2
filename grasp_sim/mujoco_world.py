@@ -23,12 +23,16 @@ Paced to real time (slower when the computer is: everything runs on /clock). Win
 
 import array
 import os
+import sys
 import threading
 import time
 
 import mujoco
 import mujoco.viewer
 import numpy as np
+import os as _os_fm, sys as _sys_fm
+_sys_fm.path.insert(0, _os_fm.path.dirname(_os_fm.path.dirname(_os_fm.path.abspath(__file__))) if 'human' in __file__ else _os_fm.path.dirname(_os_fm.path.abspath(__file__)))
+from fastmath import fcross, fnorm  # noqa: E402  9/12: fast 3-vector cross / norm (fastmath.py)
 import rclpy
 from geometry_msgs.msg import PoseStamped, TransformStamped, WrenchStamped
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
@@ -184,6 +188,37 @@ def build_model():
         pos = t if c['parent'] == 'base' else scene.LINK8_IN_LINK7 + t
         parent.add_camera(name=name, pos=pos, quat=scene.matrix_quat(R @ flip),
                           fovy=float(np.degrees(2.0 * np.arctan(h / 2.0 / K[1, 1]))))
+    # 9/12/2026 (the user: "the camera and its mount on the twin as on the real robot"): the D405 body and Franka's printed mount
+    # (guide R02241, Oct 2025: screwed to the flange with one of the hand's M6 screws, the camera on the hand's front face, axis
+    # parallel to the fingers, 52.5 mm from the flange axis, 65.5 mm under the flange; the 14/10 AprilTag extrinsics put the
+    # colour optical frame at 60 / 73 mm, the colour imager ~9 mm off the body centre). Visual only (contype 0): the D455 sees
+    # them, the D405 does not (behind its lens), the grasp physics is unchanged. GRASP_SIM_CAM_MOUNT=0: without them
+    if os.environ.get('GRASP_SIM_CAM_MOUNT', '1') == '1':
+        R5, t5 = scene.CAMERAS['d405']['pose']
+        link7 = spec.body('fr3_link7')
+        o = scene.LINK8_IN_LINK7 + t5                    # colour optical origin in fr3_link7 (= fr3_link8 + 0.107 z)
+        q5 = scene.matrix_quat(R5)
+        # D405 body 42 x 42 x 23 mm: centre 9 mm along the optical x (the colour imager is the left one), 11.5 mm behind the lens
+        link7.add_geom(name='d405_body', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.021, 0.021, 0.0115],
+                       pos=o + R5 @ np.array([0.009, 0.0, -0.0115]), quat=q5, rgba=[0.12, 0.12, 0.13, 1.0],
+                       contype=0, conaffinity=0, group=1, mass=0.0)
+        link7.add_geom(name='d405_lens', type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.006, 0.001, 0.0],
+                       pos=o + R5 @ np.array([0.0, 0.0, 0.0005]), quat=q5, rgba=[0.02, 0.02, 0.05, 1.0],
+                       contype=0, conaffinity=0, group=1, mass=0.0)
+        # the mount: a plate from the flange down the hand's front face to the camera's back, and the shelf under the camera
+        radial = np.r_[o[:2] - scene.LINK8_IN_LINK7[:2], 0.0]
+        r = np.linalg.norm(radial)
+        u = radial / r                                  # from the flange axis towards the camera, in the flange plane
+        z_top, z_cam = scene.LINK8_IN_LINK7[2] + 0.004, o[2] - 0.023
+        yaw = np.arctan2(u[1], u[0])
+        qz = scene.matrix_quat(np.array([[np.cos(yaw), -np.sin(yaw), 0.0], [np.sin(yaw), np.cos(yaw), 0.0], [0.0, 0.0, 1.0]]))
+        plate_r = r - 0.021 - 0.004
+        link7.add_geom(name='d405_mount_plate', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.004, 0.022, (z_cam - z_top) / 2 + 0.004],
+                       pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + plate_r * u + np.array([0.0, 0.0, (z_top + z_cam) / 2]),
+                       quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=0, conaffinity=0, group=1, mass=0.0)
+        link7.add_geom(name='d405_mount_shelf', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.016, 0.022, 0.003],
+                       pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + (plate_r + 0.012) * u + np.array([0.0, 0.0, z_cam]),
+                       quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=0, conaffinity=0, group=1, mass=0.0)
 
     world = spec.worldbody
     world.add_light(pos=[0.6, 0.0, 2.5], dir=[0.0, 0.0, -1.0], diffuse=[0.6, 0.6, 0.6], castshadow=False)
@@ -306,6 +341,9 @@ def build_model():
     if os.environ.get('GRASP_SIM_ZNEAR_M'):
         model.vis.map.znear = float(os.environ['GRASP_SIM_ZNEAR_M']) / max(float(model.stat.extent), 1e-6)
     return model
+
+
+PROF_C = {} if os.environ.get('GRASP_SIM_PROFILE', '0') == '1' else None   # 9/12: wall time inside control()
 
 
 class World(Node):
@@ -434,6 +472,40 @@ class World(Node):
 
     # ------------------------------------------------------------ physics step
     def gravity(self):
+        # 9/12 (real time): the same torque in one call, the jacobian of the robot subtree's centre of mass times its mass
+        # (sum_b J_com,b^T m_b g = J_subtree^T M g when the subtree is exactly the robot's massive bodies; checked at start)
+        if getattr(self, '_grav_fast', None) is None:
+            self._grav_fast = False
+            try:
+                g_old = self.gravity_slow()
+                tops = [b for b in self.robot_bodies if b > 0 and int(self.m.body_parentid[b]) not in self.robot_bodies]
+                root = tops[0] if len(tops) == 1 else -1
+                self._grav_root = root
+                g_new = self.gravity_subtree()
+                same = {b for b in range(1, self.m.nbody) if self.m.body_mass[b] > 0 and self._in_subtree(b, root)} == \
+                       {b for b in range(1, self.m.nbody) if self.m.body_mass[b] > 0.0 and b in self.robot_bodies}
+                self._grav_fast = bool(same and np.allclose(g_old, g_new, atol=1e-6))
+                self.get_logger().info(f'gravity: subtree jacobian {"on" if self._grav_fast else "off"} (max diff '
+                                       f'{float(np.max(np.abs(g_old - g_new))):.2e} N m, same bodies {same})')
+            except Exception as error:  # noqa: BLE001
+                self.get_logger().warn(f'gravity: subtree jacobian off ({error})')
+        return self.gravity_subtree() if self._grav_fast else self.gravity_slow()
+
+    def _in_subtree(self, b, root):
+        while b > 0:
+            if b == root:
+                return True
+            b = int(self.m.body_parentid[b])
+        return False
+
+    def gravity_subtree(self):
+        m, d = self.m, self.d
+        if not hasattr(self, '_jacs'):
+            self._jacs = np.zeros((3, m.nv))
+        mujoco.mj_jacSubtreeCom(m, d, self._jacs, self._grav_root)
+        return (-(self._jacs.T @ (m.body_subtreemass[self._grav_root] * m.opt.gravity)))[self.arm_v]
+
+    def gravity_slow(self):
         """The arm's gravity torque at the present q (what the FR3 firmware adds to the command): sum of J_com^T m g over the bodies."""
         m, d = self.m, self.d
         if not hasattr(self, '_jacp'):
@@ -481,8 +553,15 @@ class World(Node):
             self.q_des = np.clip(self.q_des + self.qd_des * DT, q - P_MAX, q + P_MAX)
         else:
             self.qd_des, self.q_des = qd.copy(), q.copy()
-        mujoco.mj_fullM(m, self.M, d.qM)
-        tau_ff = self.M[np.ix_(self.arm_v, self.arm_v)] @ a
+        _tp = time.perf_counter()
+        # 9/12: M_arm @ a as (M @ v)[arm] with v = a on the arm's dofs and 0 elsewhere (mj_mulM on the sparse M: the same numbers,
+        # without building the full nv x nv matrix at every 1 ms step)
+        if not hasattr(self, '_mv'):
+            self._mv, self._mres = np.zeros(m.nv), np.zeros(m.nv)
+        self._mv[:] = 0.0
+        self._mv[self.arm_v] = a
+        mujoco.mj_mulM(m, d, self._mres, self._mv)
+        tau_ff = self._mres[self.arm_v].copy()
         if FR3_LIMITS:   # ffScale: the feedforward fades near the envelope in the direction it pushes (braking passes in full)
             lo, hi = qdot_envelope(q)
             margin = np.where(tau_ff > 0.0, hi - qd, qd - lo)
@@ -491,7 +570,10 @@ class World(Node):
         tau = (tau_ff + d.qfrc_bias[self.arm_v]
                + KP * (self.q_des - q) + KD * (self.qd_des - qd))
         if FR3_IO:
+            _tp = time.perf_counter()
             g = self.gravity()
+            if PROF_C is not None:
+                PROF_C['gravity'] = PROF_C.get('gravity', 0.0) + time.perf_counter() - _tp
             user = np.clip(tau - g, -TORQUE_LIMIT, TORQUE_LIMIT)          # tau_J_d: what the controller sends (gravity: firmware)
             prev = getattr(self, 'tau_user_prev', None)
             if prev is not None:                                          # franka::limitRate(kMaxTorqueRate, tau_J, tau_J_d)
@@ -509,7 +591,10 @@ class World(Node):
         d.qfrc_applied[self.finger_v] = np.clip(f, -scene.GRASP_FORCE_N, scene.GRASP_FORCE_N)
 
         if hand is not None and PERSON_KUKA:
+            _tp = time.perf_counter()
             hand = self.filter_hand(hand)
+            if PROF_C is not None:
+                PROF_C['filter_hand'] = PROF_C.get('filter_hand', 0.0) + time.perf_counter() - _tp
         posture = scene.hand_posture(held) if held else (scene.hand_posture(self.last_object)
                                                          if self.last_object else 'cup')
         if hand is None:
@@ -526,7 +611,7 @@ class World(Node):
                 d.mocap_pos[i] = self.park[p]
             if PHYSICS:   # a hand entering or leaving the scene jumps with its target (no slingshot on the soft weld)
                 a, v = self.handbody_q[p], self.handbody_v[p]
-                if np.linalg.norm(d.qpos[a:a + 3] - d.mocap_pos[i]) > 0.25:
+                if fnorm(d.qpos[a:a + 3] - d.mocap_pos[i]) > 0.25:
                     d.qpos[a:a + 3], d.qpos[a + 3:a + 7], d.qvel[v:v + 6] = d.mocap_pos[i], d.mocap_quat[i], 0.0
                     if self.welded is not None and self.welded[0] == p:   # 2/12: the object it holds jumps with it
                         n_ = self.welded[1]
@@ -538,7 +623,10 @@ class World(Node):
                         d.qvel[ov:ov + 6] = 0.0
         self.posture_now = posture
         if hand is not None:
+            _tp = time.perf_counter()
             self.place_person(hand)
+            if PROF_C is not None:
+                PROF_C['place_person'] = PROF_C.get('place_person', 0.0) + time.perf_counter() - _tp
         elif self.tb is not None and self.tb_torso is not None:
             self.tb_torso, self.hand_R_used, self.hand_vis = None, None, None   # the next offer: a new standing point
             self.body_offset = np.zeros(3)
@@ -575,9 +663,15 @@ class World(Node):
                 d.qpos[a:a + 7], d.qvel[v:v + 6] = self.pinned[1], 0.0
         self.sleep_n = getattr(self, 'sleep_n', 0) + 1
         if self.sleep_n % 20 == 1:
+            _tp = time.perf_counter()
             self.sleep_parked()
+            if PROF_C is not None:
+                PROF_C['sleep_parked'] = PROF_C.get('sleep_parked', 0.0) + time.perf_counter() - _tp
         if PHYSICS:
+            _tp = time.perf_counter()
             self.physics_hold(posture, hand)
+            if PROF_C is not None:
+                PROF_C['physics_hold'] = PROF_C.get('physics_hold', 0.0) + time.perf_counter() - _tp
         elif self.attached:  # held: placed in the hand at every step
             self.last_object = held
             p, R = self.grip[held]
@@ -675,7 +769,7 @@ class World(Node):
                         worst, out = r_ - dd[k_], q[k_] - V[ii[k_]]
                 if worst < 0.0015 or out is None:
                     break
-                n_out = out / max(np.linalg.norm(out), 1e-9)
+                n_out = out / max(fnorm(out), 1e-9)
                 self.tb.thumb_target = np.asarray(self.tb.thumb_target, float) + 0.005 * n_out
                 self.tb.fingers(d, m, palm, Rh, 'hold', obj_group=OBJ_GROUP)
 
@@ -692,7 +786,7 @@ class World(Node):
                     self.asleep.discard(n)
                 continue
             if n not in self.asleep:
-                if np.linalg.norm(d.qpos[a:a + 3] - self.parked[n][:3]) > 0.05 and d.qpos[a + 2] > scene.FLOOR_Z + 0.3:
+                if fnorm(d.qpos[a:a + 3] - self.parked[n][:3]) > 0.05 and d.qpos[a + 2] > scene.FLOOR_Z + 0.3:
                     continue   # still in the scene (fell on the table): physics until the scenario parks it
                 m.geom_contype[g], m.geom_conaffinity[g] = 0, 0
                 m.body_gravcomp[b] = 1.0   # weightless and untouched: it stays where it is parked, no work per step
@@ -764,7 +858,7 @@ class World(Node):
         q = np.asarray(scene.matrix_quat(R), float)
         t = float(self.d.time)
         f = getattr(self, 'hand_f', None)
-        if f is None or np.linalg.norm(p - f[0][0]) > 0.25 or t < f[2]:
+        if f is None or fnorm(p - f[0][0]) > 0.25 or t < f[2]:
             self.hand_f = ([p.copy(), p.copy()], [q.copy(), q.copy()], t)
             return hand
         (p1, p2), (q1, q2), t0 = f
@@ -774,9 +868,9 @@ class World(Node):
         p1 = p1 + a * (p - p1)
         p2 = p2 + a * (p1 - p2)
         q1 = q1 + a * (q - q1)
-        q1 /= np.linalg.norm(q1)
+        q1 /= fnorm(q1)
         q2 = q2 + a * (q1 - q2) if q1 @ q2 >= 0.0 else q2 + a * (-q1 - q2)
-        q2 /= np.linalg.norm(q2)
+        q2 /= fnorm(q2)
         self.hand_f = ([p1, p2], [q1, q2], t)
         return (p2.copy(), scene.quat_matrix(q2))
 
@@ -791,12 +885,12 @@ class World(Node):
             # 2/12: the wrist where an arm with its upper arm in the sagittal plane (raised forward only) can put it, nearest the target
             fc = getattr(self, 'tb_facing', np.array([0.0, 1.0]))
             up_ = np.array([0.0, 0.0, 1.0])
-            med_ = -(1.0 if self.tb.side == 'l' else -1.0) * np.cross(up_, np.r_[fc, 0.0])
+            med_ = -(1.0 if self.tb.side == 'l' else -1.0) * fcross(up_, np.r_[fc, 0.0])
             _, wr2, _ = TB.sagittal_arm(sh, np.r_[fc, 0.0], up_, wr, TB.L['upper'], TB.L['fore'], medial=med_)
             palm = palm + (wr2 - wr)
             return self.out_of_body(palm, R)
         v = wr - sh
-        n = float(np.linalg.norm(v))
+        n = float(fnorm(v))
         lim = 0.82 * (TB.L['upper'] + TB.L['fore'])   # the elbow bent, the upper arm near the body (the user, 2/12)
         if n > lim:
             palm = palm - (n - lim) * v / n
@@ -855,15 +949,15 @@ class World(Node):
                     t = np.clip((W_ - a) @ ab / max(ab @ ab, 1e-12), 0.0, 1.0)
                     q = a + t[:, None] * ab
                     v = W_ - q
-                    dn = np.linalg.norm(v, axis=1)
+                    dn = fnorm(v, axis=1)
                     pen = (r + rad + 0.01) - dn
                     i = int(np.argmax(pen))
                     if pen[i] > 0.0:
                         vv = v[i] if dn[i] > 1e-6 else np.array([0.0, 1.0, 0.0])
-                        p_ = pen[i] * vv / max(np.linalg.norm(vv), 1e-9)
-                        if np.linalg.norm(p_) > np.linalg.norm(push):
+                        p_ = pen[i] * vv / max(fnorm(vv), 1e-9)
+                        if fnorm(p_) > fnorm(push):
                             push = p_
-                if np.linalg.norm(push) < 1e-4:
+                if fnorm(push) < 1e-4:
                     break
                 palm = palm + push
             return palm
@@ -878,10 +972,10 @@ class World(Node):
                 t = float(np.clip((palm - a) @ ab / max(ab @ ab, 1e-12), 0.0, 1.0))
                 q = a + t * ab
                 v = palm - q
-                dn = float(np.linalg.norm(v))
+                dn = float(fnorm(v))
                 if dn < r + margin:
                     vv = v if dn > 1e-6 else np.array([0.0, 1.0, 0.0])
-                    palm = q + (r + margin) * vv / max(np.linalg.norm(vv), 1e-9)
+                    palm = q + (r + margin) * vv / max(fnorm(vv), 1e-9)
                     moved = True
             if not moved:
                 break
@@ -921,7 +1015,7 @@ class World(Node):
                 # object welded there was dragged through the palm when the body jumped in, and stuck on the back of the hand)
                 hp = self.handbody_q[posture]
                 mi = self.mocap[posture]
-                if np.linalg.norm(d.qpos[hp:hp + 3] - d.mocap_pos[mi]) > 0.02:
+                if fnorm(d.qpos[hp:hp + 3] - d.mocap_pos[mi]) > 0.02:
                     d.qpos[hp:hp + 3], d.qpos[hp + 3:hp + 7] = d.mocap_pos[mi], d.mocap_quat[mi]
                     d.qvel[self.handbody_v[posture]:self.handbody_v[posture] + 6] = 0.0
                     mujoco.mj_kinematics(m, d)
@@ -951,7 +1045,7 @@ class World(Node):
             R_t = Rb_ @ scene.quat_matrix(qn)
             bo = m.body(self.welded[1]).id
             ang_ = np.degrees(np.arccos(np.clip((np.trace(R_t.T @ d.xmat[bo].reshape(3, 3)) - 1.0) / 2.0, -1.0, 1.0)))
-            if np.linalg.norm(d.xpos[bo] - p_t) > 0.03 or ang_ > 25.0:
+            if fnorm(d.xpos[bo] - p_t) > 0.03 or ang_ > 25.0:
                 a, v = self.obj_q[self.welded[1]], self.obj_v[self.welded[1]]
                 d.qpos[a:a + 3], d.qpos[a + 3:a + 7], d.qvel[v:v + 6] = p_t, scene.matrix_quat(R_t), 0.0
         f6, worst = np.zeros(6), 0.0
@@ -961,7 +1055,7 @@ class World(Node):
             b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
             if (b1 in self.robot_bodies and b2 in hands) or (b2 in self.robot_bodies and b1 in hands):
                 mujoco.mj_contactForce(m, d, i, f6)
-                worst = max(worst, float(np.linalg.norm(f6[:3])))
+                worst = max(worst, float(fnorm(f6[:3])))
         self.hand_force_max = max(self.hand_force_max, worst)
         self.force_n = getattr(self, 'force_n', 0) + 1
         if self.force_n % 10 == 0:   # every 10 ms: the largest robot-hand / robot-person contact force since the last message [N]
@@ -1043,8 +1137,8 @@ class World(Node):
         Rb = d.xmat[b].reshape(3, 3)
         z_w = Rb @ R_g[:, 2]
         up = np.array([0.0, 0.0, 1.0])
-        ax = np.cross(z_w, up)
-        s_, c_ = float(np.linalg.norm(ax)), float(z_w @ up)
+        ax = fcross(z_w, up)
+        s_, c_ = float(fnorm(ax)), float(z_w @ up)
         if s_ < 1e-4 and c_ > 0:
             Q = np.eye(3)
         else:
@@ -1079,11 +1173,11 @@ class World(Node):
                 # The person walks there slowly (0.3 m/s, 1 cm per pose) and turns to its facing
                 goal, fgoal = np.asarray(given_now['stand'], float), np.asarray(given_now['facing'], float)
                 dv = goal - self.tb_torso
-                if np.linalg.norm(dv) > 1e-4:
-                    self.tb_torso = self.tb_torso + dv * min(1.0, 0.01 / float(np.linalg.norm(dv)))
+                if fnorm(dv) > 1e-4:
+                    self.tb_torso = self.tb_torso + dv * min(1.0, 0.01 / float(fnorm(dv)))
                 fc = np.asarray(getattr(self, 'tb_facing', fgoal), float)
                 fc = fc + 0.1 * (fgoal - fc)
-                self.tb_facing = fc / max(float(np.linalg.norm(fc)), 1e-9)
+                self.tb_facing = fc / max(float(fnorm(fc)), 1e-9)
                 self.tb_settled = self.tb_torso
             if self.tb_torso is None:
                 given = given_now
@@ -1126,8 +1220,8 @@ class World(Node):
                 # into the torso, the legs or the other arm moves the next target out (half the push per pose: smooth)
                 push = self.out_of_body(palm, Rv) - palm
                 step_ = 0.5 * push
-                if np.linalg.norm(step_) > 0.01:   # 2/12, 13:40: at most 1 cm per pose (no jump)
-                    step_ = step_ * 0.01 / np.linalg.norm(step_)
+                if fnorm(step_) > 0.01:   # 2/12, 13:40: at most 1 cm per pose (no jump)
+                    step_ = step_ * 0.01 / fnorm(step_)
                 self.body_offset = 0.95 * getattr(self, 'body_offset', np.zeros(3)) + step_   # leaky: gone when not needed
                 d.mocap_pos[self.tb_hand] = palm
                 self.hand_vis = (palm.copy(), np.asarray(Rv, float).copy())
@@ -1143,12 +1237,12 @@ class World(Node):
         shoulder = origin + scene.PERSON_SHOULDER
         elbow = hand[0] + hand[1] @ np.asarray(scene.FOREARM['to'])
         v = elbow - shoulder
-        n = max(np.linalg.norm(v), 1e-6)
+        n = max(fnorm(v), 1e-6)
         z = v / n
-        x = np.cross([0.0, 1.0, 0.0], z) if abs(z[1]) < 0.9 else np.cross([1.0, 0.0, 0.0], z)
-        x /= np.linalg.norm(x)
+        x = fcross([0.0, 1.0, 0.0], z) if abs(z[1]) < 0.9 else fcross([1.0, 0.0, 0.0], z)
+        x /= fnorm(x)
         d.mocap_pos[self.arm_mocap] = shoulder + 0.5 * v
-        d.mocap_quat[self.arm_mocap] = scene.matrix_quat(np.column_stack([x, np.cross(z, x), z]))
+        d.mocap_quat[self.arm_mocap] = scene.matrix_quat(np.column_stack([x, fcross(z, x), z]))
         m.geom_size[self.arm_geom][1] = 0.5 * n
 
     def publish_wrench(self):
@@ -1187,6 +1281,17 @@ class World(Node):
         return rclpy.time.Time(seconds=int(t), nanoseconds=int(round((t - int(t)) * 1e9))).to_msg()
 
     def publish_state(self):
+        sb = getattr(self, 'state_buf', None)
+        if sb is not None:   # 9/12: the state process publishes (GRASP_SIM_STATE_PROC)
+            d, nj = self.d, 9
+            seq = sb[0] + 1.0
+            sb[0] = seq                                   # odd: being written
+            sb[1] = d.time
+            sb[2:9], sb[9:11] = d.qpos[self.arm_q], d.qpos[self.finger_q]
+            sb[11:18], sb[18:20] = d.qvel[self.arm_v], d.qvel[self.finger_v]
+            sb[20:27], sb[27:29] = d.qfrc_applied[self.arm_v], d.qfrc_applied[self.finger_v]
+            sb[0] = seq + 1.0                             # even: ready
+            return
         d, stamp = self.d, self.stamp()
         js = JointState(name=[*scene.JOINTS, *scene.FINGERS])
         js.header.stamp = stamp
@@ -1219,16 +1324,19 @@ class World(Node):
         if out.transforms:
             self.tf_pub.publish(out)
 
-    def publish_cameras(self, renderers, names=None):
-        stamp = self.stamp()
+    def publish_cameras(self, renderers, names=None, d=None, held=None):
+        # 9/12: d / held = a snapshot (render thread, GRASP_SIM_RENDER_THREAD); default the live data as before
+        d = self.d if d is None else d
+        t_ = d.time
+        stamp = rclpy.time.Time(seconds=int(t_), nanoseconds=int(round((t_ - int(t_)) * 1e9))).to_msg()
         for name, c in scene.CAMERAS.items():
             if names is not None and name not in names:
                 continue
             r, (w, h, K) = renderers[name], scene.camera_info(name)
-            r.update_scene(self.d, camera=name)
+            r.update_scene(d, camera=name)
             rgb = r.render()
             r.enable_depth_rendering()
-            r.update_scene(self.d, camera=name)
+            r.update_scene(d, camera=name)
             depth = self.noise[name](r.render())
             r.disable_depth_rendering()
             pubs = self.cam_pubs[name]
@@ -1246,11 +1354,12 @@ class World(Node):
             if name == 'd405':
                 rs = renderers.get('d405_seg', r)
                 rs.enable_segmentation_rendering()
-                rs.update_scene(self.d, camera=name)
+                rs.update_scene(d, camera=name)
                 seg = rs.render()
                 rs.disable_segmentation_rendering()
                 lut = np.zeros(self.m.ngeom + 1, bool)  # geom id + 1 -> of the object (-1: background)
-                lut[self.obj_geoms.get(self.attached or self.last_object or '', np.zeros(0, int)) + 1] = True
+                on_ = held if held is not None else (self.attached or self.last_object or '')
+                lut[self.obj_geoms.get(on_, np.zeros(0, int)) + 1] = True
                 mask = (lut[seg[..., 0] + 1] & (seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM))).astype(np.uint8) * 255
                 if os.environ.get('GRASP_SIM_DEBUG_MASK') == '1' and time.time() - getattr(self, '_dbg_mask_t', 0.0) > 2.0:
                     self._dbg_mask_t = time.time()   # 8/12: diagnosis of empty D405 masks (KUKA-like pipeline twin)
@@ -1272,7 +1381,105 @@ class World(Node):
                                             data=array.array('B', mask.tobytes())))
 
 
+def make_renderers(model):
+    """The off-screen renderers of the cameras (and the D405 segmentation one), in the calling thread / process."""
+    renderers = {name: mujoco.Renderer(model, c['size'][1], c['size'][0]) for name, c in scene.CAMERAS.items()}
+    if model.ngeom > 254:
+        # 11/11: the off-screen buffer is multisampled, also for the segmentation image: at an edge the ids of two geoms are
+        # blended. Above 255 geoms (scanned objects, 826 geoms) the blend of the two colour channels is an id that does not
+        # exist and mujoco.Renderer raises IndexError (run md1_s0 died at trial 3). The mask is rendered without multisampling.
+        samples, model.vis.quality.offsamples = model.vis.quality.offsamples, 0
+        renderers['d405_seg'] = mujoco.Renderer(model, scene.CAMERAS['d405']['size'][1], scene.CAMERAS['d405']['size'][0])
+        model.vis.quality.offsamples = samples
+    return renderers
+
+
+def state_process(buf, names):
+    """9/12 (lab Alienware, the twin at real time): the joint states (1 kHz) published by their OWN process. The physics loop
+    writes time, positions, velocities and torques into shared memory under a sequence lock (seq odd while writing); this
+    process publishes every new state with its stamp and the measured noise of the real joint states (FR3_LIMITS)."""
+    rclpy.init()
+    node = rclpy.create_node('mujoco_joint_states')
+    pubs = [node.create_publisher(JointState, t, 10) for t in ('/NS_1/joint_states', '/NS_1/franka/joint_states')]
+    rng = np.random.default_rng(0)
+    nj = len(names)
+    last = 0.0
+    a = np.frombuffer(buf, dtype=np.float64)
+    while rclpy.ok():
+        s0 = a[0]
+        if s0 == last or int(s0) % 2 == 1:
+            time.sleep(0.0001)
+            continue
+        v = a.copy()
+        if v[0] != s0 or a[0] != s0:
+            continue
+        last = s0
+        if v[1] < 0.0:
+            break
+        t = float(v[1])
+        pos, vel, eff = v[2:2 + nj].copy(), v[2 + nj:2 + 2 * nj].copy(), v[2 + 2 * nj:2 + 3 * nj]
+        if FR3_LIMITS:
+            pos[:7] += rng.normal(0.0, JS_Q_STD)
+            vel[:7] += rng.normal(0.0, JS_DQ_STD)
+        js = JointState(name=list(names))
+        js.header.stamp = rclpy.time.Time(seconds=int(t), nanoseconds=int(round((t - int(t)) * 1e9))).to_msg()
+        js.position, js.velocity, js.effort = pos.tolist(), vel.tolist(), eff.tolist()
+        for p_ in pubs:
+            p_.publish(js)
+    node.destroy_node()
+    if rclpy.ok():
+        rclpy.shutdown()
+
+
+def camera_process(jobs, done, cam_names_ok):
+    """9/12 (lab Alienware, the user: "use more cores"): the cameras in their OWN process (own core, own Python interpreter: no
+    GIL shared with the 1 kHz physics). Same model (build_model), same rendering and noise as World.publish_cameras; the state
+    comes from the physics loop at each camera frame (positions, mocap bodies, time, the person's arm length, the held object)."""
+    rclpy.init()
+    model = build_model()
+    data = mujoco.MjData(model)
+    node = rclpy.create_node('mujoco_cameras')
+    shim = type('CamShim', (), {})()
+    shim.m, shim.d, shim.rng = model, data, np.random.default_rng(1)
+    shim.noise = {name: scene.DepthNoise(name, shim.rng) for name in scene.CAMERAS}
+    shim.cam_pubs = {name: {k: node.create_publisher(typ, c['ns'] + topic, 5) for k, typ, topic in (
+        ('rgb', Image, '/color/image_raw'), ('depth', Image, '/aligned_depth_to_color/image_raw'),
+        ('info', CameraInfo, '/color/camera_info'), ('dinfo', CameraInfo, '/aligned_depth_to_color/camera_info'))}
+        for name, c in scene.CAMERAS.items()}
+    shim.mask_pub = node.create_publisher(Image, '/d405/d405/object_mask', 5)
+    body = lambda n: mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n)
+    shim.obj_geoms = {n: np.flatnonzero(model.geom_bodyid == body(n)) for n in scene.OBJECTS}
+    shim.attached, shim.last_object = '', ''
+    shim.get_logger = node.get_logger
+    arm_geom = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, 'upper_arm')
+    renderers = make_renderers(model)
+    cam_names_ok.set()
+    while True:
+        job = jobs.get()
+        if job is None:
+            break
+        qpos, mpos, mquat, t, arm_len, names, held = job
+        data.qpos[:], data.mocap_pos[:], data.mocap_quat[:], data.time = qpos, mpos, mquat, t
+        if arm_geom >= 0 and arm_len is not None:
+            model.geom_size[arm_geom][1] = arm_len
+        mujoco.mj_kinematics(model, data)
+        mujoco.mj_camlight(model, data)
+        try:
+            World.publish_cameras(shim, renderers, names, data, held)
+        except Exception as error:  # noqa: BLE001
+            node.get_logger().warn(f'camera process: {error}', throttle_duration_sec=5.0)
+        done.release()
+    for r in renderers.values():
+        r.close()
+    node.destroy_node()
+    if rclpy.ok():
+        rclpy.shutdown()
+
+
 def main():
+    # 9/12: the GIL hand-over interval between the physics loop and the ROS executor thread (Python's default 5 ms let the
+    # executor's callbacks hold the loop for whole milliseconds at 1 kHz); GRASP_SIM_SWITCH_S to change it
+    sys.setswitchinterval(float(os.environ.get('GRASP_SIM_SWITCH_S', '0.00002')))
     rclpy.init()
     model = build_model()
     data = mujoco.MjData(model)
@@ -1286,31 +1493,108 @@ def main():
     if viewer is not None:
         viewer.cam.lookat[:], viewer.cam.distance, viewer.cam.azimuth, viewer.cam.elevation = (0.45, -0.1, 0.2), 1.6, \
             -140.0, -20.0
-    renderers = {name: mujoco.Renderer(model, c['size'][1], c['size'][0]) for name, c in scene.CAMERAS.items()}
-    if model.ngeom > 254:
-        # 11/11: the off-screen buffer is multisampled, also for the segmentation image: at an edge the ids of two geoms are
-        # blended. Above 255 geoms (scanned objects, 826 geoms) the blend of the two colour channels is an id that does not
-        # exist and mujoco.Renderer raises IndexError (run md1_s0 died at trial 3). The mask is rendered without multisampling.
-        samples, model.vis.quality.offsamples = model.vis.quality.offsamples, 0
-        renderers['d405_seg'] = mujoco.Renderer(model, scene.CAMERAS['d405']['size'][1], scene.CAMERAS['d405']['size'][0])
-        model.vis.quality.offsamples = samples
+    make_renderers_ = lambda: make_renderers(model)
+
+    # 9/12 (lab Alienware, the user: "use more cores"): GRASP_SIM_RENDER_THREAD=1 (default) renders and publishes the cameras in
+    # their own thread (own EGL context) on a copy of the state taken at the frame's time, while the physics goes on: the frames
+    # and their stamps are the same, the 5-7 s of rendering per 10 s of simulation leave the physics loop. The loop waits only
+    # when the render thread is a whole frame behind (no frame is skipped: the camera rates stay exact in simulated time).
+    # GRASP_SIM_RENDER = proc (default: the cameras in their own process) | thread | inline (as before 9/12)
+    RENDER = os.environ.get('GRASP_SIM_RENDER', 'proc')
+    RENDER_THREAD = RENDER == 'thread'
+    RENDER_PROC = RENDER == 'proc'
+    if os.environ.get('GRASP_SIM_STATE_PROC', '1') == '1':
+        import multiprocessing as mp_s
+        names_ = [*scene.JOINTS, *scene.FINGERS]
+        assert len(names_) == 9
+        sbuf = mp_s.get_context('spawn').RawArray('d', 2 + 3 * len(names_))
+        sproc = mp_s.get_context('spawn').Process(target=state_process, args=(sbuf, names_), daemon=True)
+        sproc.start()
+        world.state_buf = np.frombuffer(sbuf, dtype=np.float64)
+        world.get_logger().info('joint states in their own process (GRASP_SIM_STATE_PROC=1)')
+    if RENDER_PROC:
+        import multiprocessing as mp
+        ctx = mp.get_context('spawn')
+        jobs, done, ok_ = ctx.Queue(maxsize=2), ctx.Semaphore(2), ctx.Event()
+        cproc = ctx.Process(target=camera_process, args=(jobs, done, ok_), daemon=True)
+        cproc.start()
+        ok_.wait(120)
+        renderers = {}
+        world.get_logger().info('cameras in their own process (GRASP_SIM_RENDER=proc)')
+    elif RENDER_THREAD:
+        import queue
+        jobs, pool = queue.Queue(maxsize=2), queue.Queue()
+        for _ in range(3):
+            pool.put(mujoco.MjData(model))
+        ready = threading.Event()
+        holder = {}
+
+        def render_loop():
+            rr = make_renderers_()
+            holder['r'] = rr
+            ready.set()
+            while True:
+                job = jobs.get()
+                if job is None:
+                    break
+                snap, names_, held_ = job
+                try:
+                    mujoco.mj_kinematics(model, snap)
+                    mujoco.mj_camlight(model, snap)
+                    world.publish_cameras(rr, names_, snap, held_)
+                except Exception as error:  # noqa: BLE001
+                    world.get_logger().warn(f'render thread: {error}', throttle_duration_sec=5.0)
+                pool.put(snap)
+            for r_ in rr.values():
+                r_.close()
+
+        rthread = threading.Thread(target=render_loop, daemon=True)
+        rthread.start()
+        ready.wait()
+        renderers = {}
+    else:
+        renderers = make_renderers_()
     world.get_logger().info('MuJoCo world ready (FR3, D455, D405, ' + ', '.join(scene.OBJECTS) + ')')
 
     wall0, step, next_camera = time.perf_counter(), 0, 0.0
     next_cam = {n: 0.0 for n in scene.CAMERAS}
     try:
+        CPROF = None
+        if os.environ.get('GRASP_SIM_CPROFILE'):   # 9/12: cProfile of the physics loop -> the file named there
+            import cProfile
+            CPROF = cProfile.Profile()
+            CPROF.enable()
+        PROF = os.environ.get('GRASP_SIM_PROFILE', '0') == '1'   # 9/12: wall time per part of the loop (real-time factor < 1)
+        prof = dict.fromkeys(('control', 'step', 'clock', 'state', 'cameras', 'tf', 'sleep'), 0.0)
+        pc = time.perf_counter
         while rclpy.ok() and (viewer is None or viewer.is_running()):
+            t0 = pc()
             world.control()
+            t1 = pc()
             mujoco.mj_step(model, data)
             step += 1
+            t2 = pc()
             world.clock_pub.publish(Clock(clock=world.stamp()))
+            t3 = pc()
             if step % JOINT_STATE_EVERY == 0:
                 world.publish_state()
+            t4 = pc()
             due = [n for n in scene.CAMERAS if data.time >= next_cam[n]]   # 1/12: each camera at its own rate (D455 60, D405 30 Hz)
             if due:
                 for n in due:
                     next_cam[n] += 1.0 / scene.CAMERAS[n].get('hz', 1.0 / CAMERA_DT)
-                world.publish_cameras(renderers, due)
+                if RENDER_PROC:
+                    done.acquire()   # at most 2 frames in flight: no frame is skipped, the rates stay exact in simulated time
+                    arm_len = float(model.geom_size[world.arm_geom][1]) if world.arm_geom >= 0 else None
+                    jobs.put((data.qpos.copy(), data.mocap_pos.copy(), data.mocap_quat.copy(), data.time, arm_len, due,
+                              world.attached or world.last_object or ''))
+                elif RENDER_THREAD:
+                    snap = pool.get()   # the state that the cameras see: positions, mocap bodies, time (kinematics in the thread)
+                    snap.qpos[:], snap.mocap_pos[:], snap.mocap_quat[:], snap.time = data.qpos, data.mocap_pos, data.mocap_quat, data.time
+                    jobs.put((snap, due, world.attached or world.last_object or ''))
+                else:
+                    world.publish_cameras(renderers, due)
+            t5 = pc()
             if data.time >= next_camera:
                 next_camera += CAMERA_DT
                 world.publish_tf()
@@ -1325,14 +1609,33 @@ def main():
                     except Exception:  # noqa: BLE001  a viewer without overlays
                         pass
                     viewer.sync()
+            if PROF:
+                t6 = pc()
+                for k, a, b in (('control', t0, t1), ('step', t1, t2), ('clock', t2, t3), ('state', t3, t4), ('cameras', t4, t5), ('tf', t5, t6)):
+                    prof[k] += b - a
+                if step % int(round(10.0 / DT)) == 0:
+                    tot = sum(prof.values())
+                    world.get_logger().info('loop wall per 10 s sim: ' + ', '.join(f'{k} {v:.2f} s' for k, v in prof.items()) + f' (total {tot:.2f})'
+                                            + ' | control: ' + ', '.join(f'{k} {v:.2f}' for k, v in (PROF_C or {}).items()))
+                    if PROF_C is not None:
+                        PROF_C.clear()
+                    prof = dict.fromkeys(prof, 0.0)
             if step % int(round(10.0 / DT)) == 0:  # every 10 s of simulation
                 world.get_logger().info(f'real-time factor {data.time / (time.perf_counter() - wall0):.2f}')
             ahead = data.time - (time.perf_counter() - wall0)
             if ahead > 0.001:
+                ts_ = pc()
                 time.sleep(ahead)
+                if PROF:
+                    prof['sleep'] += pc() - ts_
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        if CPROF is not None:
+            CPROF.disable()
+            CPROF.dump_stats(os.environ['GRASP_SIM_CPROFILE'])
+        if RENDER_THREAD or RENDER_PROC:
+            jobs.put(None)
         for r in renderers.values():
             r.close()
         if viewer is not None:

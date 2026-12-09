@@ -53,6 +53,9 @@ env = {
     'POSE_ARGS': pose, 'EXEC_ARGS': executor,
     'GS_MULTI_PIECE': '1', 'GS_PRESERVE_HOLES': '1', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
     'ROS_DOMAIN_ID': '87', 'ROS_LOCALHOST_ONLY': '1',
+    # 9/12 (lab Alienware: the D455 depth reached the tracker emulation 170-320 ms late over UDP, half the tracker frames lost):
+    # FR3_DDS=shm (default; FR3_DDS=udp the old transport) -> Fast DDS shared memory with 64 MB segments (fastdds_shm.xml of the repo, as on the real robot)
+    **({'FASTRTPS_DEFAULT_PROFILES_FILE': '/ros2_ws/src/fastdds_shm.xml'} if os.environ.get('FR3_DDS', 'shm') == 'shm' else {}),
     # 2/12: the PC's time zone in the container (the viewer's clock matches the screenshots' names): POSIX form, no tzdata needed
     'TZ': 'UTC%+03d:%02d' % (-(time.localtime().tm_gmtoff // 3600), abs(time.localtime().tm_gmtoff) % 3600 // 60),
     'GRASP_SIM_DT': e('DT', '0.001'), 'GRASP_SIM_JS_EVERY': e('GRASP_SIM_JS_EVERY', '1'),
@@ -72,6 +75,7 @@ launch = (f"ros2 launch /ros2_ws/src/gemello/{LAUNCH} viewer:={e('VIEWER', 'fals
           f"detect_s:=0.03 detect_lag_s:=0.02 {e('LAUNCH_EXTRA', '')}")
 inner = ('ulimit -c 0 && source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && '
          f'export PYTHONPATH={S}:/ros2_ws/src/franka_experiments:$PYTHONPATH && '
+         f'{("taskset -c " + os.environ["FR3_CPUS"] + " ") if os.environ.get("FR3_CPUS") else ""}'   # 9/12: the twin on its own cores (Alienware: bench beside it)
          f'timeout --signal=INT --kill-after=20 {e("TIMEOUT_S", "3600")} {launch}')
 cmd = ['docker', 'exec'] + [a for k, v in env.items() for a in ('-e', f'{k}={v}')] + [NAME, 'bash', '-lc', inner]
 meta = {'label': label, 'trials': trials, 'seed': seed, 'objects': objects, 'env': env, 'start': time.time()}

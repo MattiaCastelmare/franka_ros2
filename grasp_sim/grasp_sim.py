@@ -119,6 +119,7 @@ TRK_DROP = float(os.environ.get('GRASP_SIM_TRK_DROP', '0.0'))
 TRK_RHO = float(os.environ.get('GRASP_SIM_TRK_RHO', '0.0'))
 TRUE_HANDEDNESS = os.environ.get('GRASP_SIM_TRUE_HANDEDNESS', '0') == '1'   # 9/12: the offering hand's side as the handedness   # 9/12: frame-to-frame correlation of the RTMW error (0 = independent)
 REAL_MASK = []
+RATE_LOG = os.environ.get('GRASP_SIM_RATE_LOG', '0') == '1'
 if os.environ.get('GRASP_SIM_REAL_MASK'):
     REAL_MASK = [r for r in json.load(open(os.environ['GRASP_SIM_REAL_MASK'])) if not r.get('none')]
 
@@ -347,6 +348,7 @@ class GraspSim(Node):
         self.create_subscription(JointState, '/NS_1/joint_states', self.on_joints, qos_profile_sensor_data)
         self.create_subscription(Log, '/rosout', self.on_log, QoSProfile(
             depth=1000, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.rate_stats = dict(t0=time.monotonic(), frames=0, sent=0, nohist=0, none=0, ms=0.0)
         self.create_timer(0.01, self.tick)
         self.get_logger().info(f'{len(self.plan)} hand-overs ({", ".join(objects)}), waiting for HGGD and the executor')
 
@@ -595,9 +597,14 @@ class GraspSim(Node):
         (the object, the other fingers), a visible one 1.5 px and the skin's depth; a pixel with no depth takes the median of the
         others; + 2 mm. None: dropped this frame (GRASP_SIM_TRK_DROP) or no depth image."""
         if not self.main_depth or self.rng.uniform() < TRK_DROP:
+            if RATE_LOG:
+                self.rate_stats['why_drop'] = self.rate_stats.get('why_drop', 0) + 1
             return None
         ts, z = min(self.main_depth, key=lambda m: abs(m[0] - t))
         if abs(ts - t) > 0.05:
+            if RATE_LOG:
+                self.rate_stats['why_depth_old'] = self.rate_stats.get('why_depth_old', 0) + 1
+                self.rate_stats['depth_lag_ms'] = round(1e3 * (t - ts))
             return None
         cam = scene.CAMERAS['main']
         Rc, tc = cam['pose']
@@ -671,13 +678,34 @@ class GraspSim(Node):
     # ------------------------------------------------------------ perception (ground truth)
     def on_frame(self, info):
         """Main camera frame: the tracker output of the previous frame goes out now (RTMW latency)."""
+        # 9/12 (the user: the twin's tracker, mask and rates at least those of the real KUKA runs): GRASP_SIM_RATE_LOG=1 logs
+        # every 5 s of wall time the frames received, the tracker messages sent and the callback's wall time
+        if RATE_LOG:
+            w0 = time.monotonic()
+            self._on_frame(info)
+            rs = self.rate_stats
+            rs['frames'] += 1
+            rs['ms'] += 1e3 * (time.monotonic() - w0)
+            if w0 - rs['t0'] > 5.0:
+                self.get_logger().info(f"rates: frames {rs['frames']}, tracker sent {rs['sent']}, no history {rs['nohist']}, "
+                                       f"rtmw none {rs['none']} (drop {rs.get('why_drop', 0)}, depth old {rs.get('why_depth_old', 0)}, lag {rs.get('depth_lag_ms')} ms), "
+                                       f"on_frame {rs['ms'] / max(rs['frames'], 1):.1f} ms")
+                self.rate_stats = dict(t0=w0, frames=0, sent=0, nohist=0, none=0, ms=0.0)
+            return
+        self._on_frame(info)
+
+    def _on_frame(self, info):
         if self.pending is not None:
             for msg in self.pending:
                 (self.raw_pub if isinstance(msg, HandTrackingRaw) else self.obj_pub).publish(msg)
+            if RATE_LOG:
+                self.rate_stats['sent'] += 1
         self.pending = None
         t = stamp_s(info)
         past = min(self.history, key=lambda h: abs(h[0] - t), default=None)
         if past is None or abs(past[0] - t) > 0.05 or not self.replay_at(t)[1]:
+            if RATE_LOG:
+                self.rate_stats['nohist'] += 1
             return  # (replay: the tracker lost the hand here)
         _, p, R, held = past
         posture = scene.hand_posture(held) if held else self.posture()
@@ -688,6 +716,8 @@ class GraspSim(Node):
         if TRK_RTMW and err is None:   # 8/12: the RTMW emulation instead of the 2 mm gaussian
             pr = self.rtmw_points(pts, t)
             if pr is None:
+                if RATE_LOG:
+                    self.rate_stats['none'] += 1
                 return   # the tracker gave nothing this frame
             pts = pr
             noisy = pts[list(LANDMARKS)]
