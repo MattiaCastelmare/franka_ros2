@@ -4,7 +4,7 @@
 
 Our Robotics II project focuses on optimizing the effective inertia at the collision point in order to reduce the energy involved in the impact.
 
-For this project, we used the Franka Emika FR3 robot, a redundant manipulator with seven joints. The main idea is to exploit its kinematic redundancy to change the configuration during motion, while following the desired Cartesian trajectory, in order to achieve a less severe collision with the environment.
+For this project, we used the Franka Emika R3 robot, a redundant manipulator with seven joints. The main idea is to exploit its kinematic redundancy to change the configuration during motion, while following the desired Cartesian trajectory, in order to achieve a less severe collision with the environment.
 
 ## Slide 2 – Outline
 
@@ -26,7 +26,7 @@ The first one, called Baseline, uses Cartesian proportional-derivative feedback,
 
 The second one, called Optimized, maintains the same tracking objective but also uses the effective mass gradient to change the robot configuration online, while respecting the joint limits.
 
-The initial goal of the project was to achieve at least a 30 percent reduction in effective mass immediately before the collision, while maintaining comparable impact velocities.
+The initial goal was to reduce the effective mass just before the first impact by at least 30 percent. Both controllers must approach the wall, and the normal entry velocity with Optimized must be within five percent of Baseline.
 
 This last condition is important because we do not want to reduce the impact energy simply by slowing down the robot, but by changing its configuration.
 
@@ -168,7 +168,7 @@ The first one is a circular trajectory in the x-z plane, with a radius of 4 cent
 
 The second one is a trajectory perpendicular to the wall, where the robot reaches a reference velocity of 0.2 meters per second and then maintains a desired position located one centimeter beyond the wall.
 
-Within each comparison, Baseline and Optimized use the same Cartesian reference, contact parameters and Cartesian PD gains.
+Within each comparison, Baseline and Optimized use the same Cartesian reference, contact parameters and Cartesian PD gains. Optimized uses different gains for the two trajectories. The circular trial uses a mass-gradient gain of 2 and a null-space damping gain of 24. The perpendicular trial uses 4 and 12, respectively.
 
 The nominal control frequency is 1000 hertz, corresponding to a sampling period of one millisecond.
 
@@ -406,7 +406,7 @@ The paths look similar even though the arm postures are different. The next tabl
 
 ## Slide 32 – Singular-start numerical results
 
-The first two rows show that effective mass decreases by 27.34 percent, while entry speed changes by only 1.91 percent, within our five-percent tolerance. The next rows show the effect on impact: normal entry energy decreases by about 30 percent, and peak force and penetration by about 20 percent.
+The first two rows show that effective mass decreases by 27.34 percent, while entry speed changes by only 1.91 percent, within our five-percent tolerance. The next rows show the effect on impact: pre-impact normal kinetic energy decreases by about 30 percent, peak force and penetration by about 20 percent, and first-cycle impulse by about 38 percent.
 
 The last row shows the main trade-off: pre-impact RMS error increases from 0.0337 to 0.4903 millimeters. The mass reduction therefore comes with less accurate tracking than in the nominal circular comparison.
 
@@ -416,7 +416,7 @@ Both trials complete two laps and all Optimized QP updates pass the checks, but 
 
 ## Slide 33 – Singular start: Baseline first impact
 
-These four Baseline plots show the first impact. The dashed vertical line marks contact onset, and we use the mass and speed from the previous sample to calculate the normal entry energy shown on the right.
+These four Baseline plots show the first impact. The dashed vertical line marks contact onset, and we use the mass and speed from the previous sample to calculate the pre-impact normal kinetic energy shown on the right.
 
 The speed plot shows the fingertip moving back from the wall as force and penetration decrease. After about 84 milliseconds, it starts moving into the wall again before the force reaches zero. We end the first-cycle measurement at this change of direction, so the next compression is counted separately.
 
@@ -424,17 +424,17 @@ We use this force history to compare with the Optimized result on the next slide
 
 ## Slide 34 – Singular start: Optimized first impact
 
-The Optimized plots use the same layout. Force and penetration reach lower peaks, and the normal entry energy shown on the right is also lower: about 18.8 millijoules, compared with 26.9 for Baseline.
+The Optimized plots use the same layout. Force and penetration reach lower peaks, and the pre-impact normal kinetic energy shown on the right is also lower: about 18.8 millijoules, compared with 26.9 for Baseline.
 
 Here, the force reaches zero and the fingertip detaches after 59 milliseconds, so the first cycle ends at detachment, before recompression. Together with the previous table, these curves show lower fingertip loads at similar entry speed, with the larger tracking error we have already discussed. We now check the constraints and computation time.
 
 ## Slide 35 – Constraints and computation time
 
-This table returns to the two nominal Optimized trials. The top row shows that every QP solution passes the checks. The next rows show minimum joint clearances just above the 0.06-radian operating margin and peak nominal motor torque below 80 percent of the limit. Since the clearances are small, we need to check joint motion as well as impact loads.
+This table returns to the four nominal trials. For Optimized, the top row shows that every QP solution passes the checks. The next rows show minimum joint clearances just above the 0.06-radian operating margin and peak nominal motor torque below 80 percent of the limit. Since the clearances are small, we need to check joint motion as well as impact loads.
 
 The QP checks cover the command constraints in the nominal model, while the position and velocity checks use the saved samples. Contact torques can change the actual acceleration, so these checks do not prove safety for all possible contacts.
 
-The bottom rows separate controller time from total computation time. The p95 is the time within which 95 percent of the updates finish. The perpendicular controller is below one millisecond at p95, but the total also includes the observer, contact-force calculation and data recording. This total is above one millisecond in both trials, as shown below the table.
+The bottom rows separate controller time from total computation time for both Baseline and Optimized. The p95 is the time within which 95 percent of the updates finish. The full loop also includes the observer, contact-force calculation and data recording. Its p95 exceeds one millisecond in all four trials. The last row shows missed samples over each run. With Optimized, the circular run missed 89 samples, about two percent, and the perpendicular run missed one.
 
 Slowing the simulation gives the software more time per step. On the real robot, a one-kilohertz loop must complete both computation and communication within one millisecond.
 
