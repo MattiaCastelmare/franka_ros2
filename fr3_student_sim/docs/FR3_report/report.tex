@@ -856,8 +856,8 @@ preference at the measured state:
     \boldsymbol{u}_{\mathrm{pref},k}
       =\boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q}_k,\dot{\boldsymbol{q}}_k,t_k).
 \end{equation*}
-The controller selects $\boldsymbol{u}_{Q,k}$ subject to the joint
-acceleration and torque bounds:
+The controller selects $\boldsymbol{u}_{Q,k}$ using the following QP,
+shown with the joint acceleration bounds and the total motor torque limit:
 \begin{equation}
 \boxed{
 \begin{aligned}
@@ -887,10 +887,6 @@ acceleration and torque bounds:
     \overline{\boldsymbol{u}}_k,
     \\
     &
-    \left|\boldsymbol{\tau}_{d,k}(\boldsymbol{u})-\boldsymbol{g}_a\right|
-    \leq \boldsymbol{T},
-    \\
-    &
     \left|\boldsymbol{\tau}_{d,k}(\boldsymbol{u})\right|
     \leq \boldsymbol{T}.
 \end{aligned}
@@ -898,11 +894,9 @@ acceleration and torque bounds:
 \label{eq:optimized_qp}
 \end{equation}
 
-\emph{Implementation note.}
-The simulation interface provides gravity compensation and receives
-$\boldsymbol{\tau}_d-\boldsymbol{g}_a$. Its command limit gives the
-first torque inequality, while the second limits total motor torque.
-Both use the same configured $\boldsymbol{T}$~\cite{franka-fci}.
+The torque bound applies to each motor's total torque, including the
+contribution required to compensate for gravity. The simulation interface
+is described in Section~\ref{sec:simulation-model}.
 
 The quantities in the objective and constraints are held fixed
 during each QP solve. All inequalities are interpreted componentwise.
@@ -1065,10 +1059,9 @@ equation~\eqref{eq:optimized_torque}.
 
 If the solver fails to provide an acceptable solution,
 the trial is terminated and a joint damping command
-is applied, subject to the common admissible torque
-interval defined by the torque constraints in
-equation~\eqref{eq:optimized_qp}, provided that this interval has positive
-width for every joint.
+is applied within the torque interval allowed by the motor and the
+simulation interface, provided that this interval has positive width for
+every joint.
 
 \section{Trajectory execution and startup ramps}
 \label{sec:trajectories}
@@ -1106,10 +1099,15 @@ single approach followed by a hold at the endpoint.
 \clearpage
 \section{Simulation setup and evaluation}
 \subsection{Robot model, virtual wall and timing}
+\label{sec:simulation-model}
 
 The simulations are performed using Gazebo, an open-source
 robotics simulator that reproduces the robot dynamics
 under the commanded joint torques \cite{koenig2004gazebo}.
+The interface adds gravity compensation to the submitted torque command,
+following the FR3 convention~\cite{franka-fci}. In the reported trials,
+the QP also enforced the interface command limit using the same joint
+limits $\boldsymbol{T}$.
 
 We use Pinocchio, an open-source C++ library for rigid-body
 kinematics and dynamics that provides efficient algorithms
