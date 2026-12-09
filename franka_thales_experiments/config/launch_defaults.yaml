@@ -1,0 +1,3 @@
+# Robot namespace of the nodes (utils.node_runtime). '' = no namespace.
+# 27/11/2026: the driver / torque-stack defaults that were here are in branch archive/cbf-torque.
+namespace: ''

@@ -1,0 +1,5 @@
+# smooth (27/11 evening twin grids): soft8_euro05 (One Euro 0.5 Hz + soft hold 8 mm: 327 ms, 2.4 cm/s still, the best compromise)
+# with track_jerk_factor 8 (jerk p95 -15 %): FOLLOW_PROFILE=smooth. To be confirmed on the robot.
+/**:
+  ros__parameters: {k_track: 2.0, track_jerk_factor: 8.0, use_target_twist: true, hold_soft_m: 0.008, hold_anchor: false, hold_enter_m: 0.0, hold_time_s: 0.2,
+    hold_speed_m_s: 0.015}

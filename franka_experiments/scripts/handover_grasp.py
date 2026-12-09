@@ -808,6 +808,7 @@ class GraspPoseNode(Node):
         _t0 = time.monotonic()
         self._t_prelude = 1e3 * (_t0 - _tp)
         self._frame_stamp = stamp(rgb_msg)
+        self._kp_now = None
         skeleton = self.d405_skeleton(rgb, depth, self.K, R, t_cam, image_region)
         self._skeleton_now = skeleton
         _t1 = time.monotonic()
@@ -910,7 +911,8 @@ class GraspPoseNode(Node):
         med = np.nanmedian(z)
         z = np.where(np.abs(z - med) > 0.10, med, z)
         cam = np.column_stack([(uv[:, 0] - cx) * z / fx, (uv[:, 1] - cy) * z / fy, z])
-        return skeleton_of(cam @ R.T + t_cam)
+        self._kp_now = cam @ R.T + t_cam   # 5/12: the 21 points themselves (base frame) for the hand-aware candidates
+        return skeleton_of(self._kp_now)
 
     def _collision_free(self, points, g, ok, tips, axes):
         """Free grasps among ok, checked in score order 64 at a time down to the first free one, plus the

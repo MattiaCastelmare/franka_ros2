@@ -1,0 +1,5 @@
+# FAST=7 of lab_voice.sh until 26/11 (the follow chosen on 17/11), the lab default again from 27/11 evening (the user: "the follow
+# seems slower, put back the one of before"); soft8_euro1 (the 25/11 twin grid) is lab_follow.yaml / lab_follower.yaml.
+/**:
+  ros__parameters: {k_track: 2.0, track_jerk_factor: 12.0, use_target_twist: true, hold_soft_m: 0.0, hold_anchor: true, hold_enter_m: 0.03, hold_exit_m: 0.012,
+    hold_time_s: 0.5, hold_speed_m_s: 0.01}

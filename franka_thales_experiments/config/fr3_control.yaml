@@ -1,0 +1,14 @@
+# Settings of the obstacle-distance nodes (obstacle_distance, hand_distance).
+# 27/11/2026: the torque / CBF controller's settings that were here are in branch archive/cbf-torque.
+
+topics:
+  joint_states_topic: /NS_1/joint_states                     # hand_distance: fallback joint states (FR3)
+  joint_states_fast: /ruckig_follower/joint_states   # preferred when published (ruckig_follower republishes /joint_states with its reference velocity)
+
+params:
+  cbf_obstacle_horizon: 1.2       # [m] obstacle_distance: obstacle rows farther than this are dropped
+  iso_distance_hold_max_s: 0.1    # [s] obstacle_distance: how long a lost distance is held before failing closed
+
+perception:
+  multi_obstacle_k: 1             # obstacle points per control point (1 = the nearest only)
+  multi_obstacle_max_rows: 24

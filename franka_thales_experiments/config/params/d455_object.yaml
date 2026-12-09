@@ -1,0 +1,4 @@
+# d455_object: parameter values (the code has no defaults for these). Override with -p name:=value.
+{rate_hz: 30.0, zoom: 2.0, zoom2: 0.0, obj_score: 0.5, camera_namespace: /camera/camera/, mask_radius_m: 0.08, mask_below_m: 0.14, mask_off_palm_m: 0.12,
+  depth_behind_m: 0.1, depth_front_m: 0.15, depth_whole_m: 0.0, mask_above_m: 0.1, mask_claws_m: 0.03, mask_radius_empty_m: 0.06, d405_skip_s: 0.5,
+  look_holding: 0.7, look_area_cm2: 70.0, yolo_tensorrt_480: true, yolo_tensorrt: false}

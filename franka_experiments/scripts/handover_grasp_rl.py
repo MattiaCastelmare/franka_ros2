@@ -125,6 +125,27 @@ class RLPoseNode(HP.PriorPoseNode):
         # evaluator's own choice on the cup 0.66; a rim is found on 3.5 % of the frames of the other objects
         self.rim_bonus, self.rim_min_score = float(par('rim_bonus', 0.0)), float(par('rim_min_score', 0.25))
         self.cem_iters, self.top_bonus = int(par('cem_iters', 1)), float(par('top_bonus', 0.03))
+        # 5/12/2026: the H2R bench's hand-aware candidates and evaluator inputs (franka_experiments/utils/handover_candidates.py,
+        # checked equal to the bench, .hand_tmp/h2r/tools/check_handover_candidates.py). h2r_candidates: comma list of cupline,
+        # edge, palmaxis, boxside, parts, recentre; gq5_kp / gq5_vec: the evaluator also sees the 21 hand points / the palm ->
+        # object axis (gq5h8 was trained with both). The configuration of 80 % on the never-seen test2 objects:
+        # config/grasp_h2r80.yaml
+        self.h2r = {s.strip() for s in str(par('h2r_candidates', '')).split(',') if s.strip()}
+        self.gq5_kp, self.gq5_vec = bool(par('gq5_kp', False)), bool(par('gq5_vec', False))
+        # 7/12/2026: the H2R bench's choice over the frames (utils.handover_candidates.TemporalMemory): temporal on = memory of the
+        # best grasps across frames + consensus score; temporal_lockn: frames a grasp must be seen in before it is published at a
+        # lockable score (the executor's lock_min_score, temporal_lock); temporal_fsafe / temporal_fslow: the graded hand margin of
+        # the unsure grasps. All off by default (the node unchanged)
+        self.tmem = None
+        if bool(par('temporal', False)):
+            from franka_experiments.utils import handover_candidates as HCm
+            self.tmem = HCm.TemporalMemory(tk=int(par('temporal_tk', 8)), hyst=float(par('temporal_hyst', 0.05)),
+                                           lockn=int(par('temporal_lockn', 1)), lock=float(par('temporal_lock', 0.9)),
+                                           fsafe=float(par('temporal_fsafe', 0.0)), fslow=float(par('temporal_fslow', 0.0)))
+        self._hc = None
+        if self.h2r or self.gq5_kp or self.gq5_vec:
+            from franka_experiments.utils import handover_candidates
+            self._hc = handover_candidates
         self.cem_n = int(par('cem_samples', 48))
         self.cem_families = int(par('cem_families', 1))
         self.robust_top_k = int(par('robust_top_k', 0))
@@ -394,6 +415,9 @@ class RLPoseNode(HP.PriorPoseNode):
             if self.palm_v2:
                 p2 = list(RL.palm_candidates2(obs, cv, A, palm_z))
                 acts, kinds = p2 + acts, ['palm'] * len(p2) + kinds
+        hand = self._hand(ctx) if self._hc is not None else None
+        if self.h2r:
+            acts, kinds = self._hc.h2r_candidates(obs, cv, A, hand, RL, up, acts, self.h2r, kinds)
         rim = (RL.rim_candidates2 if self.rim_v2 else RL.rim_candidates)(obs, cv, A) if self.rim else []
         extra = [RL.prim_candidates(obs, cv, A) if self.prim else [], RL.wall_candidates(obs, cv, A) if self.wall_v2 else [], rim]
         n_rim = 0
@@ -420,7 +444,18 @@ class RLPoseNode(HP.PriorPoseNode):
                 if len(ex):
                     acts, kinds = list(acts) + list(ex), list(kinds) + ['net'] * len(ex)
             self._mark('extra net')
+        if 'recentre' in self.h2r and len(acts):   # the bench's order: on the whole list, the changed ones appended
+            ra = self._hc.refine_actions(obs, cv, A, np.asarray(acts), RL)
+            acts, kinds = list(acts) + list(ra), list(kinds) + ['recentre'] * len(ra)
         self._mark('candidates')
+        t_i_mem0, t_n_mem, t_fp = len(acts), 0, None
+        if self.tmem is not None:   # 7/12: the remembered grasps of the last frames join this frame's candidates
+            t_fp = self._frame_palm()
+            ma = self.tmem.candidates(None if t_fp is None else t_fp[1], cv, A, RL,
+                                      t_fp[0] if t_fp is not None else time.monotonic())
+            if len(ma):
+                acts, kinds = list(acts) + list(ma), list(kinds) + ['memory'] * len(ma)
+                t_n_mem = len(ma)
         gq_score = None
         if self.gq is None:
             widths = [RL.grasp_width(obs, a, self.max_width) for a in acts]
@@ -431,10 +466,15 @@ class RLPoseNode(HP.PriorPoseNode):
                 if self.palms and self.normals:
                     n_b = self.normals[-1][1] / np.linalg.norm(self.normals[-1][1])
                     pr_rel, n_rel = (self.palms[-1][1] + HP.SKIN_M * n_b - cv) @ A, n_b @ A
+                obs_e = obs   # 5/12: the evaluator's observation (+ the 21 hand points, + the palm -> object axis)
+                if hand is not None and self.gq5_kp:
+                    obs_e = self._hc.kp_obs(obs_e, hand, cv, A)
+                if hand is not None and self.gq5_vec:
+                    obs_e = self._hc.vec_obs(obs_e, hand, cv, A, RL)
                 if self.gq5_graph is not None:
-                    sb = lambda cands: self.gq5_graph(obs, cands, pr_rel, n_rel)
+                    sb = lambda cands: self.gq5_graph(obs_e, cands, pr_rel, n_rel)
                 else:
-                    sb = lambda cands: RL.score_batch5(obs, cands, self.gq5, self.gq5_dev, self.max_width, pr_rel, n_rel)[:2]
+                    sb = lambda cands: RL.score_batch5(obs_e, cands, self.gq5, self.gq5_dev, self.max_width, pr_rel, n_rel)[:2]
             else:
                 sb = lambda cands: RL.score_batch(obs, cands, self.gq, self.gq_dev, self.max_width)
             widths, gq_score = sb(acts)
@@ -511,6 +551,10 @@ class RLPoseNode(HP.PriorPoseNode):
                     v = pts.mean(0) - p_o
                     off = np.linalg.norm(v - (v * R_o[:, :, 2]).sum(1, keepdims=True) * R_o[:, :, 2], axis=1)
                     gq_score = gq_score + self.centre_bonus * (1.0 - np.minimum(off, 0.06) / 0.06) - self.centre_bonus * self.centre_penalty
+            if self.tmem is not None:   # 7/12: consensus of the remembered grasps, 3-view lock, graded hand margin
+                gq_score = self.tmem.update(gq_score, t_i_mem0, t_n_mem, acts, cv, A, RL,
+                                            None if t_fp is None else t_fp[1], t_fp[0] if t_fp is not None else time.monotonic(),
+                                            hand)
             if self.min_quality > 0.0:
                 good = gq_score >= self.min_quality
                 if not good.any():
@@ -559,6 +603,22 @@ class RLPoseNode(HP.PriorPoseNode):
             if self._ndump % self.dump_every == 0:
                 self._pending_dump = (obs, cv, A, acts, gq_score, widths, up, R, t_cam)
         return {k: np.asarray(val, dtype=np.float64 if k == 'R' else np.float32) for k, val in rows.items()}
+
+    def _hand(self, ctx):
+        """5/12: the tracker's hand for the hand-aware candidates: the D405 skeleton's 21 points of this frame, the tracker's
+        palm point and normal, the distance from the bones and from the depth points within 3 cm of them (the seen skin)."""
+        kp = getattr(self, '_kp_now', None)
+        if kp is None or not np.isfinite(kp).all(1).any():
+            return None
+        normal = self.normals[-1][1] if self.normals else None
+        kp_ok = kp[np.isfinite(kp).all(1)]
+        palm_p = self.palms[-1][1] if self.palms else kp_ok.mean(0)
+        surf = None
+        if len(ctx):
+            from scipy.spatial import cKDTree
+            near = cKDTree(kp_ok).query(ctx)[0] < 0.03
+            surf = ctx[near]
+        return self._hc.Hand.from_skeleton(kp, palm_p, normal, surf)
 
     def _deepen(self, g, points, region):
         """g (graspnet frame: x approach, y closing, z height; camera frame) + deeper copies (see deepen_m)."""

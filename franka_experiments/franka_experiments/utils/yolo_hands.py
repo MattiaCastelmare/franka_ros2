@@ -14,6 +14,7 @@ hand is 'holding' or the object score is >= OBJ_CONF. Benchmarks (3050 laptop, f
 the outline. weights: the .pt, or a TensorRT .engine exported on the machine that runs it (ultralytics export format=engine).
 Needs ultralytics==8.4.192 (pip install --no-deps, in the Python the grasp node runs in)."""
 
+import os
 import types
 
 import cv2
@@ -23,7 +24,9 @@ from franka_experiments.nodes import grasp as G
 
 HAND_FREE, HAND_HOLDING, HELD = 0, 1, 2
 TOUCH_PX = 15  # hand mask dilation to find the object it holds
-OBJ_CONF = 0.5  # a hand not called "holding" still gets the object touching it when the model is this sure of the object
+OBJ_CONF = float(os.environ.get('HANDOVER_OBJ_CONF', '0.5'))  # a hand not called "holding" still gets the object touching it when the model is this sure of the object
+# 7/12/2026: HANDOVER_OBJ_CONF=0.3 (H2R bench, mask=realac: the active-hand rule at 0.3 finds the object in 92 % of the user's 50
+# lab frames instead of 88 %, the same IoU, no false alarm accepted; kept for both evaluators on mean and worst case). Default 0.5.
 
 
 class YoloHands:

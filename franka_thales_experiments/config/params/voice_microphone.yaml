@@ -1,0 +1,3 @@
+# voice_microphone: parameter values (the code has no defaults for these). Override with -p name:=value.
+{input_rate: 48000, vad_threshold: 0.5, min_utterance_dbfs: -100.0, level_log_s: 5.0, normalize_dbfs: -3.0, max_gain_db: 40.0, device: '', model_name: snakers4/silero-vad,
+  vad_gain_db: 0.0, max_speech_s: 8.0, silence_s: 0.6, min_speech_s: 0.3, pre_roll_s: 0.3}

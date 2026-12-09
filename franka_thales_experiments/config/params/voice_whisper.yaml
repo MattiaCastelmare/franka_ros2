@@ -1,0 +1,2 @@
+# voice_whisper: parameter values (the code has no defaults for these). Override with -p name:=value.
+{model_path: /kuka/models/whisper-large-v3-turbo, min_support: -3.5, drop_repeated: true, quiet_dbfs: -37.0, quiet_min_support: -2.5}

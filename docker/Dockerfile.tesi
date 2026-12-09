@@ -1,0 +1,14 @@
+# Immagine unica della tesi (1/12/2026): l'immagine franka_ros2 di sempre (ROS 2 Humble, libfranka, pinocchio 3.9, Gazebo)
+# + le librerie Python installate dopo nel container (mujoco 3.4 per il gemello, ecc.: ~/.local)
+# + i pacchetti della repo gia' compilati (/ros2_ws/install, build/franka_experiments per l'installazione in sviluppo).
+# Un solo container `franka_ros2` per robot vero, gemello e sviluppo (tools/fr3_twin/installa.sh lo crea).
+# torch / TensorRT / mediapipe NON sono dentro: sono gli stessi file della percezione del KUKA, montati in /opt/percezione
+# (14 GB condivisi invece che copiati due volte).
+#   docker build -f docker/Dockerfile.tesi -t franka_ros2:tesi <cartella con .local, install, build/franka_experiments>
+FROM franka_ros2-franka_ros2:latest
+COPY --chown=user:user .local /home/user/.local
+COPY --chown=user:user install /ros2_ws/install
+COPY --chown=user:user build/franka_experiments /ros2_ws/build/franka_experiments
+RUN echo /opt/percezione > /home/user/.local/lib/python3.10/site-packages/shared_perception.pth
+# 1/12: Ruckig for the follower (as the KUKA: ruckig 0.19.4, Berscheid & Kroeger 2021)
+RUN pip install --user --no-cache-dir ruckig==0.19.4

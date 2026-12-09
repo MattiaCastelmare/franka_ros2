@@ -13,7 +13,7 @@ set -e
 B=$(cd "$(dirname "$0")" && pwd)
 WS=${FR3_WS:-$(cd "$B/../.." && pwd)}   # 1/12: the franka_ros2 repo is the workspace (/ros2_ws/src)
 KUKA_REPO=${KUKA_REPO:-$HOME/Desktop/kuka-thales}
-NAME=${FR3_CONTAINER:-fr3_twin}
+NAME=${FR3_CONTAINER:-franka_ros2}
 CELLA=${CELLA:-franka}
 [ -n "$1" ] || { sed -n 2,13p "$0"; exit 1; }
 RUN=$(basename "$1"); L=$KUKA_REPO/experiment_logs/$RUN

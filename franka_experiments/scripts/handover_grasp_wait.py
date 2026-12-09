@@ -26,7 +26,7 @@ from franka_experiments.utils.node_runtime import run_node_main
 from franka_experiments.nodes.pentagon_qddot_commander import PentagonQddotCommander
 from geometry_msgs.msg import PoseStamped, WrenchStamped
 from sensor_msgs.msg import JointState
-from franka_msgs.msg import HandObjectState
+from franka_msgs.msg import HandObjectState, HandTrackingRaw
 from std_msgs.msg import Float32MultiArray
 from handover_grasp import GraspExecutor
 
@@ -188,6 +188,39 @@ class WaitExecutor(GraspExecutor):
         #   lock_late_wait_s more. The score of an unsure object jumps from frame to frame (0.73, 0.36, 0.13, 0.05 in 4 s on the
         #   sponge); 228 hand-overs of never-seen objects: locks below 0.3 held 3/18, 0.6-0.8 15/17.
         self.lock_late_best_s = float(par('lock_late_best_s', 0.0))
+        # 7/12/2026 (H2R bench, relook=10: with the 30 frames of the approach the share of scenes whose best consensus stays < 0.5
+        # fell from 11.2 to 7.7 %): relook_s > 0: at the view pose with no lock for relook_s and every grasp published there below
+        # relook_score, the D405 goes once to the next reachable view direction (> 15 deg from the first) and looks again. 0 = off
+        self.relook_s = float(par('relook_s', 0.0))
+        self.relook_score = float(par('relook_score', 0.7))
+        self._relook = None   # (time the view pose was reached, best score seen there, done)
+        # 8/12 (twin T2: the relook fired at once, 'best score 0.00', before the first D405 grasp had come at the view pose): the
+        # relook clock starts only after relook_min_grasps grasp messages at the view pose
+        self.relook_min_grasps = int(par('relook_min_grasps', 3))
+        # 8/12 (twin: FR3 reflexes with links 5-6 on the offered cup, 100-214 N): lock_obj_clear_m > 0: no lock whose pregrasp /
+        # grasp IK puts links 3-6 within this distance of the object (a sphere at its centre, radius half its largest side). 0 = off
+        self.lock_obj_clear_m = float(par('lock_obj_clear_m', 0.0))
+        self._obj_c = None
+        # 8/12 (the user: the arm guard must slow down / stop / back off the arm, not nudge the gripper): arm_guard_mode 2: the
+        # clearance of links 3-8 from the hand skeleton (and of links 3-6 from the object sphere, before the lock and backing out)
+        # scales the step: free beyond arm_guard_slow_m, stopped at arm_guard_m, below it 5 mm back per step. 1 = the 7/12 nudge
+        self.arm_guard_mode = int(par('arm_guard_mode', 1))
+        self.arm_guard_slow_m = float(par('arm_guard_slow_m', 0.06))
+        # 7/12/2026 (HandoverSim, HS_ARM_GUARD=1 HS_ARM_SRC=skel: the contacts with the hand came from the ARM, link 5 and the wrist
+        # camera, while the robot looked or backed out, 25 -> 6-11 of 144 scenes): arm_guard_m > 0: before every motion step in
+        # PREGRASP / APPROACH / RETREAT / RETURN the control points along links 3-8 and the hand body (a radius each, not the fingers)
+        # against the main camera's hand skeleton (/handover/hand_tracking_raw: 21 points + bones every ~1 cm, 12 mm thicker); within
+        # arm_guard_m the step does not come closer: 1 cm away from the nearest hand point instead. 0 = off
+        self.arm_guard_m = float(par('arm_guard_m', 0.0))
+        self._skel, self._arm_guard_n = None, 0
+        if self.arm_guard_m > 0.0:
+            self.create_subscription(HandTrackingRaw, '/handover/hand_tracking_raw', self._on_skel, 10)
+            self._guard_frames = [(n, r) for n, r in (('fr3_link3', 0.07), ('fr3_link4', 0.07), ('fr3_link5', 0.07), ('fr3_link6', 0.06),
+                                                      ('fr3_link7', 0.06), ('fr3_link8', 0.05), ('fr3_hand', 0.05))
+                                  if self.pin_model.existFrame(n)]
+            self._guard_ids = [(self.pin_model.getFrameId(n), r) for n, r in self._guard_frames]
+            self.get_logger().info(f'arm guard: {len(self._guard_ids)} control frames, {self.arm_guard_m * 100:.0f} cm from the hand '
+                                   f'skeleton')
         self.lock_late_wait_s = float(par('lock_late_wait_s', 3.0))
         self._score_hist = []
         # - lock_snap_approach false: in APPROACH the lock no longer jumps to a new grasp within 3 cm / 30 deg (it still moves with
@@ -266,6 +299,9 @@ class WaitExecutor(GraspExecutor):
     def _on_hand_object(self, msg):
         d = np.array([msg.dimensions.x, msg.dimensions.y, msg.dimensions.z])
         self._dims = np.sort(d) if msg.object_present and np.all(np.isfinite(d)) and d.min() > 0.0 else None
+        c = np.array([msg.object_centroid_3d.x, msg.object_centroid_3d.y, msg.object_centroid_3d.z])
+        # 8/12: the object's centre (main camera) for lock_obj_clear_m and the arm guard's object term
+        self._obj_c = (self._now(), c) if msg.object_present and np.all(np.isfinite(c)) and np.linalg.norm(c) > 0.05 else None
 
     def _too_narrow(self):
         """The grasp to lock opens less than 0.9 x the smaller horizontal size of an object resting on an upturned palm."""
@@ -440,8 +476,9 @@ class WaitExecutor(GraspExecutor):
         x /= np.linalg.norm(x)
         return np.column_stack([x, np.cross(z, x), z])
 
-    def _choose_view(self):
-        """Candidate directions of the inherited view pose; the reachable one nearest the joints wins."""
+    def _choose_view(self, exclude=None):
+        """Candidate directions of the inherited view pose; the reachable one nearest the joints wins. exclude: a direction
+        already used (relook): the candidates within 15 deg of it are skipped."""
         palm, up = self._hand_position.copy(), np.array([0.0, 0.0, 1.0])
         n = up if self._normal is None or self._now() - self._normal_t > 0.5 else self._normal.copy()
         side = self._p_ee - palm
@@ -462,6 +499,8 @@ class WaitExecutor(GraspExecutor):
             for c in (n, (n + up) / np.linalg.norm(n + up), up, *tilted):
                 p = palm + d * c
                 if p[2] < self.min_z_m or np.linalg.norm(p[:2]) > self.max_reach_m:
+                    continue
+                if exclude is not None and float(c @ exclude) > np.cos(np.radians(15.0)):
                     continue
                 q, _ = self.ik_solve(p, self._rotation_for(c))
                 if q is None:
@@ -508,6 +547,24 @@ class WaitExecutor(GraspExecutor):
                                        throttle_duration_sec=2.0)
                 self._report_rejected(p, R)
                 return False
+            if self.lock_obj_clear_m > 0.0 and self._obj_c is not None and self._dims is not None \
+                    and self._now() - self._obj_c[0] < 0.5:   # 8/12: links 3-6 clear of the object
+                m_, d_ik = self.pin_model, self._ik_data
+                q_f = self._q_full.copy()
+                q_f[self._ik_q_ids] = q   # the IK gives the 7 arm joints, the model has the fingers too
+                pin.framesForwardKinematics(m_, d_ik, q_f)
+                r_o = 0.5 * float(np.max(self._dims))
+                bad = None
+                for nm_, r_ in (('fr3_link3', 0.07), ('fr3_link4', 0.07), ('fr3_link5', 0.07), ('fr3_link6', 0.06)):
+                    if m_.existFrame(nm_):
+                        gap = float(np.linalg.norm(d_ik.oMf[m_.getFrameId(nm_)].translation - self._obj_c[1])) - r_ - r_o
+                        if gap < self.lock_obj_clear_m and (bad is None or gap < bad[1]):
+                            bad = (nm_, gap)
+                if bad is not None:
+                    self.get_logger().info(f'grasp not locked: {bad[0]} {100 * bad[1]:.1f} cm from the object',
+                                           throttle_duration_sec=2.0)
+                    self._report_rejected(p, R)
+                    return False
             if self.ik_limit_margin > 0.0:   # 15/11: no pregrasp / grasp with a joint near its limit (FR3 envelope reflexes)
                 m_, qi_ = self.pin_model, self._ik_q_ids
                 qq = q[qi_]
@@ -948,6 +1005,35 @@ class WaitExecutor(GraspExecutor):
                 target = self._hand_position + V['d'] * V['n']
                 if target[2] < self.min_z_m or np.linalg.norm(target[:2]) > self.max_reach_m:
                     return self._p_ee.copy()
+                if self.relook_s > 0.0:   # 7/12: look again from another direction when nothing good comes at the view pose
+                    at_view = np.linalg.norm(target - self._p_ee) < 0.03
+                    if self._relook is None or self._relook[3] is not V:
+                        self._relook = [None, 0.0, False, V]
+                    if at_view and self._relook[0] is None:
+                        self._relook[0] = now
+                    if self._relook[0] is not None:
+                        g_ = self._grasp
+                        if g_ is not None and (self.get_clock().now().nanoseconds - g_[2]) * 1e-9 <= self.grasp_timeout_s:
+                            self._relook[1] = max(self._relook[1], float(self._score))
+                            if len(self._relook) < 7:
+                                self._relook += [0, None, None]
+                            if g_[2] != self._relook[5]:
+                                self._relook[4], self._relook[5] = self._relook[4] + 1, g_[2]
+                                if self._relook[4] == self.relook_min_grasps:
+                                    self._relook[6] = now   # the clock from the first grasps actually seen here
+                        enough = len(self._relook) >= 7 and self._relook[6] is not None
+                        # the clock: relook_s from the first grasps seen at the view pose, or 2.5 x relook_s with none at all
+                        t_rl = (now - self._relook[6]) if enough else (now - self._relook[0]) / 2.5
+                        if (not self._relook[2] and t_rl >= self.relook_s
+                                and self._relook[1] < self.relook_score):
+                            V2 = self._choose_view(exclude=V['n'])
+                            self._relook[2] = True
+                            if V2 is not None:
+                                self.get_logger().info(f'relook: best score {self._relook[1]:.2f} < {self.relook_score:.2f} at the '
+                                                       f'view pose for {self.relook_s:.1f} s: another view direction')
+                                self._view = V2
+                                self._relook = [None, 0.0, True, V2]
+                                return self._p_ee.copy()
                 total = max(np.linalg.norm(target - V['p0']), 1e-3)
                 s = float(np.clip(1.0 - np.linalg.norm(target - self._p_ee) / total, 0.0, 1.0))
                 self._turn_towards(self._slerp(V['R0'], V['R'], min(1.0, s + 0.2)), dt)
@@ -1046,6 +1132,92 @@ class WaitExecutor(GraspExecutor):
                 goal = goal + self._adm
             return self._step_to(goal, self._approach_step(goal))
         return self._p_ee.copy()  # RETURN set above: from the next cycle
+
+
+    # ------------------------------------------------------------ arm guard (7/12)
+    _BONES21 = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11), (11, 12), (9, 13),
+                (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20))
+
+    def _on_skel(self, msg):
+        if len(msg.hand_points) != 21 or msg.header.frame_id not in ('base', 'fr3_link0', ''):
+            return
+        K = np.array([[p.x, p.y, p.z] for p in msg.hand_points], float)
+        if not np.all(np.isfinite(K)):
+            return
+        S = [K]
+        for a_, b_ in self._BONES21:
+            n_ = max(1, int(np.linalg.norm(K[b_] - K[a_]) / 0.01))
+            S.append(K[a_] + np.linspace(0.0, 1.0, n_ + 1)[1:-1, None] * (K[b_] - K[a_]))
+        self._skel = (self._now(), np.vstack(S))
+
+    def _arm_guard(self, target):
+        if self.arm_guard_m <= 0.0 or self._phase not in ('PREGRASP', 'APPROACH', 'RETREAT', 'RETURN') or self._skel is None \
+                or self._now() - self._skel[0] > 0.3 or not self._guard_ids:
+            return target
+        d_ = self.pin_data
+        pin.updateFramePlacements(self.pin_model, d_)   # the joints of the last tick (forward kinematics done there)
+        F = [(d_.oMf[i].translation.copy(), r) for i, r in self._guard_ids]
+        P = [f for f, _ in F] + [0.5 * (F[k][0] + F[k + 1][0]) for k in range(len(F) - 1)]
+        Rr = np.array([r for _, r in F] + [min(F[k][1], F[k + 1][1]) for k in range(len(F) - 1)])
+        H = self._skel[1]
+        D = np.linalg.norm(np.asarray(P)[:, None, :] - H[None], axis=2)
+        j = np.argmin(D, axis=1)
+        c = D[np.arange(len(P)), j] - Rr - 0.012
+        k = int(np.argmin(c))
+        if self.arm_guard_mode == 2:
+            return self._arm_guard2(target, P, Rr, c, j, H)
+        if c[k] >= self.arm_guard_m:
+            return target
+        h = H[j[k]]
+        if np.linalg.norm(target - h) > np.linalg.norm(self._p_ee - h):   # the step goes away from the hand anyway
+            return target
+        self._arm_guard_n += 1
+        self.get_logger().info(f'arm guard: {self._guard_frames[min(k, len(self._guard_frames) - 1)][0]} {100 * c[k]:.1f} cm from the '
+                               f'hand ({self._arm_guard_n} steps)', throttle_duration_sec=1.0)
+        away = self._p_ee - h
+        return self._p_ee + 0.01 * away / max(np.linalg.norm(away), 1e-9)
+
+
+def _arm_guard2(self, target, P, Rr, c, j, H):
+    """8/12, arm_guard_mode 2 (HS_ARM_GUARD as reference): the arm's clearance from the hand skeleton (links 3-8) and, before the
+    lock and while backing out, of links 3-6 from the object sphere. A step that brings the end effector nearer the closest
+    obstacle is scaled by (clearance - arm_guard_m) / (arm_guard_slow_m - arm_guard_m): free beyond slow, stopped at arm_guard_m,
+    below it 5 mm back, away from the obstacle, per step. Steps that go away are never held."""
+    cs, hs = [float(np.min(c))], [H[j[int(np.argmin(c))]]]
+    if (self._obj_c is not None and self._dims is not None and self._now() - self._obj_c[0] < 0.5
+            and (self._phase in ('RETREAT', 'RETURN') or (self._phase == 'PREGRASP' and self._lock is None))):
+        o = self._obj_c[1]
+        n4 = min(4, len(P))   # links 3-6: the first four control frames
+        co = np.linalg.norm(np.asarray(P[:n4]) - o, axis=1) - Rr[:n4] - 0.5 * float(np.max(self._dims))
+        cs.append(float(np.min(co)))
+        hs.append(o)
+    i = int(np.argmin(cs))
+    cl, h = cs[i], hs[i]
+    if cl >= self.arm_guard_slow_m:
+        return target
+    if np.linalg.norm(target - h) >= np.linalg.norm(self._p_ee - h):   # going away (or sideways): never held
+        return target
+    self._arm_guard_n += 1
+    if cl < self.arm_guard_m:
+        away = self._p_ee - h
+        self.get_logger().info(f'arm guard: {100 * cl:.1f} cm from the {"hand" if i == 0 else "object"}: backing off '
+                               f'({self._arm_guard_n} steps)', throttle_duration_sec=1.0)
+        return self._p_ee + 0.005 * away / max(np.linalg.norm(away), 1e-9)
+    s = (cl - self.arm_guard_m) / max(self.arm_guard_slow_m - self.arm_guard_m, 1e-3)
+    self.get_logger().info(f'arm guard: {100 * cl:.1f} cm from the {"hand" if i == 0 else "object"}: step x {s:.2f}',
+                           throttle_duration_sec=1.0)
+    return self._p_ee + s * (target - self._p_ee)
+
+
+WaitExecutor._arm_guard2 = _arm_guard2
+_unguarded = WaitExecutor.desired_position
+
+
+def _guarded(self):
+    return self._arm_guard(_unguarded(self))
+
+
+WaitExecutor.desired_position = _guarded
 
 
 def main(args=None):

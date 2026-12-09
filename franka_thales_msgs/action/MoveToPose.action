@@ -1,0 +1,14 @@
+# Porta il robot in una configurazione di giunti con il joint_trajectory_controller.
+# Se pose_name non è vuoto si usa la posa con quel nome in config/poses.yaml,
+# altrimenti joint_positions (in ordine joint_1 ... joint_6).
+
+string pose_name
+float64[] joint_positions
+# Durata del movimento [s]; 0 = calcolata dalla velocità massima configurata
+float64 duration
+---
+bool success
+string message
+---
+# Avanzamento tra 0 e 1
+float64 progress

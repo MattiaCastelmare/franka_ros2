@@ -1,0 +1,5 @@
+base.obj, default.mhskel, default_weights.mhw: the MakeHuman base mesh, its default skeleton and skinning weights
+(https://github.com/makehumancommunity/makehuman, makehuman/data/3dobjs and makehuman/data/rigs), released as CC0 1.0 (public domain
+dedication) in September 2020 by Data Collection AB, Joel Palmius, Jonas Hauquier (as stated in the files' own headers).
+Downloaded 26/11/2026 for the twin's person (sim_mujoco/human/mh_skin.py).
+caucasian-male-young.target: MakeHuman macro target (makehuman/data/targets/macrodetails), CC0 as above; applied in full (the man).

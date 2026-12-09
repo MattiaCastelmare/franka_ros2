@@ -1,0 +1,5 @@
+# voice_commands: parameter values (the code has no defaults for these). Override with -p name:=value.
+{wake_window_s: 6.0, stop_without_wake: true, require_wake: true, bare_commands: true, announce_events: true, chatty: false, start_mode: follow,
+  follow_pose: home, pose_server: false, gesture_unplug_s: 3.0, gesture_obstacle_margin_m: 0.12, gesture_commands: false, gesture_hand: standby,
+  gesture_controller_off: false, shake_deg: 60.0, shake_s: 1.5, d405_info_topic: /d405/d405/color/camera_info, cbf_check: true, gesture_hold_s: 0.8,
+  gesture_stop_hold_s: 0.4, gesture_safety_links: 'link_4,link_5,tool0'}

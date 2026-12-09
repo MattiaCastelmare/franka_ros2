@@ -26,7 +26,7 @@ B = Path(__file__).resolve().parent
 # 1/12: in franka_ros2 the workspace is the repo itself (tools/fr3_twin/ -> ../..), mounted as /ros2_ws/src; FR3_WS to change it
 WS = Path(os.environ.get('FR3_WS', B.parents[1])).resolve()
 OUT = WS / 'risultati'
-NAME = os.environ.get('FR3_CONTAINER', 'fr3_twin')
+NAME = os.environ.get('FR3_CONTAINER', 'franka_ros2')
 if len(sys.argv) < 3:
     sys.exit(__doc__)
 label, trials = sys.argv[1], sys.argv[2]
@@ -53,6 +53,8 @@ env = {
     'POSE_ARGS': pose, 'EXEC_ARGS': executor,
     'GS_MULTI_PIECE': '1', 'GS_PRESERVE_HOLES': '1', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
     'ROS_DOMAIN_ID': '87', 'ROS_LOCALHOST_ONLY': '1',
+    # 2/12: the PC's time zone in the container (the viewer's clock matches the screenshots' names): POSIX form, no tzdata needed
+    'TZ': 'UTC%+03d:%02d' % (-(time.localtime().tm_gmtoff // 3600), abs(time.localtime().tm_gmtoff) % 3600 // 60),
     'GRASP_SIM_DT': e('DT', '0.001'), 'GRASP_SIM_JS_EVERY': e('GRASP_SIM_JS_EVERY', '1'),
     'GRASP_SIM_OUT': '/ros2_ws/src/risultati/sim', 'GRASP_SIM_MAIN_EXTRINSICS': '/ros2_ws/src/gemello/kuka_camera_extrinsics.yaml',
     'GRASP_SIM_CELL': e('CELLA', 'franka'), 'GRASP_SIM_FORCE_N': e('GRASP_SIM_FORCE_N', '40.0'),
@@ -60,8 +62,12 @@ env = {
     'GRASP_SIM_REPLAY_ANCHOR': 'start', 'GRASP_SIM_REPLAY_PATIENCE': '2.0', 'GRASP_SIM_TRACKER_FROM_BAG': '0',
 }
 env.update({k: v for k, v in os.environ.items() if k.startswith('GRASP_SIM_') and k not in ('GRASP_SIM_DT', 'GRASP_SIM_OUT')})
+# 8/12: PIPELINE=franka, the brain's and the planner's settings (sim_franka.launch.py reads them)
+env.update({k: os.environ[k] for k in ('BRAIN_ARGS', 'FOLLOWER_ARGS') if os.environ.get(k)})
 objects = e('OGGETTI', 'mouse,ball,screwdriver,pen,cup,hammer,watch,cube,box,can,bottle')
-launch = (f"ros2 launch /ros2_ws/src/gemello/sim.launch.py viewer:={e('VIEWER', 'false')} rviz:=false grasps:=hggd "
+# PIPELINE=franka (1/12): franka_thales_experiments, the KUKA's structure (gemello/sim_franka.launch.py); default the FR3 executor
+LAUNCH = 'sim_franka.launch.py' if e('PIPELINE', '') == 'franka' else 'sim.launch.py'
+launch = (f"ros2 launch /ros2_ws/src/gemello/{LAUNCH} viewer:={e('VIEWER', 'false')} rviz:=false grasps:=hggd "
           f"sway_m:={e('SWAY_M', '0.0015')} sway_hz:=0.5 trials:={trials} objects:={objects} seed:={seed} "
           f"detect_s:=0.03 detect_lag_s:=0.02 {e('LAUNCH_EXTRA', '')}")
 inner = ('ulimit -c 0 && source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && '
@@ -89,7 +95,7 @@ if e('BAG', '0') == '1':
     bagger = subprocess.Popen(['docker', 'exec', '-e', 'ROS_DOMAIN_ID=87', '-e', 'ROS_LOCALHOST_ONLY=1', NAME, 'bash', '-lc',
                                'source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && cd /ros2_ws/src/risultati && '
                                f'rm -rf bag_{label} && exec ros2 bag record -a -o bag_{label} --compression-mode message '
-                               "--compression-format zstd -x '.*(image|depth|points|compressed|camera_info).*'"],
+                               "--compression-format zstd -x '.*(image_raw|object_mask|depth|points|compressed).*'"],  # camera_info kept: camera rates
                               stdout=open(OUT / f'bag_{label}.out', 'w'), stderr=subprocess.STDOUT)
 log_path = OUT / f'{label}.log'
 with log_path.open('w') as log:

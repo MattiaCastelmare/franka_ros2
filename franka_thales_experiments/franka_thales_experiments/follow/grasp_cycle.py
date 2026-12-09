@@ -1,0 +1,905 @@
+"""The grasp at the end of the following (descend, push, grip, lift) and the robot-to-human give (offer, present, release).
+
+Part of the handover_manager node: GraspCycleMixin is a base class of HandoverManager (nodes/handover_manager.py) and uses its state.
+"""
+import numpy as np
+from scipy.spatial.transform import Rotation
+from std_msgs.msg import Bool, String
+from franka_thales_experiments.utils.grasp_commit import d405_pad
+from franka_thales_experiments.follow.common import JOINTS, stamp
+
+
+def _dls_force(J, dtau, lam=0.05):
+    """Tool wrench from a joint torque change, damped least squares (J J^T + lam^2 I)^-1 J dtau: the plain pinv(J^T) exploded at the
+    stretched elbow (19/11 review: 'peak force read' 941257 N in PRESENT)."""
+    return np.linalg.solve(J @ J.T + lam * lam * np.eye(J.shape[0]), J @ dtau)
+
+
+class GraspCycleMixin:
+
+    def grasp_fresh(self, now):
+        if self.grasp is None:
+            return False
+        age = now - self.grasp[2]
+        if age <= self.grasp_max_age:
+            return True
+        return (age <= self.grasp_still_age and self.grasp_palm is not None and self.palm_raw is not None and now - self.tracked_t <= 0.3
+                and float(np.linalg.norm(self.palm_raw - self.grasp_palm)) <= self.grasp_still_m and self.hold_score >= self.descend_min_score)
+
+    def on_grasp(self, msg):
+        self.grasp_palm = self.palm_raw.copy() if self.palm_raw is not None else None
+        p, o = msg.pose.position, msg.pose.orientation
+        self.grasp = (np.array([p.x, p.y, p.z]), Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix(), self.now())
+        # 1/12: every D405 grasp as it came, also in DESCEND (utils/grasp_commit.d405_pad)
+        self.raw_pads = [x for x in getattr(self, 'raw_pads', []) if self.now() - x[0] <= 1.0] + [(self.now(), self.grasp[0].copy(), self.grasp[1])]
+        if self.gc_on:
+            if self.palm_raw is None or self.phase not in ('CONFIRM', 'FOLLOW'):
+                self.grasp = None
+                return
+            # Grasps up to grasp_max_from_palm_m (22 cm) from the palm count (they were 15-17 cm and all dropped at 15).
+            if float(np.linalg.norm(self.grasp[0] - self.palm_raw)) > getattr(self, 'grasp_max_palm', self.held_max * 0.6):  # a grasp on something else (an object on the table, C1 191456)
+                self.grasp = None
+                return
+            res = self.gc.add(self.now(), self.grasp[0], self.grasp[1], self.palm_raw)
+            if res in ('commit', 'switch'):
+                self.get_logger().info(f'grasp {res}: pad {np.round(self.grasp[0], 3).tolist()}')
+            c = self.gc.current(self.now(), self.palm_raw)
+            if res is None or c is None:  # a pose that does not agree with the chosen grasp: not used (no turn, no offset change)
+                self.grasp = (c[0], c[1], self.gc.t) if c is not None else None
+                return
+            self.grasp = (c[0], c[1], self.now())
+        # The grasp point only refines the same offset from the palm (pad over it, pregrasp_m above): no switch between goals.
+        if self.palm is not None and self.phase == 'FOLLOW':
+            g = self.grasp[0] - self.pregrasp_m * self.grasp[1][:, 2]  # back along the approach, which may be tilted
+            t = stamp(msg.header) if msg.header.stamp.sec else self.now()
+            self.update_view_offset(g[:2], t, True)
+            self.view_seen_t = t
+            z_goal = g[2] - self.palm[2] - self.view_m
+            # The grasps' height offset is applied only once a grasp is asked (a plain follow stays view_m over the palm), slowly
+            # (grasp_z_gain) and not under grasp_z_band_m: the grasps' heights differ frame to frame.
+            if not self.grasp_on and not getattr(self, 'z_off_always', False):
+                self.z_off = 0.0
+                return
+            e = float(np.clip(z_goal, -0.05, 0.15)) - self.z_off
+            if abs(e) > self.grasp_z_band:
+                self.z_off += self.grasp_z_gain * (e - np.sign(e) * self.grasp_z_band)
+
+    def ready_to_descend(self, now, p_goal):
+        ok = False
+        # 9/11 lab: 2 descents started with the hold score at 0.0-0.07 (an object 1.2 m from the palm) and ended at once: only with the object surely held
+        if (self.grasp_fresh(now) and now - self.last_object_t <= 0.4
+                and self.hold_score >= self.descend_min_score and self.is_still and float(np.linalg.norm(p_goal[:2] - self.p_t[:2])) <= self.grasp_xy):
+            R = self.grasp[1]  # the claws are symmetric: either heading
+            turn = min(Rotation.from_matrix(self.R_t.T @ R).magnitude(),
+                       Rotation.from_matrix(self.R_t.T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
+            ok = turn <= np.radians(self.descend_align_deg)   # 1/12: may start up to this, the turn ends on the way down (see grasp_goal)
+            if ok and self.gripper_open(now) is False and getattr(self, 'gripper_active', False):
+                # FR3: the Franka Hand not open yet (still opening after the last grasp / give): open it and wait, nothing to say
+                if not self.hand_closed_cmd:
+                    pass
+                else:
+                    self.hand_cmd(False, 'open before the grasp')
+                ok = False
+            elif ok and self.gripper_open(now) is False:  # fired already, or never armed: pushing would do nothing but press on the hand
+                self.get_logger().warn('gripper not armed: no grasp', throttle_duration_sec=2.0)
+                self.say_rearm()  # 17/11: said on the speaker too (at most every 10 s)
+                ok = False
+        if not ok:
+            if self.grasp is not None:  # why not yet (lab and tests): which condition holds it
+                why = [k for k, v in (('grasp old', not self.grasp_fresh(now)), ('object old', now - self.last_object_t > 0.4),
+                                      ('object not sure', self.hold_score < self.descend_min_score), ('target moving', not self.is_still), ('not over it', float(np.linalg.norm(p_goal[:2] - self.p_t[:2])) > self.grasp_xy)) if v]
+                self.get_logger().info(f'grasp waits: {", ".join(why) or "turning to its heading"}', throttle_duration_sec=1.0)
+            self.settle_since = None
+            return False
+        self.settle_since = now if self.settle_since is None else self.settle_since
+        return now - self.settle_since >= self.grasp_settle_s
+
+    def wrist_turn(self, R):
+        """Angle [rad] from the target's orientation to R, the claws being symmetric."""
+        return min(Rotation.from_matrix(self.R_t.T @ R).magnitude(), Rotation.from_matrix(self.R_t.T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
+
+    def start_descend(self, R):
+        axis = R[:, 2]  # down the approach, the tool axis
+        if getattr(self, 'pad_track', False):
+            # 1/12: the pad on the object the D405 sees now, not on the palm offset of the commit (utils/grasp_commit.d405_pad)
+            # 1/12: x y z, the median (an outlier height committed: 172021 at 17:23:24); the height only LOWERED (127 descents: the
+            # median lower by 5-7 cm on the pushes into the air, higher by 5-12 cm on grasps that fired: never raised; a pad lower
+            # than the top fires on the contact in the descent)
+            q = d405_pad(getattr(self, 'raw_pads', []), self.now(), R, self.grasp[0], self.pad_track_s, np.radians(self.pad_track_deg),
+                         self.pad_track_max, self.pad_track_dz, self.pad_track_n, xyz=True)
+            if q is not None:
+                q = np.asarray(q, float).copy()
+                q[2] = max(min(float(q[2]), float(self.grasp[0][2])), float(self.grasp[0][2]) - 0.07)   # lowered at most 7 cm (180326: 10.7)
+            if q is not None and float(np.linalg.norm(q - self.grasp[0])) > 0.005:
+                self.get_logger().info(f'pad on the D405 object: moved {100 * float(np.linalg.norm(q[:2] - self.grasp[0][:2])):.1f} cm '
+                                       f'across, {100 * float(q[2] - self.grasp[0][2]):+.1f} cm in height')
+                self.grasp = (np.asarray(q, float).copy(), self.grasp[1], self.grasp[2])
+        self.descend = dict(h0=float((self.grasp[0] - self.p_t) @ axis), g=self.grasp[0].copy(), palm=self.palm.copy(), R=R.copy(), s=0.0,
+                            t=self.now(), axis=axis)
+        self.set_phase('DESCEND', f'grasp {np.round(self.grasp[0], 3).tolist()}')
+
+    def abort_grasp(self, why):
+        self.descend, self.settle_since = None, None
+        self.set_phase('FOLLOW', why)  # the same goal as before: the target filter brings it back up, no jump
+        return self.follow_goal(self.now())
+
+    def pad_force(self):
+        """Vertical force on the pad [N] from the change in the joint torques since the push started (0 without torques)."""
+        if self.tau is None or self.tau0 is None:
+            return 0.0
+        qc = np.zeros(self.chain.n_joints)
+        qc[self.cols] = self.q
+        J = self.chain.jacobian(qc)[:, self.cols]
+        f = float(abs(_dls_force(J, self.tau - self.tau0)[:3] @ self.descend['axis']))
+        self.peak_force = max(self.peak_force, f)
+        return f
+
+    def grasp_goal(self, now):
+        """Straight down on the grasp point, which moves with the palm: below ~13 cm the D405 is too close to see it (min range 7 cm)."""
+        d = self.descend
+        moved = float(np.linalg.norm(self.palm[:2] - d['palm'][:2])) if self.palm is not None else 1e9
+        # 1/12: the One Euro here (scripts/velocity_compare.py, 83 runs: with the hand < 0.10 m/s the W75 read > 0.25 m/s 1.9 % of the
+        # samples, the One Euro 0.3 %: the W75 would abort descents for nothing); the W75 only for the wrist (targets.decision_velocity)
+        speed = float(np.linalg.norm(self.palm_v)) if self.palm_v is not None else 1e9
+        # Fired in DESCEND / PUSH = the grasp is done whatever the hand does: GRIP, LIFT, home; never back over the hand.
+        if self.phase in ('DESCEND', 'PUSH') and self.gripper_open(now) is False and not getattr(self, 'gripper_active', False):
+            d['grip_t'] = now
+            self.rearm_wait, self.grip_t, self.last_fired = True, now, True
+            self.set_phase('GRIP', f'fired: pushed {100 * d.get("push", 0.0):.1f} cm, peak force {self.peak_force:.1f} N'
+                           + (f' (the hand moved {100 * moved:.0f} cm: no more following it)' if moved > self.abort_move else ''))
+            return self.p_t.copy(), d['R']
+        if self.phase != 'GRIP' and (not self.hand_fresh(now) or moved > self.abort_move or speed > self.abort_speed):
+            # A PUSH abort first stops the arm for grasp_abort_wait_s: fired meanwhile = the grasp above; still armed = FOLLOW.
+            if self.phase == 'PUSH' and self.abort_wait > 0.0:
+                d['abort_t'] = d.get('abort_t') or now
+                if now - d['abort_t'] < self.abort_wait:
+                    return self.p_t.copy(), d['R']
+            return self.abort_grasp(f'hand moved {100 * moved:.0f} cm, {speed:.2f} m/s')
+        # the hand let the object go on the way down (simulation: with the 1.2 s of the follow the pad reached the empty hand): back up, unless in the last 2 cm
+        if self.phase == 'DESCEND' and self.object_state(now)[0] < 0.6 and d['h0'] - d['s'] > 0.02:
+            return self.abort_grasp('object gone')
+        dt = float(np.clip(now - d['t'], 0.0, 0.05))
+        d['t'] = now
+        # the top of the object is at d['g'] + what the palm did since: the pad reaches it, then push_m past it
+        top = d['g'] + (self.palm - d['palm'])
+        # From the contact (PUSH) the hand is followed in x y only, the height stays at the contact; a hand giving way more
+        # than push_give_m is not pressed further: abort.
+        if self.phase == 'PUSH' and 'z_top' in d:
+            top[2] = d['z_top']
+            if self.palm is not None and float(d['palm_push'][2] - self.palm[2]) > self.push_give:
+                return self.abort_grasp(f'the hand gave way {100 * float(d["palm_push"][2] - self.palm[2]):.1f} cm under the push')
+        if self.phase == 'DESCEND' and getattr(self, 'pad_track', False) and d['h0'] - d['s'] >= self.pad_track_min_h:
+            # 1/12: while the D405 still sees the object, the pad follows its grasps there (at most pad_track_speed)
+            q = d405_pad(getattr(self, 'raw_pads', []), now, d['R'], top, self.pad_track_s, np.radians(self.pad_track_deg),
+                         self.pad_track_max, self.pad_track_dz, self.pad_track_n)
+            if q is not None:
+                e = q - top[:2]
+                n = float(np.linalg.norm(e))
+                step = e * min(1.0, self.pad_track_v * dt / max(n, 1e-9))
+                d['g'][:2] += step
+                top[:2] += step
+        if self.phase == 'DESCEND':
+            # 1/12: a descent started with the wrist still turning (grasp_descend_align_deg) stops descend_wait_m before the contact
+            # until the wrist is within grasp_align_deg: never on the object askew
+            if d['h0'] - d['s'] - self.descend_v * dt < self.descend_wait_m and self.wrist_turn(d['R']) > np.radians(self.grasp_align_deg):
+                return top - d['axis'] * max(d['h0'] - d['s'], 0.0), d['R']
+            d['s'] += self.descend_v * dt
+            if d['h0'] - d['s'] <= 0.0 and getattr(self, 'gripper_active', False):
+                # FR3 (1/12): the Franka Hand closes when the REAL TCP is at the grasp point (the KUKA's passive gripper went on
+                # pushing 3 cm, so the target's arrival was enough; a parallel gripper closed with the TCP still lagging behind
+                # takes the object off centre: twin 1/12, the ball dropped). As the FR3 executor (TIGHT): within hand_close_tol_m
+                # for hand_close_dwell_s, or anyway after hand_close_timeout_s.
+                d['s'] = d['h0']
+                d['at_t'] = d.get('at_t') or now
+                tcp = self.fk(self.q)[:3, 3] if self.q is not None else None
+                close_to = tcp is not None and float(np.linalg.norm(tcp - top)) <= self.hand_close_tol
+                d['in_t'] = (d.get('in_t') or now) if close_to else None
+                if not ((d['in_t'] is not None and now - d['in_t'] >= self.hand_close_dwell) or now - d['at_t'] >= self.hand_close_timeout):
+                    return top, d['R']
+                d['push'], d['grip_t'] = 0.0, now
+                err = float(np.linalg.norm(tcp - top)) if tcp is not None else float('nan')
+                self.hand_cmd(True, f'at the grasp point, TCP {100 * err:.1f} cm from it')
+                self.rearm_wait, self.grip_t, self.last_fired = True, now, False
+                self.set_phase('GRIP', f'closing the Franka Hand at the grasp point (TCP {100 * err:.1f} cm from it)')
+                return top, d['R']
+            if d['h0'] - d['s'] <= 0.0:
+                d['push'] = 0.0
+                d['z_top'], d['palm_push'] = float(top[2]), self.palm.copy()   # 19/11: see above (PUSH in x y only)
+                self.tau0, self.peak_force = None if self.tau is None else self.tau.copy(), 0.0
+                self.set_phase('PUSH')
+        elif self.phase == 'PUSH':
+            d['push'] += self.push_v * dt
+            force = self.pad_force()
+            # fired: stop here. Going on is what would bring the tips onto the hand
+            fired = self.gripper_open(now) is False
+            if d['push'] >= self.push_m or force >= self.force_limit or fired:
+                d['grip_t'] = now
+                why = 'fired' if fired else 'force limit' if force >= self.force_limit else 'end of the push, not seen firing'
+                self.rearm_wait, self.grip_t = True, now  # 16/11: see params.py (rearm_wait) and targets.goal (late firing)
+                self.last_fired = fired  # 12/11: a fired grasp is an object in the gripper for the give (see give_goal)
+                self.set_phase('GRIP', f'{why}: pushed {100 * d["push"]:.1f} cm, peak force {self.peak_force:.1f} N')
+        elif self.phase == 'GRIP' and getattr(self, 'gripper_active', False):
+            # FR3: the hand closing; done when the fingers are still (closed on the object, or on nothing), at most grip_s
+            held = self.hand_holds(now)
+            if held is not None or now - d['grip_t'] >= self.grip_s:
+                self.last_fired = bool(held)
+                self.get_logger().info(f'Franka Hand closed: {"an object between the fingers" if held else "on nothing"}'
+                                       f' ({1000 * (self.hand_width or 0.0):.1f} mm)')
+                self.lift_goal = (self.p_t + np.array([0.0, 0.0, self.lift_m]), d['R'])
+                self.set_phase('LIFT')
+                return self.lift_goal
+            return top, d['R']
+        elif self.gripper_open(now) is False and not self.last_fired:
+            # 12/11 lab: a push ended by the force limit (10.8 N at 0.8 cm) and the latch let go in the 0.5 s after: fired all the same
+            self.last_fired = True
+            self.get_logger().info('fired during the grip')
+        elif now - d['grip_t'] >= self.grip_s or (self.last_fired and now - d['grip_t'] >= self.grip_fired_s):
+            # 19/11 review: fired, staying pressed 0.5 s only pushed the claws onto the hand: up at once (grip_fired_s)
+            self.lift_goal = (self.p_t + np.array([0.0, 0.0, self.lift_m]), d['R'])
+            self.set_phase('LIFT')
+            return self.lift_goal
+        return top - d['axis'] * (max(d['h0'] - d['s'], 0.0) - d.get('push', 0.0)), d['R']
+
+    def give_clamp(self, goal):
+        """19/11 review (153604: 3 PRESENT of 4 with joint_3 = joint_4 = 0, the elbow straight, Jacobian's smallest singular value 0, the
+        'force read' 85637 / 941257 N; give_reach 1.0 m stretched the arm): the give goal kept where the elbow stays bent, the shoulder (z
+        give_shoulder_z) to the wrist (tool0 + give_wrist_m over the TCP, tool down) at most give_arm_max_m."""
+        dz = float(goal[2]) + self.give_wrist - self.give_shoulder_z
+        r_max = float(np.sqrt(max(self.give_arm_max ** 2 - dz * dz, 0.04)))
+        r = float(np.linalg.norm(goal[:2]))
+        if r > r_max:
+            goal = goal.copy()
+            goal[:2] *= r_max / r
+        return goal
+
+    def ext_force(self):
+        """External force on the tool [N, base frame] from the change in the joint torques since tau0 (zeros without torques)."""
+        if self.tau is None or self.tau0 is None or self.q is None:
+            return np.zeros(3)
+        qc = np.zeros(self.chain.n_joints)
+        qc[self.cols] = self.q
+        J = self.chain.jacobian(qc)[:, self.cols]
+        return _dls_force(J, self.tau - self.tau0)[:3]
+
+    # The gripper's state from the two cameras (nodes/gripper_state.py) and the world state built on it.
+    def depth_med(self, now, win=0.5):
+        """25/11: median D405 depth in the gripper over the last win s (>= 5 frames), None without it."""
+        px = [v for t, v in (getattr(self, 'grip_px', None) or []) if now - t <= win and v >= 0]
+        n = self.nf(5) if hasattr(self, 'nf') else 5
+        return float(np.median(px)) if px and len(px) >= n else None
+
+    def depth_sure(self, now):
+        """25/11: the gripper depth clearly full (>= depth_sure_px) and the D405 not seeing a hand HOLDING an object there ('held' in
+        < 40 % of its frames), nor the D455 the person's hand holding one: 120218 at 12:05:30, the cup still in the user's hand right under the gripper gave 9530 px with the D405
+        'held' in 10 of 13 frames ('Got it' with nothing in the gripper); the mandarin in the gripper (114355) 5600 px, no 'held'."""
+        dm = self.depth_med(now)
+        if dm is None or dm < getattr(self, 'depth_sure_px', 4500.0):
+            return False
+        st = [s_ for t, s_, _ in getattr(self, 'd405_raw', []) if now - t <= 0.5]
+        if st and sum(1 for s_ in st if s_ == 1) >= 0.4 * len(st):
+            return False
+        # The D455 sees the person's hand still holding an object: the depth under the gripper is that object, not one in it.
+        h4 = [s_ for t, s_ in getattr(self, 'd455_hist', []) if now - t <= 1.0]
+        return not (len(h4) >= 5 and sum(1 for s_ in h4 if s_ == 1) >= 0.4 * len(h4))
+
+    def depth_empty(self, now, win=1.0):
+        """24/11: the D405 depth in the gripper says the object left: in the last 6 s the gripper showed an object clearly (90th percentile
+        >= 2 x gripper_empty_px: 20000-47000 px in 100910) and over the last win s >= 80 % of >= 10 samples are under gripper_empty_px
+        (empty 1200-2058 px). A small object (a key) never reaches the reference: the rule says nothing there. Text for the log, or None.
+        (A 'D405 object at the pad' guard was tried first: when the person takes it, the object in the hand IS at the pad.)"""
+        allpx = [v for t, v in (getattr(self, 'grip_px', None) or []) if now - t <= 6.0 and v >= 0]
+        px = [v for t, v in (getattr(self, 'grip_px', None) or []) if now - t <= win and v >= 0]
+        if not px or len(px) < self.nf(10) or sum(1 for v in px if v < self.empty_px) < 0.8 * len(px):
+            return None
+        ref = float(np.percentile(allpx, 90))
+        if ref < 2.0 * self.empty_px:
+            return None
+        return f'the gripper depth says empty ({int(np.median(px))} px over {win:.0f} s, {int(ref)} px with the object)'
+
+    def depth_full(self, now):
+        """24/11: the D405 depth in the gripper says an object over the last 0.5 s (median >= verdict_px of >= 8 frames) and the D405 does
+        not see a hand holding an object there ('held' in < 40 % of its frames: a hand under the gripper also fills it, 171304)."""
+        px = [v for t, v in (getattr(self, 'grip_px', None) or []) if now - t <= 0.5 and v >= 0]
+        if not px or len(px) < self.nf(8) or float(np.median(px)) < self.verdict_px:
+            return False
+        st = [s for t, s, _ in getattr(self, 'd405_raw', []) if now - t <= 0.5]
+        return not st or sum(1 for s in st if s == 1) < 0.4 * len(st)
+
+    def pad_near(self, now, win):
+        """D405 objects within pad_obj_m of the pad in the last win s (0 without the joints)."""
+        if self.q is None:
+            return 0
+        pad = self.fk(self.q)[:3, 3]
+        return sum(1 for t, p in getattr(self, 'recent_objs', []) if now - t <= win and float(np.linalg.norm(p - pad)) <= self.pad_obj_m)
+
+    def pad_object(self, now):
+        """Pad witness, independent of the gripper nets: in the last second >= pad_obj_n D405 objects within pad_obj_m of the pad,
+        with the D405 hold status not 'held' in >= 60 % of its frames. A missed grasp leaves the object in the hand ('held')."""
+        if self.q is None:
+            return False
+        pad = self.fk(self.q)[:3, 3]
+        near = sum(1 for t, p in getattr(self, 'recent_objs', []) if now - t <= 1.0 and float(np.linalg.norm(p - pad)) <= self.pad_obj_m)
+        st = [s for t, s, _ in getattr(self, 'd405_raw', []) if now - t <= 1.0]
+        free = sum(1 for s in st if s in (2, 3))
+        return near >= self.nf(self.pad_obj_n) and len(st) >= self.nf(self.pad_obj_n) and free >= 0.6 * len(st)
+
+    def object_elsewhere(self, now, use_d455=False):
+        """24/11 lab (100910, the user: "I took it and it still believed it had the object in the gripper: it must be reliable"): the gripper
+        estimator said 'object in it' from 147 to 219 s while the two other views said the object was in the hand: the D405 depth in the
+        gripper at 1590-1960 px once the hand left (empty gripper; with an object 3300-20000 px), the D455 seeing the object in the person's
+        hand 15-26 frames a second from 160 s, the hand 30+ cm from the gripper. Either says where the object is: (why) or None."""
+        why = self.depth_empty(now)
+        if why is not None:
+            return why
+        if not use_d455:
+            return None
+        h = [s for t, s in getattr(self, 'd455_hist', []) if now - t <= 1.0]
+        far = self.palm is not None and float(np.linalg.norm(self.palm - self.p_t)) > 0.25
+        if far and sum(1 for s in h if s == 1) >= self.elsewhere_d455_n:
+            return f'the D455 sees the object in the hand ({sum(1 for s in h if s == 1)} frames in 1 s, the hand {100 * float(np.linalg.norm(self.palm - self.p_t)):.0f} cm from the gripper)'
+        return None
+
+    def on_belief(self, msg):
+        now = self.now()
+        a, o = int(msg.data[0]), int(msg.data[1])
+        # 24/11: the gripper looked at (depth in it, D455 around it) from the GRIP to the verdict's deadline, whatever calls the verdict
+        g_ = getattr(self, 'grip_t', None)
+        if (g_ is not None and hasattr(self, 'check_pub') and 0.0 <= now - g_ <= getattr(self, 'bel_verdict_s', 2.5) + 0.5
+                and now - getattr(self, 'check_pub_t', -1e9) >= 0.1):
+            self.check_pub.publish(Bool(data=True))
+            self.check_pub_t = now
+        # 24/11: the estimator's 'object in it' overruled by the depth / the D455 (object_elsewhere) until it says empty itself or a new grasp
+        g_now = getattr(self, 'grip_t', None)
+        veto = getattr(self, 'bel_veto', None)
+        if veto is not None and (o == 0 or (g_now is not None and g_now > veto)):
+            self.bel_veto = veto = None
+        if o == 1 and a == 0 and veto is None and self.phase in ('HOME', 'STOP', 'RETURN', 'OFFER', 'PRESENT'):
+            # Only the gripper's own evidence (nets, its depth, a pull) says the object left it; the D455's 'object in a hand' is not
+            # trusted for the gripper's content (it vetoed real holds).
+            why = self.object_elsewhere(now)
+            if why is not None:
+                self.bel_veto = veto = now
+                self.get_logger().warn(f'gripper state: the nets say an object in the gripper but {why}: the gripper is empty')
+        if veto is not None:
+            o = 0
+        # Pad witness: the D405 object hanging at the pads for pad_obj_s with the gripper fired = held, whatever the nets (not in
+        # a give). Latched until a re-arm, 1.5 s without it, or a give taken; counts only after a GRIP since the last give / re-arm
+        # (else the person's hand under the pads fired it).
+        if self.phase == 'RELEASED' or a == 1:
+            self.pad_block_t = now
+        g_last = getattr(self, 'grip_t', None)
+        grasped_since = g_last is not None and g_last > getattr(self, 'pad_block_t', -1e9)
+        lat = getattr(self, 'pad_latch', False)
+        if lat and (a == 1 or self.phase == 'RELEASED' or self.pad_near(now, 1.5) == 0 or not grasped_since):
+            self.pad_latch = lat = False
+            self.pad_obj_since = None
+        if a == 0 and o == 0 and not lat and grasped_since and self.phase not in ('OFFER', 'PRESENT', 'RELEASED') and self.pad_object(now):
+            self.pad_obj_since = getattr(self, 'pad_obj_since', None) or now
+            if now - self.pad_obj_since >= self.pad_obj_s:
+                self.get_logger().warn('gripper state: the gripper nets say empty, but the D405 sees the object hanging at the pads '
+                                       '(no hand holding it): object in the gripper')
+                self.pad_latch = lat = True
+        elif not lat and not self.pad_object(now):
+            self.pad_obj_since = None
+        if lat and a == 0:
+            o = 1
+        prev = getattr(self, 'bel', None)
+        self.bel = (now, a, o)
+        g = getattr(self, 'grip_t', None)
+        if o and g is not None and now > g and getattr(self, 'bel_held_t', -1e9) < g:
+            self.bel_held_t = now
+            self.get_logger().info(f'gripper state: object in the gripper {now - g:.1f} s after the grasp')
+        # The cameras see an object in the fired gripper for 1 s and the follow does not know it holds one (an unregistered
+        # grasp, an object put in by hand): it holds it, ready to give.
+        if o == 1 and a == 0:
+            self.bel_obj_since = getattr(self, 'bel_obj_since', None) or now
+            if (not self.holding and now - self.bel_obj_since >= 1.0 and self.phase in ('HOME', 'STOP', 'RETURN')):
+                self.give_on, self.holding, self.last_fired, self.give_verified, self.grasp_on = True, True, True, True, False
+                self.given_empty, self.rearm_wait = False, False
+                self.get_logger().info('gripper state: an object in the gripper: holding it, ready to give it')
+        else:
+            self.bel_obj_since = None
+        if prev is not None and prev[2] == 1 and o == 0:
+            self.bel_out_t = now
+            if self.holding and self.phase not in ('OFFER', 'PRESENT', 'RELEASED'):
+                # out of the gripper outside a give (taken back at home, dropped): nothing held any more
+                self.holding, self.given_empty, self.give_verified = False, True, False
+                if self.give_on:   # as a give that found nothing in the gripper: back to the task
+                    self.give_on, self.grasp_on, self.gave, self.done_t = False, self.base_task == 'grasp', False, now
+                self.get_logger().warn('gripper state: the object left the gripper (outside a give): nothing to give')
+
+    def after_lift(self, now):
+        """20/11 (the user: "grasp, it tries, it closes but the object does not stay in: 'missed it', re-arm and try again; it goes down, does
+        not take it and the gripper is still armed: 'missed it' and keep grasping, following the object, try again"): at the top of the LIFT,
+        with the gripper state from the cameras: 'wait' (no verdict yet, the arm stays up), 'held' (home, then the give), 'retry' (missed,
+        the gripper still armed: back to FOLLOW over the hand, the grasp goes on), 'rearm' (missed with the gripper fired: home, the re-arm
+        latch, the grasp starts again by itself once re-armed). None without the estimator (as before: home)"""
+        if self.belief(now) is None:
+            return None
+        v = self.grasp_verdict(now)
+        if v is None:
+            return 'wait'
+        b = self.belief(now)
+        self.last_fired = b[1] == 0 or getattr(self, 'occluded_held_g', None) == getattr(self, 'grip_t', None)   # the cameras' state, for the sentence ('I missed it. Rearm the gripper.' / '... I'll try again.')
+        self.say_result(v)
+        if v == 'held':
+            return 'held'
+        if v == 'missed' and b[1] == 1:   # never fired: still armed, nothing to re-arm
+            self.rearm_wait = False
+            self.descend, self.settle_since, self.grasp = None, None, None
+            self.search_said_t = now   # no "looking for a grasp" right after "I missed it"
+            self.set_phase('FOLLOW', 'grasp missed, the gripper still armed: trying again')
+            return 'retry'
+        # Fired and empty, or missed with the gripper fired: NOTHING is held, so no give starts and no fallback confirms one.
+        self.holding, self.given_empty = False, True
+        self.rearm_wait = True
+        return 'rearm'
+
+    WHY_HOME = {'far': 'Please come a little closer.', 'no hand': "I can't see your hand.", 'not out': 'Hold your hand out towards me.',
+                'no object': "I see your hand, but I can't see an object in it.", 'empty': 'Your hand looks empty to me.'}
+
+    def why_home(self, now, why):
+        """20/11 (the user: "when I hold the object in front of the cameras and it does not start, say why, briefly"): at HOME with a
+        follow / grasp command given, the reason it stays, said once it has held for why_home_s (again only if it changes, or after
+        why_home_repeat_s). Without a command in the last why_home_cmd_s, 'I can't see your hand' is not said (nobody is there)"""
+        # The reason counts from this stay at HOME, and 'no object' not before 3 s after the object went.
+        if getattr(self, 'why_phase_t', None) != self.phase_t:
+            self.why_phase_t, self.why_k = self.phase_t, None
+        if why == 'no object' and now - self.gone_t < 3.0:
+            return
+        if why != getattr(self, 'why_k', None):
+            self.why_k, self.why_t = why, now
+            return
+        recent_cmd = now - self.cmd_t <= self.why_home_cmd_s
+        if why == 'no hand' and not recent_cmd:
+            return
+        if not recent_cmd and not self.present:
+            return
+        if now - self.why_t < self.why_home_s:
+            return
+        last = getattr(self, 'why_said', (None, -1e9))
+        if (last[0] != why and now - last[1] > 3.0) or now - last[1] > self.why_home_repeat_s:
+            self.why_said = (why, now)
+            self.get_logger().info(f'at home: {why} ({self.evidence_text(now)})')
+            self.say_pub.publish(String(data=self.WHY_HOME[why]))
+            # 27/11 (the user: "when I say grasp and I am a bit far, it can also say no with the gripper"): the head shake once
+            # per command, right after it, from HOME
+            if (why == 'far' and recent_cmd and self.phase == 'HOME' and self.home is not None
+                    and getattr(self, 'far_shake_cmd_t', None) != self.cmd_t):
+                self.far_shake_cmd_t = self.cmd_t
+                self.shake_step, self.shake_t, self.shake_base, self.shake_resume = 0, now, None, None
+                self.set_phase('SHAKE', 'the hand too far')
+
+    def search_talk(self, now):
+        """20/11 (the user: "tell the operator what is happening while it is over the object looking for a grasp"): once per approach
+        'I'm looking for a safe way to grasp it.'; no grasp for search_quiet_s with the object there and the hand still: 'I can't find a safe
+        grasp. Please move your hand a little.' (at most every search_repeat_s)."""
+        if self.phase != 'FOLLOW' or now - self.last_object_t > 0.5:
+            return
+        # 20/11 (the user's note, 162429 at 159 s: "'Okay, I will take it' and at once 'I'm looking for...': too much, wait 3 s")
+        if now - self.cmd_t < 3.0:
+            return
+        if getattr(self, 'search_start_t', None) is None or now - getattr(self, 'search_seen_t', -1e9) > 3.0:
+            self.search_start_t = now       # a new approach (or the object back after 3 s)
+            self.search_nogrip_t = now
+        self.search_seen_t = now
+        if now - getattr(self, 'search_said_t', -1e9) > self.search_repeat_s and now - self.search_start_t >= 0.5:
+            if getattr(self, 'search_said_for', None) != self.search_start_t:
+                self.search_said_for, self.search_said_t = self.search_start_t, now
+                self.say_pub.publish(String(data="I'm looking for a safe way to grasp it."))
+                return
+        # "No safe grasp" only with hand and object about still for 5 s without a grasp; any grasp or motion restarts the 5 s.
+        if self.grasp_fresh(now) or not self.is_still:
+            self.search_nogrip_t = now
+        elif (now - self.search_nogrip_t >= self.search_quiet_s and now - getattr(self, 'search_said_t', -1e9) > self.search_repeat_s):
+            self.search_said_t = now
+            self.say_pub.publish(String(data="I can't find a safe grasp. Please move your hand a little."))
+
+    def belief(self, now, max_age=0.5):
+        """(t, armed, object) of the gripper state estimator, None when it does not run / is stale."""
+        b = getattr(self, 'bel', None)
+        return None if b is None or now - b[0] > max_age else b
+
+    def grasp_verdict(self, now):
+        """25/11 lab (105632 at 167 s, the user: "it slipped, the gripper closed and empty, and it said got it; then give me: rightly
+        nothing"): 'held' is said only when the world state agrees. The gripper depth (3075 px: the hand right under the gripper) gave a
+        'held' with the world state closed and EMPTY since the snap. Such a 'held' waits: the world state turning closed_object confirms
+        it (192004 at 201 s: same depth, the nets saw the object 2 s later and it was given), still closed_empty at bel_verdict_s +
+        world_confirm_s = 'lost'. Every other verdict as before."""
+        w = getattr(self, 'world', None) if getattr(self, 'world_seen_belief', False) else None
+        g = getattr(self, 'grip_t', None)
+        if g is not None and w is not None and getattr(self, 'verdict_wait_g', None) == g:
+            # waiting on the world state (below): only it decides now, not a flicker of the nets in between
+            if w.get('gripper') == 'closed_object' or self.depth_sure(now):
+                self.get_logger().info('grasp verdict: the world state / the gripper depth sees the object in the gripper: held')
+                return 'held'
+            if now - g >= self.bel_verdict_s + getattr(self, 'world_confirm_s', 3.0):
+                self.get_logger().info('grasp verdict: held by the depth / D455 only, the world state closed and empty: lost')
+                return 'lost'
+            return None
+        v = self.grasp_verdict_sensors(now)
+        # A gripper depth clearly full (>= depth_sure_px) is the object, whatever the nets say.
+        if v == 'held' and self.depth_sure(now):
+            return v
+        if v == 'held' and w is not None and g is not None and w.get('gripper') == 'closed_empty':
+            self.verdict_wait_g = g
+            if now - g >= self.bel_verdict_s + getattr(self, 'world_confirm_s', 3.0):
+                self.get_logger().info('grasp verdict: held by the depth / D455 only, the world state closed and empty: lost')
+                return 'lost'
+            self.get_logger().info('grasp verdict: held by the depth / D455 only, the world state closed and empty: waiting',
+                                   throttle_duration_sec=1.0)
+            return None
+        return v
+
+    def covered_held(self, now, g):
+        """1/12 (152319, the user: "the object covered the whole D405 view, it went dark: like that it has the object in the gripper";
+        "only when the D405 is practically all dark: an object fallen to the floor must not count"): the gripper nets cannot see the
+        claws behind the object and stay 'armed'. From occluded_from_s after the GRIP (the arm up) to the verdict, the D405 view covered
+        (depth missing or < 10 cm, gripper_state's /handover/gripper_covered) in at least covered_frac of the view in every frame,
+        AND the D455 seeing the person's hand EMPTY (object in < 20 % of >= 5 frames) = held, fired. A fallen object leaves the view
+        open. The D455's own look at the gripper is not used (in the misses it read the object still in the hand under it)."""
+        a = g + getattr(self, 'occluded_from_s', float('inf'))
+        cov = [v for t, v in getattr(self, 'cov_hist', []) if t >= a]
+        hand = [x[1] for x in getattr(self, 'd455_frames', []) if x[0] >= a]
+        if len(cov) < 5 or len(hand) < 5:
+            return False
+        frac = sum(hand) / len(hand)
+        if min(cov) >= getattr(self, 'covered_frac', float('inf')) and frac < 0.2:
+            self.occluded_held_g = g
+            self.get_logger().info(f'grasp verdict: the D405 view covered ({100 * min(cov):.0f} % at least) and the D455 sees the hand '
+                                   f'empty ({100 * frac:.0f} % object): held (the gripper nets cannot see the claws)')
+            return True
+        return False
+
+    def grasp_verdict_sensors(self, now):
+        """'held' / 'missed' from 1 to 3 s after the GRIP, None while it cannot tell. The D455 on the person's hand after the lift
+        says it best: held = that hand EMPTY with the gripper depth full; missed = the object STILL IN THE HAND. Without the D455
+        seeing the hand: the gripper depth alone, >= verdict_px."""
+        g = getattr(self, 'grip_t', None)
+        b = self.belief(now)
+        if g is not None and b is not None:   # 20/11: the object in the gripper decides, fired or not (wedged)
+            # Verdict: held once the object is in the gripper for bel_hold_s (0.8 s); missed if it was in and went out (slipped);
+            # at bel_verdict_s (2.5 s) whatever the joint state says.
+            seen = getattr(self, 'bel_held_t', -1e9)
+            # During the verdict the gripper is looked at (gripper_check); the depth full (>= verdict_px) for bel_hold_s with no hand
+            # holding it = held as well.
+            if now - g <= self.bel_verdict_s + 0.5 and now - self.check_pub_t >= 0.1:
+                self.check_pub.publish(Bool(data=True))
+                self.check_pub_t = now
+            full = self.depth_full(now)
+            self.depth_full_t = (getattr(self, 'depth_full_t', None) or now) if full else None
+            # held only with the gripper fired; 'lost' = fired and empty; 'missed' = never fired.
+            fired = b[1] == 0
+            if fired and seen > g and b[2] == 1 and now - seen >= self.bel_hold_s:
+                return 'held'
+            if fired and self.depth_full_t is not None and now - self.depth_full_t >= self.bel_hold_s:
+                self.get_logger().info('grasp verdict: the gripper depth says an object in it (the nets did not): held')
+                return 'held'
+            if seen > g and b[2] == 0 and getattr(self, 'bel_out_t', -1e9) > seen:
+                return 'lost' if fired else 'missed'   # in it, then out (slipped)
+            if now - g >= self.bel_verdict_s:
+                if not fired and self.covered_held(now, g):
+                    return 'held'
+                if not fired:
+                    return 'missed'
+                g4 = [v for t, v in getattr(self, 'g455_hist', []) if now - t <= 0.7]
+                d455 = len(g4) >= 5 and sum(g4) >= 0.5 * len(g4)
+                return 'held' if (b[2] == 1 or full or d455) else 'lost'
+            return None
+        if g is None or now - g < 1.0:
+            return None
+        h = [s for t, s in getattr(self, 'd455_hist', []) if g + 1.0 <= t <= g + 3.0]
+        held, empty = sum(1 for s in h if s == 1), sum(1 for s in h if s == 2)
+        px = [v for t, v in self.grip_px if t >= g + 1.0] if self.grip_px else []
+        px_med = float(np.median(px)) if len(px) >= self.nf(5) else None
+        # A passive gripper that did not fire holds nothing: not fired + fingers armed in >= 90 % of the frames since g + 1 s = missed.
+        fh = [f for t, f in getattr(self, 'fing_hist', []) if t >= g + 1.0]
+        if not self.last_fired and len(fh) >= self.nf(10) and sum(fh) >= 0.9 * len(fh):
+            return 'missed'
+        g4 = [v for t, v in getattr(self, 'g455_hist', []) if t >= g + 1.0]   # the D455 looking at the gripper (d455_object.gripper_look)
+        g4_yes = len(g4) >= 5 and sum(g4) >= 0.5 * len(g4)
+        if held >= 3 and empty < 5:
+            return 'missed'   # the object still in the person's hand: whatever the gripper looks like
+        if (empty >= 10 and held <= 5) or g4_yes:
+            return 'held'
+        if now - g < 3.0:
+            return None
+        if px_med is not None:
+            return 'held' if px_med >= self.verdict_px else 'missed'
+        return 'held' if self.last_fired else 'missed'
+
+    def say_result(self, r):
+        if r == 'missed' and self.last_fired:   # 24/11: fired and empty is LOST (re-arm), whichever rule called it
+            r = 'lost'
+        if getattr(self, 'result_said', None) != getattr(self, 'grip_t', None):
+            self.result_said = getattr(self, 'grip_t', None)
+            self.last_result = (r, self.result_said)
+            self.result_pub.publish(String(data=r + ('|fired' if self.last_fired else '')))
+            self.get_logger().info(f'grasp result: {r}' + (' (the gripper fired empty: re-arm it)' if r == 'lost' else
+                                                            ' (the gripper did not fire: trying again)' if r == 'missed' else ''))
+
+    def hand_busy(self, now, grip, latch=True):
+        """1/12: the person's hand holds an object (not the gripper's): D455 object frames away from the gripper (> 0.15 m) in at least
+        give_busy_frac of the D455 hand frames of the last 1.5 s (at least 8 frames); latched for give_busy_hold_s."""
+        frames = sum(1 for x in self.d455_frames if now - x[0] <= 1.5)
+        hits = sum(1 for t, c in self.give_hits if now - t <= 1.5 and c is not None and float(np.linalg.norm(c - grip)) > 0.15)
+        if frames >= 8 and hits >= self.give_busy_frac * frames:
+            self.give_busy_t = now
+            return True
+        return latch and now - getattr(self, 'give_busy_t', -1e9) <= self.give_busy_hold
+
+    def taken_now(self, now):
+        """The object out of the gripper and in the person's hand (see give_goal, OFFER / PRESENT), over the last 0.7 s."""
+        b = self.belief(now)
+        # A gripper depth clearly full = not taken, whatever the nets say.
+        if self.depth_sure(now):
+            return False
+        if b is not None:   # 20/11: the object left the gripper (in this give, or just before it): taken
+            if now - self.phase_t >= 0.3 and b[2] == 0 and getattr(self, 'bel_out_t', -1e9) >= getattr(self, 'give_start_t', -1e9) - 1.0:
+                self.taken_why = 'the gripper state: the object out of the gripper'
+                return True
+            # Taken: the gripper depth empty for 1 s (the nets alone kept 'object' after a take).
+            why = self.depth_empty(now) if now - self.phase_t >= 0.5 else None
+            self.taken_why = why or 'the gripper empty, the D455 sees the object in the hand'
+            return why is not None
+        self.grip_px = [x for x in self.grip_px if now - x[0] <= 6.0]
+        if now - self.phase_t < 0.5:
+            return False
+        g4 = [v for t, v in getattr(self, 'g455_hist', []) if now - t <= 0.7]
+        px = [v for t, v in self.grip_px if now - t <= 0.7 and v >= 0] if self.grip_px else []
+        empty_gr = (len(g4) >= 5 and sum(g4) <= 0.2 * len(g4)) or (len(px) >= self.nf(5) and float(np.median(px)) < 0.5 * self.verdict_px)
+        h = [s for t, s in getattr(self, 'd455_hist', []) if now - t <= 0.7]
+        in_hand = sum(1 for s in h if s == 1) >= 3
+        return empty_gr and in_hand
+
+    def give_goal(self, now):
+        home_p, home_R = self.home
+        fresh = self.hand_fresh(now) and self.palm is not None
+        # the force on the tool once per second (calibration: noise at rest, a real pull), from the torques when the arm got still at home
+        if self.phase == 'HOME' and self.tau0 is None and self.tau is not None and now - self.phase_t > 2.0:
+            self.tau0 = self.tau.copy()
+        if self.phase in ('HOME', 'PRESENT'):
+            F = self.ext_force()
+            dt_ = (self.tau - self.tau0) if self.tau is not None and self.tau0 is not None else np.zeros(len(JOINTS))
+            sv = '-'
+            if self.q is not None:
+                qc = np.zeros(self.chain.n_joints)
+                qc[self.cols] = self.q
+                sv = np.round(np.linalg.svd(self.chain.jacobian(qc)[:3, self.cols], compute_uv=False), 2).tolist()
+            self.get_logger().info(f'give {self.phase}: tool force {np.linalg.norm(F):.1f} N {np.round(F, 1).tolist()}, joint torque change '
+                                   f'{np.round(dt_, 2).tolist()} Nm, J sv {sv}', throttle_duration_sec=0.5)
+        if self.phase == 'HOME' and self.give_check and not self.give_verified:
+            # 12/11: the object in the gripper first (see params: give_check_object)
+            self.give_check_t0 = now if self.give_check_t0 is None else self.give_check_t0
+            # 19/11: the D455 / depth verdict first (grasp_verdict); the older tests below only once it cannot tell
+            v = self.grasp_verdict(now)
+            if v is None and now - getattr(self, 'grip_t', -1e9) < 3.0:
+                if now - self.check_pub_t >= 0.1:
+                    self.check_pub.publish(Bool(data=True))
+                    self.check_pub_t = now
+                return home_p, home_R
+            # 24/11 evening (175418): 'lost' (fired and empty) is no give either; it fell through to the fired-gripper fallback below
+            if v in ('missed', 'lost'):
+                self.say_result(v)
+                self.get_logger().warn(f'grasp {v} (the D455 sees the object still in the hand / nothing in the gripper): no give, back to '
+                                       + self.base_task)
+                self.give_failed_t = now
+                self.give_on, self.grasp_on, self.gave, self.done_t = False, self.base_task == 'grasp', False, now
+                self.holding, self.give_check_t0 = False, None
+                return home_p, home_R
+            if v == 'held':
+                self.give_verified = True
+                self.say_result('held')
+                self.get_logger().info('object in the gripper (grasp verdict): give')
+                return home_p, home_R
+            if now - self.check_pub_t >= 0.1:
+                self.check_pub.publish(Bool(data=True))
+                self.check_pub_t = now
+            if self.q is not None:
+                pad = self.fk(self.q)[:3, 3]
+                near = [x for x in self.recent_objs if now - x[0] <= 1.0 and float(np.linalg.norm(x[1] - pad)) <= self.give_check_m]
+                seen = [float(np.linalg.norm(x[1] - pad)) for x in self.recent_objs if now - x[0] <= 1.0]
+                self.get_logger().info(f'gripper check: {len(seen)} D405 objects in 1 s, nearest to the pad '
+                                       f'{100 * min(seen):.0f} cm' if seen else 'gripper check: no D405 object in 1 s', throttle_duration_sec=1.0)
+                self.grip_px = [x for x in self.grip_px if now - x[0] <= 1.0]
+                full = [x for x in self.grip_px if x[1] >= self.give_check_px]
+                if self.grip_px:
+                    self.get_logger().info(f'gripper check, depth: {len(full)}/{len(self.grip_px)} frames over {self.give_check_px} px '
+                                           f'(last {self.grip_px[-1][1]})', throttle_duration_sec=1.0)
+                if len(near) >= self.nf(self.give_check_n) or len(full) >= self.nf(self.give_check_n):
+                    self.give_verified = True
+                    self.get_logger().info(f'object in the gripper (D405: {len(near)} objects at the pad, {len(full)} depth frames): give')
+                # A grasp that fired is the object in the gripper unless the depth test says it is empty (YOLO does not see an object
+                # hanging from the gripper).
+                no_ref = len(self.grip_px) >= self.nf(5) and all(x[1] < 0 for x in self.grip_px)
+                empty = len(self.grip_px) >= self.nf(10) and all(0 <= x[1] < self.give_check_px for x in self.grip_px)
+                if self.gripper_open(now) is False and not self.last_fired:  # 12/11: at home the D405 sees the fingers closed: it fired
+                    self.last_fired = True
+                    self.get_logger().info('gripper seen closed at home')
+                # Never against the gripper state that saw the object leave (given_empty).
+                if (not self.give_verified and self.last_fired and not empty and not self.given_empty
+                        and (no_ref or now - self.give_check_t0 > 1.0 and not self.grip_px)):
+                    self.give_verified = True
+                    self.get_logger().info('object in the gripper (the grasp fired' + (', no gripper reference for the depth test' if no_ref else '')
+                                           + '): give')
+            if not self.give_verified:
+                if now - self.give_check_t0 > self.give_check_s:
+                    self.give_check_t0 = None
+                    if self.give_after_grasp:
+                        self.say_result('missed')
+                        self.get_logger().warn('no object seen in the gripper: no give, back to ' + self.base_task)
+                        self.give_failed_t = now  # 16/11: see the late firing in targets.goal
+                        self.give_on, self.grasp_on, self.gave, self.done_t = False, self.base_task == 'grasp', False, now
+                        self.holding = False
+                    else:
+                        self.get_logger().warn('no object seen in the gripper: nothing to give', throttle_duration_sec=5.0)
+                return home_p, home_R
+        if self.phase == 'HOME':
+            # The receiver: an open hand in reach with nothing in it by the D455; a D455 positive counts only for an object away from
+            # the gripper (> 0.15 m from the TCP and under it).
+            grip = self.p_t - np.array([0.0, 0.0, 0.07])
+            # A spoken give means the hand is empty (no test for give_cmd_s); otherwise the hand is "not empty" by hand_busy.
+            # 1/12 (133932: three offers to a hand holding another object): "busy" = the D455 sees an object in the hand in at least
+            # give_busy_frac of its hand frames over 1.5 s (20 frames in 1 s needed ~every frame at 21 Hz, and the detection
+            # flickers), latched for give_busy_hold_s.
+            busy = self.hand_busy(now, grip)
+            empty = not busy or now - self.give_cmd_t <= self.give_cmd_s
+            # An empty hand in reach for give_wait_s is enough (no reach-out gesture needed); a receiving hand up to give_reach_m
+            # (1 m) starts the offer, the arm goes as far as it can.
+            far_ok = (fresh and self.palm is not None and float(np.linalg.norm(self.palm[:2])) <= self.give_reach and self.palm[2] >= self.min_z)
+            # A palm under give_min_z is not believed for an offer.
+            low = self.palm is not None and self.palm[2] < self.give_min_z
+            # 1/12: the user's hand in reach with another object in it: ask once (every 10 s) to put it down first
+            if fresh and (self.present or far_ok) and busy and not low and now - self.give_cmd_t > self.give_cmd_s:
+                self.busy_seen_t = getattr(self, 'busy_seen_t', None) or now
+                if now - self.busy_seen_t >= 1.0 and now - getattr(self, 'busy_said_t', -1e9) >= 10.0:
+                    self.busy_said_t = now
+                    self.phase_pub.publish(String(data='HOME|hand busy: another object in the hand, put it down first'))
+                    self.get_logger().info('give waits: the hand holds another object (asked to put it down)')
+            else:
+                self.busy_seen_t = None
+            if fresh and (self.present or far_ok) and empty and not low:
+                self.give_in_reach_t = self.give_in_reach_t or now
+            else:
+                self.give_in_reach_t = None
+            # A give just asked (give_cmd_s) with the hand already in reach goes at once (the 2 s wait at HOME is for a HOME reached
+            # by itself); only the first offer after the command.
+            first = self.give_cmd_t > getattr(self, 'give_offer_t', -1e9)
+            settle = 0.0 if (now - self.give_cmd_t <= self.give_cmd_s and first) else 2.0
+            if (self.give_in_reach_t is not None and now - self.give_in_reach_t >= self.give_wait
+                    and now - self.phase_t > settle):
+                self.give_offer_t, self.give_in_reach_t = now, None   # 22/11: the next offer needs the hand in reach for give_wait again
+                self.give_goal_p, self.give_still_t = None, None
+                self.give_palm_ok = None  # 16/11: the last good palm of this offer only
+                self.set_phase('OFFER', 'an empty hand reaching out')
+            return home_p, home_R
+        # Taken in OFFER or PRESENT: the gripper empty by both cameras and the D455 seeing the object in the person's hand.
+        # Checked first, for both phases.
+        if self.phase in ('OFFER', 'PRESENT'):
+            if now - self.check_pub_t >= 0.1:
+                self.check_pub.publish(Bool(data=True))
+                self.check_pub_t = now
+            if self.taken_now(now):
+                self.give_failed_t = -1e9
+                self.give_goal_p = getattr(self, 'give_goal_p', None) if self.phase == 'PRESENT' else self.p_t.copy()
+                self.give_peak = getattr(self, 'give_peak', 0.0)
+                self.set_phase('RELEASED', f"taken ({getattr(self, 'taken_why', 'the gripper empty, the D455 sees the object in the hand')})")
+                return self.give_goal_p, home_R
+        if self.phase == 'OFFER' and self.palm is not None and now - self.give_cmd_t > self.give_cmd_s:
+            # 1/12: the hand took another object while the arm was on its way (133932, 12:44:16): back home, and HOME asks to put it
+            # down. Only while the gripper is still far from the palm (near it the D455 sees the gripper's own object in the hand).
+            grip = self.p_t - np.array([0.0, 0.0, 0.07])
+            if float(np.linalg.norm(grip - self.palm)) > 0.25 and self.hand_busy(now, grip, latch=False):
+                self.set_phase('RETURN', 'hand busy: another object in the hand')
+                return home_p, home_R
+        if self.phase == 'OFFER':
+            # A palm jumping more than give_jump_m is not believed for give_jump_hold_s (the arm between the D455 and the hand): the
+            # last good palm is offered to; the hand is gone only if it stays away longer.
+            palm = self.palm
+            if fresh and palm is not None:
+                last = getattr(self, 'give_palm_ok', None)
+                # 16/11 (181850: the occluded palm read 87 cm away and 6 cm high, at the table): a receiving hand under give_min_z is not believed
+                low = palm[2] < self.give_min_z
+                if last is not None and (low or float(np.linalg.norm(palm - last[1])) > self.give_jump_m) and now - last[0] < self.give_jump_hold:
+                    palm = last[1]
+                elif not low:
+                    self.give_palm_ok = (now, palm.copy())
+                else:
+                    palm = None  # a low palm and no good one to fall back to: as if not seen
+            ok = getattr(self, 'give_palm_ok', None)
+            # a palm that is only implausible (under give_min_z: the arm hiding the hand) is waited out longer, up to give_far_wait_s
+            held = ok is not None and (now - ok[0] <= self.give_jump_hold or (fresh and self.palm is not None and self.palm[2] < self.give_min_z
+                                                                              and now - ok[0] <= self.give_far_wait))
+            # 16/11: a hand out of the follow reach but within give_reach_m: wait for it at the edge of the reach for give_far_wait_s
+            far = (fresh and palm is not None and self.max_dist < float(np.linalg.norm(palm[:2])) <= self.give_reach)
+            self.give_far_t = (getattr(self, 'give_far_t', None) or now) if far else None
+            if far and now - self.give_far_t <= self.give_far_wait:
+                r = float(np.linalg.norm(palm[:2]))
+                edge = palm.copy(); edge[:2] *= (self.max_dist - 0.03) / r
+                goal = edge + np.array([0.0, 0.0, self.give_above]); goal[2] = max(goal[2], self.min_tcp_z)
+                goal = self.give_clamp(goal)
+                self.give_still_t = None
+                return goal, home_R
+            if not held and (not fresh or not self.present or palm is None):
+                self.give_palm_ok = None
+                self.set_phase('RETURN', 'hand gone' if not far else 'hand out of reach')
+                return home_p, home_R
+            palm = palm if palm is not None and fresh else ok[1]
+            goal = palm + np.array([0.0, 0.0, self.give_above])
+            goal[2] = max(goal[2], self.min_tcp_z)
+            goal = self.give_clamp(goal)   # 19/11: no stretched elbow
+            slow = self.palm_v is None or float(np.linalg.norm(self.palm_v)) < 0.08
+            near = float(np.linalg.norm(goal - self.p_t)) < 0.03
+            self.give_still_t = (self.give_still_t or now) if (slow and near) else None
+            if self.give_still_t is not None and now - self.give_still_t >= 0.5:
+                self.give_goal_p, self.give_peak, self.give_pull_t = self.p_t.copy(), 0.0, None
+                self.give_palm0 = palm.copy()  # 16/11: the believed palm (see give_jump_m)
+                self.tau0 = None if self.tau is None else self.tau.copy()  # the load of the object and of the pose: from here on only the pull
+                self.give_gone_t = None   # 25/11 (113449): a leave of an earlier give (released by the gripper state) left it set: no wait
+                self.set_phase('PRESENT', 'over the hand: take it')
+            return goal, home_R
+        if self.phase == 'PRESENT':
+            F = self.ext_force()
+            f = float(np.linalg.norm(F))
+            self.give_peak = max(self.give_peak, f)
+            if f >= self.give_pull and self.give_pull_t is None:
+                self.give_pull_t = now
+                self.get_logger().info(f'pull {f:.1f} N {np.round(F, 1).tolist()}')
+            # The joint torques do not see a pull at rest (the gear friction takes it): the hand decides. A hand moved by
+            # give_move_m..give_leave_m and still for give_move_s: back to OFFER, over it.
+            if fresh and self.palm is not None:
+                d = float(np.linalg.norm(self.palm - self.give_palm0))
+                still = self.palm_v is None or float(np.linalg.norm(self.palm_v)) < 0.05
+                if self.give_move_m < d <= self.give_leave and still:
+                    self.give_moved_t = getattr(self, 'give_moved_t', None) or now
+                    if now - self.give_moved_t >= self.give_move_s:
+                        self.give_moved_t, self.give_still_t = None, None
+                        self.set_phase('OFFER', f'the hand moved {100 * d:.0f} cm and stopped there: over it again')
+                        return self.give_goal_p, home_R
+                else:
+                    self.give_moved_t = None
+            gone = (fresh and float(np.linalg.norm(self.palm - self.give_palm0)) > self.give_leave) or (not fresh and now - self.hand_t > 1.0)
+            b = self.belief(now)
+            if not gone and now - self.phase_t <= self.give_timeout:
+                self.give_gone_t = None   # 25/11: the hand back at the give point: a later leave waits its own time
+            if (gone or now - self.phase_t > self.give_timeout) and b is not None and b[2] == 1:
+                # When the hand leaves, the estimator decides first (up to belief_settle_s), the arm still where it gave.
+                self.give_gone_t = getattr(self, 'give_gone_t', None) or now
+                # Up to give_evidence_s the depth and the D455 are asked too (object_elsewhere): either = taken.
+                why = self.object_elsewhere(now)
+                if why is not None:
+                    self.give_gone_t, self.bel_veto = None, now
+                    self.give_failed_t = -1e9
+                    self.set_phase('RELEASED', f'taken ({why})')
+                    return self.give_goal_p, home_R
+                if now - self.give_gone_t < max(self.bel_settle_s, self.give_evidence_s):
+                    return self.give_goal_p, home_R
+                self.give_gone_t = None
+                # 20/11 (171304 at 149.7 s: RELEASED "hand gone" with the roll still in the gripper until 183 s): not given, home holding it
+                self.get_logger().warn('give: the hand went away with the object still in the gripper: not given, back home holding it')
+                self.set_phase('RETURN', 'hand gone, the object still in the gripper')
+                return home_p, home_R
+            if gone or now - self.phase_t > self.give_timeout:
+                taken = any(now - t <= 1.5 for t in self.look_hits)
+                # With the gripper estimator off a timeout or a hand gone is no release: the D455 seeing the object in the hand or a pull
+                # is needed, else back home holding it.
+                if b is None and not taken and self.give_pull_t is None:
+                    self.get_logger().warn('give: no camera or pull says the object was taken: not given, back home holding it')
+                    self.set_phase('RETURN', 'hand gone, the object still in the gripper')
+                    return home_p, home_R
+                why = 'timeout' if not gone else ('taken (the D455 sees it in the hand)' if taken else 'hand gone, object not seen in it')
+                self.give_failed_t = -1e9  # 16/11: given: a gripper still closed afterwards is not a late firing
+                self.set_phase('RELEASED', f'{why}, peak force read {self.give_peak:.1f} N')
+                return self.give_goal_p, home_R
+            return self.give_goal_p, home_R  # still: no compliance (it needs a torque that sees the pull)
+        if self.phase == 'RELEASED':
+            if now - self.phase_t >= 0.7:
+                # The give ends the task: the arm waits at home for a new command.
+                self.await_cmd = True
+                self.set_phase('RETURN', 'object given')
+            return self.give_goal_p + np.array([0.0, 0.0, 0.06 * min(1.0, (now - self.phase_t) / 0.7)]), home_R
+        # RETURN and anything else
+        if float(np.linalg.norm(self.p_t - home_p)) < 0.02:
+            self.tau0 = None  # a new zero at home
+            self.set_phase('HOME')
+        return home_p, home_R

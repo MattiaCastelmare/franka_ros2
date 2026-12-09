@@ -1,0 +1,4 @@
+# object_in_hand: parameter values (the code has no defaults for these). Override with -p name:=value.
+{confirm_detections: 2, release_detections: 2, release_s: 0.3, hold_s: 0.6, max_state_image_dt_s: 0.35, both_cameras: false, replay_arm_gate: false,
+  thin_objects: true, multi_piece_outline: true, preserve_mask_holes: true, gripper_camera: true, publish_fingers: true,
+  yolo_tensorrt: true, d455_part: true}

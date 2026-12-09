@@ -1,0 +1,2 @@
+# voice_speech: parameter values (the code has no defaults for these). Override with -p name:=value.
+{model_size: small, output_device: '', output_dir: '', robot_hz: 60.0, robot_mix: 0.15, speak: true, voice: af_heart, torch_threads: 2, lang_code: a}

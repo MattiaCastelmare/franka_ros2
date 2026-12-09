@@ -1,0 +1,18 @@
+# ruckig_follower (FR3): parameter values (the code has no defaults for these). Override with -p name:=value.
+# As the KUKA's (kuka_thales_experiments/config/params/ruckig_follower.yaml) except: rate 1000 (the FR3 controller's cycle), the
+# acceleration output to the torque controller (command_topic /NS_1/qddot_nom, kp_ref / kd_ref: PD on the reference,
+# omega 10 rad/s critically damped), the FR3 joint states (/NS_1/joint_states), the null space of the 7th joint
+# (null_space_posture = poses.yaml home, null_space_gain), extra margins on joints 4 and 7 (joint_extra_margin_rad), the FR3
+# fingertips / D405 for the Cartesian speed cap (cart_points, TCP frame). No KUKA wrist caps (max_joint4/5/6_deg).
+{rate: 1000.0, limit_scale: 0.75, cart_speed_max_m_s: 0.42, max_joint_acceleration: 3.0, k_pos: 3.0, target_timeout_s: 0.2, ik_iterations:
+  20, ik_sleep_s: 0.0, ik_dq_stop_rad: 0.0005, max_lag_rad: 0.12, velocity_feedforward: 1.0, tracker: velocity, k_track: 3.0,
+  direct_jerk_factor: 0.0, sync_acceleration: True, keep_direction: True, target_velocity_tau_s: 0.03, angular_feedforward: 1.0,
+  limit_margin_rad: 0.15, max_goal_jump_rad: 1.0, limit_velocity_floor: 0.15, accel_adaptive_max: 0.0, accel_adapt_down_s: 0.5,
+  hold_enter_m: 0.0, hold_soft_m: 0.0, hold_soft_tau_s: 1.5, hold_exit_m: 0.012, hold_speed_m_s: 0.015, hold_exit_speed_m_s: 0.05,
+  hold_time_s: 0.2, hold_anchor: False, ki_track: 0.0, ki_pos: 0.0, integral_zone_rad: 0.03, integral_max_rad_s: 0.05, integral_leak_s: 2.0,
+  command_topic: /NS_1/qddot_nom, state_topic: /ruckig_follower/joint_states, target_topic: /handover/tcp_target, use_target_twist: False,
+  max_joint_velocity: 1.2, jerk_factor: 5.0, euro_min_cutoff_hz: 2.0, euro_beta: 1.0, euro_d_cutoff_hz: 1.0, max_tcp_speed_m_s: 0.45,
+  ik_backend: pinocchio, accel_adapt_v_lo_m_s: 0.05, accel_adapt_v_hi_m_s: 0.2, hold_exit_deg: 3.0, hold_exit_w_deg_s: 5.0, twist_topic:
+  /handover/tcp_target_twist, ik_orientation_weight: 0.1, track_jerk_factor: 10.0, joint_states_topic: /NS_1/franka/joint_states, cart_points:
+  [0.0, 0.04, 0.0, 0.0, -0.04, 0.0, 0.06, 0.0, -0.07], joint_extra_margin_rad: [0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1], null_space_posture:
+  [-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939], null_space_gain: 0.2, kp_ref: 100.0, kd_ref: 20.0}

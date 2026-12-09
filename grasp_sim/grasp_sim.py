@@ -54,14 +54,22 @@ from collections import deque
 import cv2
 import numpy as np
 import rclpy
-from franka_msgs.msg import GraspPose, HandObjectState, HandTrackingRaw
+import importlib
+# 1/12/2026: GRASP_SIM_MSGS = the message package of the pipeline under test: franka_msgs (the FR3 executor, default) or
+# franka_thales_msgs (franka_thales_experiments, the structure of the KUKA: same fields, other package)
+MSGS = os.environ.get('GRASP_SIM_MSGS', 'franka_msgs')
+_msg = importlib.import_module(MSGS + '.msg')
+GraspPose, HandObjectState, HandTrackingRaw = _msg.GraspPose, _msg.HandObjectState, _msg.HandTrackingRaw
+# the phases of handover_manager (the KUKA's brain) read as the FR3 executor's, which the scenario was written for
+PHASE_ALIAS = ({'CONFIRM': 'PREGRASP', 'FOLLOW': 'PREGRASP', 'DESCEND': 'APPROACH', 'GRIP': 'CLOSE', 'LIFT': 'HOLD'}
+               if MSGS == 'franka_thales_msgs' else {})
 from geometry_msgs.msg import Point, PoseStamped, Vector3
 from rcl_interfaces.msg import Log
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image, JointState
-from std_msgs.msg import Bool, Empty, String
+from std_msgs.msg import Bool, Empty, Float64MultiArray, String
 from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -90,6 +98,54 @@ REOFFER_S, BACK_M, BACK_S = 1.5, 0.25, 1.0
 STUCK_S = 40.0  # executor not back in HOME this long after a trial: the run ends (arm blocked)
 WARM_PALM, WARM_S, WARM_TIMEOUT_S = (0.35, -0.05, 0.12), 8.0, 90.0  # 0.3 m under the D405 at the start pose
 SWAY_M, SWAY_HZ = 0.003, 0.4
+# 7/12/2026 (the user: "the twin like the real robot, real tracker and real masks, not perfect"): GRASP_SIM_REAL_MASK=<json>
+# applies the real detector's errors measured on the user's 50 hand-drawn lab contours (YOLO11s-seg run11_ep1 with the
+# pipeline's active-hand rule: .hand_tmp/h2r/out/mask_error_model_active_c0.5.json, tools/mask_error_model.py) to the perfect
+# rendered D405 mask, as the H2R bench (bench.real_mask) does: each detection draws one real case; not found -> no detection;
+# recall -> the pixels nearest the outline dropped; precision -> the nearest outside pixels added (the bleed onto the hand
+# touching the object; 2D distance here, 3D in the bench). Measured 6/12: found 88 %, IoU p10 0.67.
+OFFER_AT_TAKE = os.environ.get('GRASP_SIM_OFFER_AT_TAKE', '0') == '1'
+# 8/12/2026 (realism audit): GRASP_SIM_TRACKER_RTMW=1: the main camera's tracker as the H2R bench's trk=rtmw on the rendered D455
+# depth (rtmw_points); GRASP_SIM_TRK_DROP: share of the tracker frames with no output (19/11 lab bag: 25 748 tracker messages for
+# 27 926 D455 frames, 92 %, hand-less frames included: 0.05 is an upper bound of the losses with a hand in view)
+TRK_RTMW = os.environ.get('GRASP_SIM_TRACKER_RTMW', '0') == '1'
+# 8/12/2026: GRASP_SIM_OBJECT_IN_HAND=1: object_in_hand's outputs for the KUKA-like brain (emulate_oih). OIH_D455_FOUND: share of the
+# main camera frames where the D455 crop finds the held object (an assumption, not measured: the D455 detector of the KUKA lab
+# confirmed every offer of the 1/12 run); OIH_D405_NOISE_M: noise of the D405 object centre
+OIH = os.environ.get('GRASP_SIM_OBJECT_IN_HAND', '0') == '1'
+OIH_D455_FOUND = float(os.environ.get('GRASP_SIM_OIH_D455_FOUND', '0.8'))
+OIH_D405_NOISE_M = float(os.environ.get('GRASP_SIM_OIH_D405_NOISE_M', '0.005'))
+TRK_DROP = float(os.environ.get('GRASP_SIM_TRK_DROP', '0.0'))
+TRK_RHO = float(os.environ.get('GRASP_SIM_TRK_RHO', '0.0'))
+TRUE_HANDEDNESS = os.environ.get('GRASP_SIM_TRUE_HANDEDNESS', '0') == '1'   # 9/12: the offering hand's side as the handedness   # 9/12: frame-to-frame correlation of the RTMW error (0 = independent)
+REAL_MASK = []
+if os.environ.get('GRASP_SIM_REAL_MASK'):
+    REAL_MASK = [r for r in json.load(open(os.environ['GRASP_SIM_REAL_MASK'])) if not r.get('none')]
+
+
+def real_mask_2d(mask, rng):
+    """mono8 perfect mask -> the detector-like mask (uint8 0/255) or None (not found)."""
+    from scipy import ndimage
+    r = REAL_MASK[int(rng.integers(len(REAL_MASK)))]
+    if not r['found']:
+        return None
+    gt = mask > 0
+    k = int(gt.sum())
+    din = ndimage.distance_transform_edt(gt) + rng.uniform(0, 1.5, gt.shape)
+    out = gt.copy()
+    n_drop = int(round((1.0 - r['recall']) * k))
+    if n_drop > 0:
+        idx = np.flatnonzero(gt)
+        out.flat[idx[np.argsort(din.flat[idx])[:n_drop]]] = False
+    kept = int(out.sum())
+    n_add = int(round(kept * (1.0 / max(r['precision'], 0.2) - 1.0)))
+    if n_add > 0 and kept:
+        dout = ndimage.distance_transform_edt(~gt) * (1.0 + rng.uniform(0, 0.3, gt.shape))
+        idx = np.flatnonzero(~gt)
+        out.flat[idx[np.argsort(dout.flat[idx])[:n_add]]] = True
+    return out.astype(np.uint8) * 255
+
+
 # 15/11: real still-hand noise (grasp_twin/noise_bank.py): GRASP_SIM_NOISE_BANK=<npz> replaces the synthetic sway of a still hand
 NOISE_BANK = None
 if os.environ.get('GRASP_SIM_NOISE_BANK'):
@@ -202,6 +258,21 @@ class GraspSim(Node):
         # hand orientation: 'random' (yaw +-15, tilt +-10 deg) | 'grid': per object, trial k takes yaw / tilt k of ORIENT_GRID
         self.orient = self.declare_parameter('orient', 'random').value
         self.plan = [o for _ in range(trials) for o in objects]
+        # 2/12 (the user): GRASP_SIM_OFFERS=k: each object offered k times in different ways (palm / fist / pinch), the hands alternating
+        # (scene.offer_plan); 'trials' then repeats the whole list. GRASP_SIM_GIVE_Y=lo,hi: the give positions' y range
+        self.offer_plan = None
+        if scene.OFFERS_K:
+            rng_o = np.random.default_rng([self.seed if hasattr(self, 'seed') else 0, 99])
+            plan, offers = [], []
+            for _ in range(trials):
+                for o in objects:
+                    for mode, side in scene.offer_plan(o, scene.OFFERS_K, rng_o):
+                        plan.append(o)
+                        offers.append((mode, side))
+            self.plan, self.offer_plan = plan, offers
+        self.offer_pub = self.create_publisher(String, '/grasp_sim/offer', 10)
+        # 2/12: the world's choice of the hand (the left one mirrored): the perception follows it
+        self.create_subscription(String, '/grasp_sim/offer', self.on_world_offer, 10)
         self.out_dir = os.path.join(os.environ.get('GRASP_SIM_OUT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.hand_tmp', 'grasp_sim'),
                                     time.strftime('%Y%m%d_%H%M%S'))  # 1/12: GRASP_SIM_OUT (gemello del lab: risultati/sim)
         os.makedirs(self.out_dir, exist_ok=True)
@@ -247,8 +318,30 @@ class GraspSim(Node):
         self.create_service(SetBool, '/NS_1/gripper_controller/set_gripper', self.on_gripper)
         self.create_subscription(CameraInfo, '/camera/camera/color/camera_info', self.on_frame, qos_profile_sensor_data)
         self.create_subscription(Image, '/d405/d405/object_mask', self.on_mask, qos_profile_sensor_data)
+        if OIH:   # 8/12: what object_in_hand (YOLO on the D405 and on the D455 crop) gives the KUKA-like brain
+            from std_msgs.msg import Int8
+            from geometry_msgs.msg import PointStamped
+            self._Int8, self._PS = Int8, PointStamped
+            self.oih_pub = {k: self.create_publisher(Int8, f'/handover/{k}', 10) for k in ('d405_hold', 'd455_hold')}
+            self.oih_pt = {k: self.create_publisher(PointStamped, f'/handover/{k}', 10) for k in ('d405_object', 'd405_hand')}
+            self.oih_d455 = self.create_publisher(HandObjectState, '/handover/d455_object', 10)
+            self._oih_det_t = -1.0
+        if TRK_RTMW:   # 8/12: the D455's rendered depth for the RTMW emulation of the tracker
+            self.main_depth = deque(maxlen=6)
+            self.create_subscription(Image, '/camera/camera/aligned_depth_to_color/image_raw', self.on_main_depth,
+                                     qos_profile_sensor_data)
         self.create_subscription(String, '/handover/grasp_phase', self.on_phase, 10)
         self.create_subscription(String, '/grasp_sim/reflex', self.on_reflex, 10)   # 15/11: the FR3 firmware stopped the robot
+        # 2/12 (GRASP_SIM_PHYSICS of mujoco_world.py): the robot-hand contact force, its maximum in the trial (hand_force_max_n)
+        self.create_subscription(Float64MultiArray, '/grasp_sim/hand_force', self.on_hand_force, 10)
+        # 2/12: the world's physical hand (GRASP_SIM_PHYSICS): the perception sees the hand where it is, not where it was commanded
+        self.hand_actual = None
+        # 2/12: the 21 landmarks of the world's visible hand (the skin hand), hand frame: the tracker and the clearance use them
+        self.live_pts = None
+        self.create_subscription(Float64MultiArray, '/grasp_sim/hand_points',
+                                 lambda m: setattr(self, 'live_pts', (float(m.data[63]), np.array(m.data[:63]).reshape(21, 3))), 10)
+        self.create_subscription(Float64MultiArray, '/grasp_sim/hand_actual',
+                                 lambda m: setattr(self, 'hand_actual', (self.now(), np.array(m.data[:3]), scene.quat_matrix(m.data[3:7]))), 10)
         self.create_subscription(GraspPose, '/handover/grasp_pose', self.on_grasp, 10)
         self.create_subscription(PoseStamped, '/handover/grasp_lock', self.on_lock, 10)
         self.create_subscription(JointState, '/NS_1/joint_states', self.on_joints, qos_profile_sensor_data)
@@ -277,6 +370,7 @@ class GraspSim(Node):
 
     def on_phase(self, msg):
         phase, _, reason = msg.data.partition('|')
+        phase = PHASE_ALIAS.get(phase, phase)
         self.phase, self.reason, self.phase_t = phase, reason, self.now()
         if self.trial is None:
             return
@@ -483,6 +577,94 @@ class GraspSim(Node):
         anchor = pb[-1] if os.environ.get('GRASP_SIM_REPLAY_ANCHOR', 'start') == 'end' else pb[0]
         return pb[i] - anchor + self.motion[3], bool(ok[i])
 
+    def hand_label(self):
+        """9/12 (GRASP_SIM_TRUE_HANDEDNESS=1): the side of the hand that offers (trial['hand_side']) as the tracker's handedness; the
+        KUKA-like brain's tracker stages check the palm's chirality with it (a left hand called right was never tracked). Default
+        right, as before."""
+        if TRUE_HANDEDNESS and self.trial is not None and self.trial.get('hand_side') == 'l':
+            return RAW.HAND_LEFT
+        return RAW.HAND_RIGHT
+
+    def on_main_depth(self, msg):
+        self.main_depth.append((stamp_s(msg), np.frombuffer(msg.data, np.uint16).reshape(msg.height, msg.width)))
+
+    def rtmw_points(self, pts, t):
+        """8/12/2026 (realism, GRASP_SIM_TRACKER_RTMW=1): the lab tracker on the main camera (franka_thales_experiments hand_tracker:
+        RTMW's 2D keypoint + the aligned depth AT THAT PIXEL), as the H2R bench's trk=rtmw (hand_complete.rtmw): a hidden
+        keypoint (the rendered depth more than 1.5 cm in front of it) gets 4 px of 2D noise and the depth of the surface in front
+        (the object, the other fingers), a visible one 1.5 px and the skin's depth; a pixel with no depth takes the median of the
+        others; + 2 mm. None: dropped this frame (GRASP_SIM_TRK_DROP) or no depth image."""
+        if not self.main_depth or self.rng.uniform() < TRK_DROP:
+            return None
+        ts, z = min(self.main_depth, key=lambda m: abs(m[0] - t))
+        if abs(ts - t) > 0.05:
+            return None
+        cam = scene.CAMERAS['main']
+        Rc, tc = cam['pose']
+        w, h = cam['size']
+        f = cam['f']
+        C = (pts - tc) @ Rc
+        if np.any(C[:, 2] < 0.1):
+            return None
+        zp = C[:, 2]
+        u0, v0 = f * C[:, 0] / zp + w / 2.0, f * C[:, 1] / zp + h / 2.0
+        ui = np.clip(np.round(u0).astype(int), 0, w - 1)
+        vi = np.clip(np.round(v0).astype(int), 0, h - 1)
+        zr = z[vi, ui].astype(float) / 1000.0
+        hidden = (zr > 0) & (zr < zp - 0.015)
+        sig = np.where(hidden, 4.0, 1.5)
+        # 9/12: the network's 2D error is correlated from frame to frame (an AR(1) of coefficient TRK_RHO, the same spread): the
+        # lab bag of 1/12 gives a still palm's raw frame-to-frame speed of 0.12 m/s median (0.35 p90), independent draws ~3 x that
+        e = getattr(self, '_rtmw_e', None)
+        if e is None or e.shape != (len(pts), 2) or TRK_RHO <= 0.0:
+            e = self.rng.normal(0, 1, (len(pts), 2))
+        else:
+            e = TRK_RHO * e + np.sqrt(1.0 - TRK_RHO ** 2) * self.rng.normal(0, 1, (len(pts), 2))
+        self._rtmw_e = e
+        u = u0 + e[:, 0] * sig
+        v = v0 + e[:, 1] * sig
+        ui = np.clip(np.round(u).astype(int), 0, w - 1)
+        vi = np.clip(np.round(v).astype(int), 0, h - 1)
+        # 9/12: as the lab tracker, each keypoint's depth is the median of a 5 x 5 patch (one pixel took the rendered depth noise,
+        # ~4 mm at 1.4 m, whole into the palm at every frame)
+        zo = np.zeros(len(pts))
+        for k_ in range(len(pts)):
+            patch = z[max(0, vi[k_] - 2):vi[k_] + 3, max(0, ui[k_] - 2):ui[k_] + 3].astype(float) / 1000.0
+            patch = patch[patch > 0]
+            zo[k_] = float(np.median(patch)) if patch.size else 0.0
+        good = zo > 0
+        if not good.any():
+            return None
+        zo[~good] = np.median(zo[good])
+        # 9/12: as the lab tracker (franka_thales_experiments hand_tracker, landmarks_3d): a depth more than 10 cm from the hand's
+        # median takes the median (a keypoint on the background read the floor 2-3 m away: the palm jumped metres from frame to frame)
+        med = float(np.median(zo))
+        zo = np.where(np.abs(zo - med) > 0.10, med, zo)
+        # and the palm landmarks (wrist, MCP 5 9 13 17) on the palm surface's common depth, each within +-3 cm of it (palm_depth_region)
+        pl = [0, 5, 9, 13, 17]
+        # the palm surface's depth: the median of the pixels inside wrist + MCPs (palm_region_depth), +-4 cm around the first median
+        poly = np.c_[u[pl], v[pl]]
+        x0_, y0_ = np.clip(np.floor(poly.min(0)).astype(int), 0, [w - 1, h - 1])
+        x1_, y1_ = np.clip(np.ceil(poly.max(0)).astype(int) + 1, 1, [w, h])
+        reg = z[y0_:y1_, x0_:x1_].astype(float).ravel() / 1000.0
+        reg = reg[(reg > 0.1) & (reg < 3.0)]
+        zp_ = float(np.median(zo[pl]))
+        if reg.size >= 30:
+            r0 = float(np.median(reg))
+            reg = reg[np.abs(reg - r0) <= 0.04]
+            if reg.size >= 30:
+                zp_ = float(np.median(reg))
+        zo[pl] = zp_ + np.clip(zo[pl] - zp_, -0.03, 0.03)
+        e3 = getattr(self, '_rtmw_e3', None)
+        if e3 is None or e3.shape != (len(pts), 3) or TRK_RHO <= 0.0:
+            e3 = self.rng.normal(0, 1, (len(pts), 3))
+        else:
+            e3 = TRK_RHO * e3 + np.sqrt(1.0 - TRK_RHO ** 2) * self.rng.normal(0, 1, (len(pts), 3))
+        self._rtmw_e3 = e3
+        Cn = np.c_[(u - w / 2.0) * zo / f, (v - h / 2.0) * zo / f, zo] + 0.002 * e3
+        self.trk_hidden = int(hidden.sum())
+        return tc + Cn @ Rc.T
+
     def on_mask(self, msg):
         self.masks.append((stamp_s(msg), np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width)))
 
@@ -499,9 +681,17 @@ class GraspSim(Node):
             return  # (replay: the tracker lost the hand here)
         _, p, R, held = past
         posture = scene.hand_posture(held) if held else self.posture()
-        pts = p + self.points[posture] @ R.T
+        lp = self.live_pts
+        local = lp[1] if (lp is not None and abs(lp[0] - t) < 0.1) else self.points[posture]   # the visible hand's own points
+        pts = p + local @ R.T
         err = self.tracker_err(t)
-        if err is not None:
+        if TRK_RTMW and err is None:   # 8/12: the RTMW emulation instead of the 2 mm gaussian
+            pr = self.rtmw_points(pts, t)
+            if pr is None:
+                return   # the tracker gave nothing this frame
+            pts = pr
+            noisy = pts[list(LANDMARKS)]
+        elif err is not None:
             # 15/11 (GRASP_SIM_TRACKER_FROM_BAG=1, the grasp twin as the KUKA one): what the robot sees of the hand is the REAL
             # tracker of the bag (its jitter, its jumps, its 65 ms of latency: the bag's palm minus the real hand), not the gaussian
             pts = pts + err
@@ -513,13 +703,13 @@ class GraspSim(Node):
         n /= np.linalg.norm(n)
         raw = RAW(header=info.header, tracking_state=RAW.TRACKING_FULL, landmark_ids=list(LANDMARKS),
                   positions=[Point(x=float(a), y=float(b), z=float(c)) for a, b, c in noisy], valid=[True] * 4,
-                  measurement_type=[RAW.DIRECT] * 4, handedness=RAW.HAND_RIGHT, handedness_score=1.0,
+                  measurement_type=[RAW.DIRECT] * 4, handedness=self.hand_label(), handedness_score=1.0,
                   palm_plane_valid=True, palm_plane_normal=Vector3(x=n[0], y=n[1], z=n[2]),
                   palm_anchor_cross=Vector3(x=n[0], y=n[1], z=n[2]),
                   hand_points=[Point(x=float(a), y=float(b), z=float(c)) for a, b, c in pts])
         raw.header.frame_id = 'base'
 
-        obj = HandObjectState(header=raw.header, physical_hand=RAW.HAND_RIGHT, valid=True, object_present=bool(held))
+        obj = HandObjectState(header=raw.header, physical_hand=self.hand_label(), valid=True, object_present=bool(held))
         if held:
             o = self.pose('grasp_sim_object')
             if o is not None:
@@ -536,7 +726,53 @@ class GraspSim(Node):
                 obj.detection_stamp = info.header.stamp
             if self.oracle:
                 self.oracle_grasp(t, info.header.stamp, held, p, R)
+        if OIH:
+            self.emulate_oih(t, info.header, obj, held, p)
         self.pending = (raw, obj)
+
+    def emulate_oih(self, t, header, obj, held, palm):
+        """8/12/2026 (GRASP_SIM_OBJECT_IN_HAND=1, the KUKA-like brain in the twin): the outputs of object_in_hand.
+          D455 part, every main camera frame: /handover/d455_object (the object while held, found with probability OIH_D455_FOUND)
+          and /handover/d455_hold (1 held, 2 empty hand).
+          D405, at each detection of detect() (the real detector's measured errors with GRASP_SIM_REAL_MASK): /handover/d405_hold
+          (1 held, 2 empty hand in view, 0 nothing), /handover/d405_object (the object's centre + OIH_D405_NOISE_M), /handover/d405_hand
+          (the palm, when it is inside the D405 image)."""
+        found455 = bool(held) and self.rng.uniform() < OIH_D455_FOUND
+        if found455:
+            self.oih_d455.publish(obj)
+        self.oih_pub['d455_hold'].publish(self._Int8(data=1 if found455 else 2))
+        if self.detect_t == self._oih_det_t:
+            return   # no new D405 frame this time
+        self._oih_det_t = self.detect_t
+        in_view = self.in_d405(palm)
+        det = self.detection is not None and held
+        self.oih_pub['d405_hold'].publish(self._Int8(data=1 if det else 2 if in_view else 0))
+        if det:
+            o = self.pose('grasp_sim_object')
+            if o is not None:
+                c = o[0] + self.rng.normal(0.0, OIH_D405_NOISE_M, 3)
+                m = self._PS(); m.header = header; m.header.frame_id = 'base'
+                m.point = Point(x=float(c[0]), y=float(c[1]), z=float(c[2]))
+                self.oih_pt['d405_object'].publish(m)
+        if in_view:
+            m = self._PS(); m.header = header; m.header.frame_id = 'base'
+            m.point = Point(x=float(palm[0]), y=float(palm[1]), z=float(palm[2]))
+            self.oih_pt['d405_hand'].publish(m)
+
+    def in_d405(self, p):
+        """The point inside the D405 image (its pose from fr3_link8 and the camera's mounting), within its depth range."""
+        l8 = self.pose('fr3_link8')
+        if l8 is None:
+            return False
+        cam = scene.CAMERAS['d405']
+        Rm, tm = cam['pose']
+        Rc, tc = l8[1] @ Rm, l8[0] + l8[1] @ tm
+        C = (np.asarray(p, float) - tc) @ Rc
+        if not (cam['depth_range'][0] <= C[2] <= cam['depth_range'][1]):
+            return False
+        w, h = cam['size']
+        u, v = cam['f'] * C[0] / C[2] + w / 2.0, cam['f'] * C[1] / C[2] + h / 2.0
+        return 0 <= u < w and 0 <= v < h
 
     def detect(self, t):
         """Hands23 on the D405 every detect_s, on the frame detect_lag_s old: the outline of the visible object."""
@@ -553,6 +789,13 @@ class GraspSim(Node):
         self.detection = None
         if frame is None or abs(frame[0] - (t - self.detect_lag_s)) > 0.05 or np.count_nonzero(frame[1]) < MIN_PX:
             return
+        if REAL_MASK:   # 7/12: the real detector's measured errors on the perfect rendered mask
+            m = real_mask_2d(frame[1], self.rng)
+            if m is None or np.count_nonzero(m) < MIN_PX:
+                if self.trial is not None:
+                    self.trial['d405_missed'] = self.trial.get('d405_missed', 0) + 1
+                return
+            frame = (frame[0], m)
         contours, _ = cv2.findContours(frame[1], cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         # every piece of the object (4/11: split by the fingers, e.g. hammer head and handle), separated by (-1, -1);
         # pieces under 15 % of the largest are noise. The pose node reads both formats (handover_grasp.outline_polys)
@@ -643,12 +886,49 @@ class GraspSim(Node):
         name = self.plan[len(self.results)]
         rng = np.random.default_rng([self.seed, len(self.results)])  # the same poses in every run of a seed: paired comparisons
         o = scene.OBJECTS[name]
-        palm = np.array([rng.uniform(0.45, 0.60), rng.uniform(-0.25, -0.05), rng.uniform(0.20, 0.32)])
+        gy = tuple(float(v) for v in os.environ.get('GRASP_SIM_GIVE_Y', '-0.25,-0.05').split(','))
+        person = os.environ.get('GRASP_SIM_PERSON', 'kuka') == 'kuka'
+        # 2/12: with the standing person, the give point at elbow height (0.30-0.40 m over the table: a person offers there, not at the hip)
+        gz = tuple(float(v) for v in os.environ.get('GRASP_SIM_GIVE_Z', '0.40,0.52' if person else '0.20,0.32').split(','))
+        if person and 'GRASP_SIM_GIVE_Y' not in os.environ:
+            # the user's own offers (bag skeletons): the wrist 0.36 m ahead of and 0.20 m below the shoulder: standing at the table's edge,
+            # the palm at y -0.27 .. -0.15 and 0.40-0.52 m over the table
+            gy = (-0.27, -0.15)
+        palm = np.array([rng.uniform(0.45, 0.60), rng.uniform(*gy), rng.uniform(*gz)])
         yaw, tilt = rng.uniform(-15.0, 15.0), rng.uniform(-10.0, 10.0)
+        offer, bag_pose = None, None
+        plan = self.offer_plan[len(self.results)] if self.offer_plan is not None else None
+        if plan is None and person:
+            # 2/12 (the user: "you show the back of the hand"): with the person, the hand is decided HERE with its orientation (the world
+            # no longer swaps it): the object's own way, the hands alternating from one trial to the next
+            plan = (scene.MODE_OF.get(scene.hand_posture(name).replace('_l', ''), 'palm'), 'l' if len(self.results) % 2 else 'r')
+            scene.OFFER.pop(name, None)
+        if plan is not None:   # 2/12: this trial's way of offering (scene.OFFER, also sent to the world)
+            mode, side = plan
+            offer = scene.offer_set(name, mode, side, rng)
+            if offer is not None:
+                o = dict(o, palm=offer['palm'])
+                op = scene.offer_pose_person(mode, side, rng, name) if person and os.environ.get('GRASP_SIM_BAG_OFFERS', '1') == '1' else None
+                if op is not None:   # 2/12: the user's own offer from the bags, the person facing the robot
+                    offer = dict(offer, stand=op['stand'], facing=op['facing'])
+                    bag_pose = (op['palm'], op['R'])
+                msg_ = String(data=json.dumps(dict(offer, object=name)))
+                # 7/12/2026 (FR3 twin, 'joint 6' reflexes at +3.9..+4.4 rad/s 0.1 s after OFFER): the world switched the person to
+                # the next trial's hand at once, while the FR3 was still at the previous hand-over (OPEN): the new arm was placed
+                # through links 6/7 (contacts of 6-16 kN), the wrist thrown, the reflex. A real person does not. GRASP_SIM_OFFER_AT_TAKE=1:
+                # the new offer goes to the world only when the hand takes the object (state TAKE: the executor is back HOME)
+                if OFFER_AT_TAKE:
+                    self._pending_offer = msg_
+                else:
+                    self.offer_pub.publish(msg_)
         if self.orient == 'grid':
             k = sum(1 for r in self.results if r['object'] == name)
             yaw, tilt = ORIENT_GRID[k % len(ORIENT_GRID)]
         R = scene.hand_rotation(o['palm'], palm, yaw, tilt)
+        if person:   # the hand as the person offers it (scene.hand_rotation_person), the hand of the offer when one is given
+            R = scene.hand_rotation_person(o['palm'], palm, (offer or {}).get('side', 'r'), yaw, tilt)
+            if bag_pose is not None:
+                palm, R = np.asarray(bag_pose[0], float).copy(), np.asarray(bag_pose[1], float)
         if getattr(self, 'replay_absolute', False):  # 12/11: the give position and orientation = the first sample of the trial's window
             _, pb, _, Rs = self.replay_wins[len(self.results) % len(self.replay_wins)]
             palm, R = pb[0].copy(), Rs[0]
@@ -672,14 +952,30 @@ class GraspSim(Node):
             place = (np.r_[palm[:2], -scene.lowest_z(name, R_obj) + 0.001], R_obj)
         away = np.r_[np.asarray(scene.PERSON_XY) - palm[:2], 0.0]
         far = palm + 0.40 * away / np.linalg.norm(away) - [0.0, 0.0, 0.05]
+        if offer is not None and 'stand' in offer:
+            # 2/12, 13:40: with the standing person the hand rests where a relaxed person holds the object before and after giving it:
+            # in front of the waist on the offering side (32 cm ahead, 17 cm out, at the elbow's height); 40 cm towards PERSON_XY fell inside the
+            # chest of the person now standing at the table (a long object then went into the torso and the hand was pushed out in a jump)
+            st, fc = np.asarray(offer['stand'], float), np.r_[np.asarray(offer['facing'], float), 0.0]
+            lat = np.cross([0.0, 0.0, 1.0], fc) * (1.0 if offer.get('side', 'r') == 'l' else -1.0)
+            far = np.r_[st, scene.FLOOR_Z] + 0.32 * fc + 0.17 * lat + np.array([0.0, 0.0, 1.2])   # the forearm level, the elbow ~90 deg
         self.trial = {'n': len(self.results) + 1, 'object': name, 'palm': o['palm'], 'give': palm.round(3).tolist(),
+                      'offer': (offer or {}).get('mode', 'natural'), 'hand_side': (offer or {}).get('side', 'r'),
                       'yaw_deg': round(yaw, 1), 'tilt_deg': round(tilt, 1), 'pose': pose, 'grasps': 0, 'd405_detections': 0, 'reoffers': 0,
                       'aborts': [], 'phases': [], 'returns': 0, 'tcp_path_m': 0.0, 'tcp_rot_deg': 0.0,
                       'clearance_cm': None, 't0': self.now(), 'far': far, 'R': R, 'place': place}
         if self.hand is None:
             self.hand = (far, R)
+        side_now = (offer or {}).get('side')
+        if offer is not None and 'stand' in offer and side_now and getattr(self, 'last_side', side_now) != side_now:
+            # 2/12, 13:00 (the user's screenshot 12:52:44: the new hand reached across the belly to the other hand's rest point): the
+            # other hand offers: it starts hanging at its own side and rises to its rest point (the first hand drops)
+            st, fc = np.asarray(offer['stand'], float), np.r_[np.asarray(offer['facing'], float), 0.0]
+            lat = np.cross([0.0, 0.0, 1.0], fc) * (1.0 if side_now == 'l' else -1.0)
+            self.hand = (np.r_[st, scene.FLOOR_Z] + 0.08 * fc + 0.20 * lat + np.array([0.0, 0.0, 0.85]), R)
+        self.last_side = side_now or getattr(self, 'last_side', None)
         self.motion = (self.now(), COME_S, self.hand[0].copy(), far, R)  # away, already turned for the next object
-        self.get_logger().info(f'trial {self.trial["n"]}/{len(self.plan)}: {name}, palm {o["palm"]}, '
+        self.get_logger().info(f'trial {self.trial["n"]}/{len(self.plan)}: {name}, {self.trial["offer"]} ({self.trial["hand_side"]} hand), palm {o["palm"]}, '
                                f'hand-over at {palm.round(2).tolist()}')
 
     def tick(self):
@@ -690,8 +986,11 @@ class GraspSim(Node):
             if len(self.ready) == len(READY) and self.mode == 'present':
                 self.get_logger().info('pipeline ready: objects shown to the D405, robot still')
                 self.present_next(t)
-            elif len(self.ready) == len(READY) and self.oracle:  # no HGGD to warm up
-                self.get_logger().info('pipeline ready, ideal grasps (grasps:=oracle)')
+            elif len(self.ready) == len(READY) and (self.oracle or os.environ.get('GRASP_SIM_PERSON', 'kuka') == 'kuka'):
+                # no HGGD to warm up (oracle), or 2/12 the standing person: the warm-up point (WARM_PALM, 0.3 m under the D405 at the
+                # start pose) is 60 cm ahead of the chest and 12 cm over the table, out of a real arm's reach: the object never came
+                # under the D405 and the warm-up waited its 90 s timeout. The first trial warms the grasp node up
+                self.get_logger().info('pipeline ready, ' + ('ideal grasps (grasps:=oracle)' if self.oracle else 'no warm-up (standing person)'))
                 self.new_trial()
                 self.hand, self.counted = (self.trial['far'], self.trial['R']), self.trial['object']
                 self.set_state('AWAY')
@@ -742,6 +1041,9 @@ class GraspSim(Node):
                 (msg.pose.orientation.w, msg.pose.orientation.x, msg.pose.orientation.y,
                  msg.pose.orientation.z) = map(float, q)
                 self.place_pub.publish(msg)
+            if getattr(self, '_pending_offer', None) is not None:   # GRASP_SIM_OFFER_AT_TAKE: now the person switches hands
+                self.offer_pub.publish(self._pending_offer)
+                self._pending_offer = None
             self.set_state('TAKE')
         elif self.state == 'TAKE' and elapsed >= TAKE_S:
             self.move(np.array(tr['give']), COME_S)
@@ -831,19 +1133,30 @@ class GraspSim(Node):
             msg.pose.orientation.w, msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z = map(
                 float, q)
             self.hand_pub.publish(msg)
-            self.history.append((t, self.hand[0].copy(), R, self.held))  # perceived
+            ha = self.hand_actual
+            if ha is not None and t - ha[0] < 0.1 and not table:   # the physical hand of the world, when it reports it
+                self.history.append((t, ha[1].copy(), ha[2], self.held))  # perceived
+            else:
+                self.history.append((t, self.hand[0].copy(), R, self.held))  # perceived
         self.held_pub.publish(String(data='' if self.hand is not None and table else self.held))
         self.gripper_pub.publish(Bool(data=self.close))
 
     def clearance(self):
         """Finger pads (boxes ~1 cm thick, 5.5 cm long) - hand bones and palm, surface to surface."""
         tr, (p, R) = self.trial, self.hand
+        ha, lp, t = self.hand_actual, self.live_pts, self.now()
+        bones = self.bones[self.posture()]
+        if ha is not None and lp is not None and t - ha[0] < 0.1 and abs(lp[0] - t) < 0.1:
+            # 2/12: the visible hand where it is, its bones from its own 21 points (the skin's radius ~1.1 cm, the palm 1.2 cm)
+            p, R = ha[1], ha[2]
+            P = lp[1]
+            bones = [(P[a], P[b], 0.011) for a, b in scene.BONES] + [(P[0], P[9], 0.012), (P[5], P[17], 0.012)]
         fingers = [self.pose(f) for f in ('fr3_leftfinger', 'fr3_rightfinger')]
         if any(f is None for f in fingers):
             return
         pads = [(f[0] + f[1] @ [0.0, 0.0095, 0.005], f[0] + f[1] @ [0.0, 0.0095, 0.05]) for f in fingers]
         d = min(segment_distance(a0, a1, p + R @ b0, p + R @ b1) - 0.010 - r
-                for a0, a1 in pads for b0, b1, r in self.bones[self.posture()])
+                for a0, a1 in pads for b0, b1, r in bones)
         tr['clearance_cm'] = round(100 * d, 1) if tr['clearance_cm'] is None else min(tr['clearance_cm'], round(100 * d, 1))
 
     def on_reflex(self, msg):
@@ -854,13 +1167,25 @@ class GraspSim(Node):
             self.finish(False, f'FR3 reflex: {msg.data}')
             self.arm_home_pub.publish(Empty())   # the error recovery: the arm back at the start pose for the next trial (clears the reflex)
 
+    def on_world_offer(self, msg):
+        o = json.loads(msg.data)
+        if o.get('src') != 'world':
+            return
+        name = o.pop('object')
+        scene.OFFER[name] = o
+
+    def on_hand_force(self, msg):
+        tr = getattr(self, 'trial', None)
+        if tr is not None and msg.data:
+            tr['hand_force_max_n'] = round(max(tr.get('hand_force_max_n', 0.0), float(msg.data[0])), 2)
+
     def finish(self, success, why):
         tr = self.trial
         tr.update(success=bool(success), outcome='ok' if success else why)
         if not success and tr['aborts']:
             tr['outcome'] += ' (aborts: ' + '; '.join(dict.fromkeys(tr['aborts'])) + ')'
         self.get_logger().info(f'trial {tr["n"]} {tr["object"]}: {"SUCCESS" if success else "FAIL " + tr["outcome"]}'
-                               f', CLOSE after {tr.get("close_s")} s, clearance {tr["clearance_cm"]} cm, '
+                               f', CLOSE after {tr.get("close_s")} s, clearance {tr["clearance_cm"]} cm, hand force {tr.get("hand_force_max_n", "-")} N, '
                                f'grasps {tr["grasps"]}')
         row = {k: v for k, v in tr.items() if k not in ('far', 'R', 't0', 'give_t', 'arrive_t', 'letgo', 'place', 'drop')}
         self.results.append(row)

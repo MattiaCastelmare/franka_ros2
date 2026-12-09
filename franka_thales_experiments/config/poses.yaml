@@ -1,0 +1,10 @@
+# Named joint poses for the /pose_server/move_to_pose action and pose.launch.py [rad], order fr3_joint1 ... fr3_joint7.
+# The FR3 is mounted upright on the table (base frame 'base' = fr3_link0); TCP = fr3_hand_tcp.
+poses:
+  # The start of the FR3 lab handovers: the first joint state of the bag of 5/10/2026 (handover_20261005_160359), also the
+  # twin's start pose (grasp_sim/scene.py Q_HOME). Gripper pointing down in front of the robot.
+  home: [-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939]
+  # The same, the D405 looking at the handover zone (as the KUKA's 'handover': here equal to home until measured on the robot)
+  handover: [-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939]
+  # Franka's "ready" pose (franka_description / Desk)
+  ready: [0.0, -0.7854, 0.0, -2.3562, 0.0, 1.5708, 0.7854]

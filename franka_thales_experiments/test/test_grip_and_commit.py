@@ -1,0 +1,71 @@
+"""Unit tests of utils/grip_offset.py and utils/grasp_commit.py (8/11)."""
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from franka_thales_experiments.utils.grip_offset import GripOffset, hand_frame
+from franka_thales_experiments.utils.grasp_commit import GraspCommit, heading_err
+
+
+def test_offset_starts_from_prior_and_learns():
+    g = GripOffset(prior=(-0.06, 0.0))
+    palm = np.array([0.0, 0.5])
+    assert np.allclose(g.offset(0.0, palm), hand_frame(palm).T @ np.array([-0.06, 0.0]))
+    true = np.array([-0.03, 0.02])  # radial, tangential
+    obj = palm + hand_frame(palm).T @ true
+    for k in range(60):
+        g.update(0.033 * k, palm, obj, 0.0)
+    assert np.linalg.norm(g.x - true) < 0.005
+    g.end_hold()
+    g.reset()  # the next hold starts from what was learnt
+    assert np.linalg.norm(g.x - true) < 0.005
+
+
+def test_offset_rate_limited_and_outliers_ignored():
+    g = GripOffset(prior=(-0.06, 0.0), max_rate=0.08)
+    palm = np.array([0.0, 0.5])
+    g.offset(0.0, palm)
+    g.x = np.array([0.04, 0.0])  # a 10 cm change of the estimate
+    out = g.offset(0.1, palm)
+    assert np.linalg.norm(out - hand_frame(palm).T @ np.array([-0.06, 0.0])) <= 0.08 * 0.1 + 1e-9
+    g.reset()
+    assert not g.update(0.0, palm, palm + np.array([0.5, 0.0]), 0.0)  # 50 cm away: not this object
+
+
+def test_commit_needs_agreeing_poses_and_keeps():
+    gc = GraspCommit(n_commit=5, window_s=1.0)
+    palm = np.zeros(3)
+    R0 = Rotation.from_euler('z', 30, degrees=True).as_matrix()
+    assert gc.add(0.0, [0, 0, 0.1], R0, palm) is None
+    R1 = Rotation.from_euler('z', 100, degrees=True).as_matrix()
+    assert gc.add(0.05, [0, 0, 0.1], R1, palm) is None  # one pose alone never turns the gripper
+    res = [gc.add(0.1 + 0.05 * k, [0.002 * k, 0, 0.1], R0, palm) for k in range(5)]
+    assert 'commit' in res
+    p, R = gc.current(0.5, palm)
+    assert heading_err(R, R0) < np.radians(5)
+    # a different single pose does not switch it
+    assert gc.add(0.6, [0, 0, 0.1], R1, palm) is None
+    assert heading_err(gc.current(0.6, palm)[1], R0) < np.radians(5)
+    # the claws are symmetric: the same heading turned by 180 deg agrees
+    R0f = R0 @ np.diag([-1.0, -1.0, 1.0])
+    assert gc.add(0.7, [0, 0, 0.1], R0f, palm) == 'keep'
+    # no agreeing pose for keep_s: dropped
+    assert gc.current(0.7 + 3.1, palm) is None
+
+
+def test_switch_does_not_stall_the_control_loop():
+    """30/11 lab: a switch over a 30-45 pose group held the follow's thread 90-127 ms (the target jumped after it)."""
+    import time
+    from scipy.spatial.transform import Rotation
+    from franka_thales_experiments.utils.grasp_commit import heading_errs
+    rng = np.random.default_rng(0)
+    Rs = Rotation.random(60, random_state=1).as_matrix()
+    assert np.allclose(heading_errs(Rs, Rs), [[heading_err(a, b) for b in Rs] for a in Rs], atol=1e-6)  # arccos near 0: ~1e-8 rad
+    gc, palm, t, worst = GraspCommit(n_commit=5, window_s=1.0, n_switch=30, hold_s=0.5), np.array([0.0, 0.55, 0.2]), 0.0, 0.0
+    A, B = Rotation.from_euler('xyz', [180, 0, 0], degrees=True), Rotation.from_euler('xyz', [180, 0, 70], degrees=True)
+    for k in range(200):
+        fam = A if k < 60 or k % 7 == 0 else B   # the committed one still seen now and then: the switch group grows to ~50
+        R = (fam * Rotation.from_rotvec(rng.normal(0, 0.03, 3))).as_matrix()
+        t0 = time.perf_counter()
+        gc.add(t, palm + [0.0, 0.0, 0.1] + rng.normal(0, 0.004, 3), R, palm)
+        worst, t = max(worst, time.perf_counter() - t0), t + 1 / 55
+    assert worst < 0.02, f'GraspCommit.add took {1e3 * worst:.0f} ms'

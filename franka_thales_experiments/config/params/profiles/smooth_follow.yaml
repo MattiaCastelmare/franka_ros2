@@ -1,0 +1,8 @@
+# smooth (27/11 evening twin grids): soft8_euro05 (One Euro 0.5 Hz + soft hold 8 mm: 327 ms, 2.4 cm/s still, the best compromise)
+# with track_jerk_factor 8 (jerk p95 -15 %): FOLLOW_PROFILE=smooth. To be confirmed on the robot.
+/**:
+  ros__parameters: {follow_simple: true, predict_gate_low_m_s: 0.03, predict_gate_high_m_s: 0.12, target_filter: pd_ff, target_pd_acc_max_m_s2: 3.0,
+    follow_settle_s: 0.3, target_pd_omega: 15.0, follow_band_m: 0.0, palm_velocity_lp_s: 0.1, follow_euro_min_cutoff_hz: 0.5, follow_euro_beta: 5.0,
+    follow_euro_d_cutoff_hz: 3.0, ff_from_followed_point: true, object_offset_tau_s: 1.5, camera_center: 0.0, empty_on_palm: true, follow_hold_zero_s: 1.0,
+    other_object_m: 0.15, follow_nothing_neutral: true, approach_pd: true, approach_v_max_m_s: 0.25, look_d455_hits: 3, look_window_s: 0.5, look_d455_frac: 0.0,
+    look_d455_conf: 0.6, look_reach_s: 0.0}

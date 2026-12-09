@@ -1,0 +1,420 @@
+# handover_manager: parameter values (the code has no defaults for these). Override with -p name:=value.
+rate: 100.0
+min_confidence: 0.6
+follow_min_confidence: 0.3
+palm_gate_m: 0.05
+palm_gate_speed_m_s: 1.5
+palm_gate_hold_s: 0.25
+object_palm_after_s: 0.1
+object_palm_max_s: 2.0
+hand_timeout_s: 0.4
+hand_off_s: 1.0
+offer_max_dist_m: 0.85
+offer_min_z_m: -0.05
+predict_s: 0.0
+predict_latency: false
+predict_max_age_s: 0.15
+predict_max_speed_m_s: 1.0
+palm_deadband_m: 0.0
+reach_clamp: false
+view_offset_tau_s: 0.8
+view_offset_fast_tau_s: 0.25
+view_offset_fast_frames: 20
+freeze_view_offset_at_rest: true
+deadband_v2: true
+view_band_m: 0.015
+view_rate_m_s: 0.06
+still_band_m: 0.02
+view_offset_keep_s: 2.0
+hold_zero_s: 0.5
+grasp_hold_zero_s: 2.0
+hold_out_of_view_grace_s: 1.2
+hold_restart_cool_s: 1.5
+restart_after_gone_s: 1.0
+rigid_m: 0.06
+hold_down_left_per_s: 8.0
+left_zero_s: 0.5
+rigid_max_m: 0.1
+fuse_growth_m: 0.03
+held_if_moving_together: true
+together_min_m: 0.015
+together_tol_m: 0.04
+hold_down_empty_moving_per_s: 3.0
+lateral_grace_s: 1.0
+hand_moving_speed_m_s: 0.12
+empty_latch_frames: 6
+target_omega_up: 22.0
+keep_out_m: 0.11
+stop_decel_m_s2: 1.5
+seen_empty_s: 1.2
+camera_center: 0.25
+camera_center_rate_per_s: 0.5
+still_gap_tau_s: 0.1
+offset_freeze_speed_m_s: 0.1
+guard_release: true
+start_d405_frames: 2
+legacy_start: false
+look_fraction: 0.3
+follow_needs_d405: true
+d455_start_hits: 3
+look_d455_consecutive: 3
+look_retry_s: 1.5
+look_d455_holding: true
+replay_d455_confirm: false
+look_reach_s: 3.0
+look_d455_frac: -1.0
+look_d455_conf: -1.0
+offset_from_d405_object: true
+d455_new_run_s: 0.5
+d405_veto_follow_s: 4.0
+d455_empty_block_s: 1.5
+held_max_from_palm_m: 0.25
+grasp_max_from_palm_m: 0.22
+gesture_obstacle_margin_m: 0.12
+gesture_obstacle_stop_m: 0.06
+gesture_safety: true
+gesture_3d: true
+gesture_forward_m: 0.25
+view_offset_prior_radial_m: -0.06
+free_inward: true
+up_without_deadband: true
+predict_up_s: 0.2
+object_clearance_m: 0.1
+z_fit_s: 1.0
+predict_up_max_v: 0.3
+floor_down_m_s: 0.05
+floor_release_v_m_s: -0.05
+floor_rise_v_m_s: 0.02
+floor_down_still_m_s: 0.2
+leave_win_s: 0.6
+leave_still_m: 0.03
+leave_palm_m: 0.08
+leave_near_m: 0.14
+leave_frames: 5
+pair_palm_max_age_s: 0.15
+clear_left_spot_on_follow: true
+rigid_speed_s: 0.12
+hold_near_obj_m: 0.15
+held_object_above_palm_m: 0.0
+on_palm_xy_m: 0.1
+on_palm_dz_m: 0.15
+empty_on_palm: false
+follow_hold_zero_s: 0.0
+other_object_m: 0.0
+other_object_s: 3.0
+follow_nothing_neutral: false
+grip_offset_model: true
+grasp_commit: true
+grasp_turn_stable_s: 1.0   # 27/11 (lab 182933: jerky moments mid-follow at each grasp switch, the wrist restarting its turn): 0.5 -> 1.0
+descend_min_hold_score: 0.8
+grasp_z_gain: 0.05
+grasp_z_band_m: 0.015
+grasp_verdict_px: 3000.0
+grasp_verdict_wait_s: 4.0
+fuse_cameras: false
+fuse_agree_m: 0.15
+grasp_turn_speed_m_s: 0.15
+target_max_jerk_m_s3: 12.0
+take_spot_m: 0.35
+away_zero_factor: 1.6
+away_rate_factor: 0.6
+low_hand_z_m: 0.1
+low_hand_hyst_m: 0.03
+low_hand_sure_score: 0.8
+low_hand_sure_s: 0.5
+target_max_acc_m_s2: 0.9
+palm_lost_grace: false
+empty_near_obj_m: 0.13
+hold_debug_path: ''
+d405_hand_max_age_s: 0.25
+evidence_tau_s: 1.5
+evidence_d455: 0.35
+evidence_d405: 0.15
+evidence_confirm: 0.8
+d405_confirm_frames: 8
+confirm_timeout_s: 2.5
+confirm_extend_s: 3.0
+object_lost_s: 1.0
+min_tcp_z_m: 0.18
+target_floor_m: 0.05
+stop_follow_max_m: 0.4
+max_tcp_z_m: 0.75
+gesture_lateral_m: 0.3
+gesture_up_m: 0.25
+gesture_down_m: 0.25
+gesture_max_hand_speed_m_s: 1.0
+gesture_max_target_speed_m_s: 0.25
+gesture_deadband_m: 0.015
+# 27/11 (the user at 90 deg: a sideways stroke drifted forward / up): an axis whose hand displacement is under this fraction of the
+# largest one keeps its command (oblique moves, every component above it, go through); 0 = off
+gesture_axis_ratio: 0.5
+# 27/11 (lab 182933: the follow's jerky moments were at each FOLLOW's start): the goal eased in over this from where the target was
+follow_soft_start_s: 0.4
+# 27/11 (the user: "the reference in front of me, where I usually hold the hand, not where the hand is"): the reference point from the
+# shoulders' middle in the person's frame (13 lab gestures 25-27/11: median 21 cm forward, 12 cm to the hand's side, 6 cm up, IQR
+# 8-10 cm); the gesture starts once the hand is roughly there (within gesture_ref_radius_m), from where the hand is then
+# 1/12 (155045, the user at 0 deg: the shoulder line 33 deg off at the gesture start): the left-right axis from the torso plane, the
+# shoulders taken inside the torso and the hips (median); false = the shoulder line as before
+gesture_torso_axis: true
+# 1/12 (the user: a fast hand drifts): with the hand nearly still the command goes back to the hand's position, this time constant [s]; 0 off
+gesture_pull_s: 1.0
+# 1/12 (the user turned from 0 to 40 / 90 deg in the same run, the 0 deg axes kept): false = the person's axes taken again at every
+# 'kuka, gesture'; true = kept for a person within 40 cm of where they were (27/11)
+gesture_keep_frame: false
+# 1/12 (5e, the user): the wrist turn (grasp_turn_speed) on the tracker's W75 hand velocity instead of the brain's One Euro. On 83 runs
+# (scripts/velocity_compare.py): 'still' p90 84 vs 168 ms after the hand stops, 'still' with the hand moving 1.2 vs 6.5 %. The descent
+# abort stays on the One Euro (W75 'too fast' on a still hand 1.9 vs 0.3 %)
+decision_velocity_w75: true
+# 1/12 (the user: the observer decides 'held out / drawn back / in play', not the brain): offered() reads /handover/observer in_play (the
+# tracker's utils/interaction_observer.py: this brain's own offer_* rule plus the body: far, not held forward, down along the body, at the
+# face; thresholds in hand_tracking.yaml); a stale observer (> 0.3 s): the brain's own rule as before. false = the brain's rule only
+observer_in_play: true
+gesture_ref_forward_m: 0.21
+gesture_ref_side_m: 0.12
+gesture_ref_up_m: 0.06
+gesture_ref_radius_m: 0.12
+# 27/11 "kuka, inspect there" (follow/inspect.py): the gripper straight down this far over the pointed spot (the tracker looks
+# for it within 20 cm of the fingertip along the index), never within inspect_finger_m of the fingertip (safety); no pointed
+# spot from the tracker within inspect_wait_s: back home
+inspect_standoff_m: 0.12
+inspect_finger_m: 0.10
+inspect_wait_s: 5.0
+# the gripper never under this height in inspect (base frame; the lab table is ~9 cm under the base)
+inspect_min_z_m: 0.0
+# no motion towards an obstacle nearer than this in inspect (the user: 10 cm at most; held there, the scan goes on from where the
+# gripper stopped)
+inspect_obstacle_margin_m: 0.10
+# over the spot, a slow scan (27/11): the wrist turned +-inspect_scan_deg every inspect_scan_turn_s, the gripper on a circle of
+# inspect_scan_r_m every inspect_scan_circle_s
+inspect_scan_deg: 30.0
+inspect_scan_turn_s: 6.0
+inspect_scan_r_m: 0.03
+inspect_scan_circle_s: 8.0
+min_tcp_radius_m: 0.3
+view_m: 0.15
+pregrasp_m: 0.12
+approach_rise_m: 0.0
+confirm_fraction: 0.3
+grasp_max_age_s: 0.8
+align_m: 0.04
+hold_s: 1.5
+grasp_enabled: false
+give_after_grasp: false
+give_above_palm_m: 0.13
+give_pull_n: 5.0
+give_release_drop_n: 2.0
+give_timeout_s: 15.0
+belief_verdict_s: 2.5
+give_move_m: 0.03
+give_move_s: 1.5
+offer_lost_s: 0.6
+why_home_s: 2.5
+why_home_repeat_s: 15.0
+why_home_cmd_s: 30.0
+search_quiet_s: 5.0
+search_repeat_s: 8.0
+belief_settle_s: 1.5
+gripper_depth_sure_px: 4500.0
+gripper_empty_px: 2600.0
+elsewhere_d455_frames: 8
+give_evidence_s: 3.0
+pad_object_m: 0.13
+pad_object_frames: 15
+pad_object_s: 0.5
+palm_z_spike_m: 0.06
+palm_z_spike_n: 3
+belief_hold_s: 0.8
+give_min_z_m: 0.1
+give_check_object: true
+give_check_timeout_s: 5.0
+false_alarm_hold_s: 1.0
+follow_needs_offer: true
+offer_zone_m: 0.75
+offer_retract_min_m: 0.08
+offer_retract_frames: 4
+grasp_settle_s: 0.3
+grasp_align_m: 0.025
+grasp_align_deg: 12.0
+grasp_descend_align_deg: 20.0   # 1/12 (5e, replays of 3 runs): 12 -> 20, descents 5/7 -> 8/9, to DESCEND 1.9 -> 1.2 s, no more aborts; 12 = as before
+grasp_descend_wait_m: 0.03     # ... stopping this far over the contact until the wrist is within grasp_align_deg
+descend_speed_m_s: 0.05
+push_m: 0.03
+push_force_limit_n: 10.0
+push_speed_m_s: 0.03
+grip_s: 0.5
+grip_fired_s: 0.05
+push_give_m: 0.03
+give_shoulder_z_m: 0.3
+give_wrist_above_tcp_m: 0.268
+give_arm_max_m: 0.7
+lift_m: 0.12
+grasp_abort_wait_s: 0.5
+grasp_abort_move_m: 0.05
+grasp_abort_speed_m_s: 0.25
+after_grasp_cooldown_s: 6.0
+target_omega: 12.0
+target_filter: third_order
+target_pd_jerk_max_m_s3: 0.0
+target_mj_horizon_s: 0.3
+follow_z_band_m: 0.0
+follow_z_hold_s: 0.25
+follow_z_tau_s: 0.3
+grasp_z_offset_in_follow: false
+follow_simple: false
+follow_euro_min_cutoff_hz: 0.0
+ff_from_followed_point: false
+ff_point_tau_s: 0.05
+ff_from_goal: false
+follow_band_m: 0.0
+follow_settle_s: 0.3
+follow_release_frames: 1
+follow_band_rise_m: 0.005
+palm_velocity_lp_s: 0.0
+goal_velocity_ff: 0.7
+approach_omega: 6.0
+approach_pd: false
+approach_v_max_m_s: 0.0
+approach_lead_s: 0.4
+rot_omega: 3.0
+max_target_speed_m_s: 0.4
+shake_deg: 60.0
+shake_band_m: 0.25
+shake_still_s: 0.8
+palm_filter: one_euro
+predict_gate_low_m_s: 0.2
+predict_gate_high_m_s: 0.5
+max_tilt_deg: 30.0
+no_object_fade_start_s: 0.15
+no_object_fade_s: 0.25
+move_speed_m_s: 0.1
+still_speed_m_s: 0.05
+hold_up_per_s: 10.0
+rigid_latency_s: 0.2
+rigid_frames: 1
+rigid_same_m: 0.15
+rigid_near_m: 0.35
+fuse_palm_m: 0.25
+fuse_max_s: 0.5
+z_up_margin_m: 0.015
+palm_spike_m: 0.03
+palm_spike_frames: 3
+palm_jump_m: 0.0
+palm_jump_frames: 3
+palm_jump_tau_s: 0.1
+hold_suspend_s: 0.5
+look_d455_hits: 3
+look_window_s: 1.0
+d455_start_frac: 0.5
+d455_start_conf: 0.72
+start_needs_motion: true
+start_move_m: 0.03
+d455_fresh_s: 0.3
+d405_veto_frames: 4
+d405_veto_window_s: 0.6
+d455_empty_release: false
+left_spot_m: 0.06
+left_spot_s: 8.0
+anchor_tol_m: 0.0
+release_static_m: 0.0
+object_top_window_s: 2.0
+object_top_quantile: 75.0
+object_rel_max_m: 0.15
+object_band_m: 0.015
+object_up_m_s: 0.1
+object_down_m_s: 0.01
+look_tilt_deg: 0.0
+confirm_far_fraction: 0.75
+confirm_far_hits: 15
+grasp_max_age_still_s: 3.0
+grasp_still_m: 0.015
+give_enabled: false
+give_k_n_m: 1500.0
+give_yield_m: 0.0
+give_wait_s: 0.7
+late_fire_s: 30.0
+late_fire_frames: 15
+give_reach_m: 1.0
+give_far_wait_s: 8.0
+give_jump_m: 0.12
+give_jump_hold_s: 1.0
+give_open_s: 2.0
+give_open_frames: 30
+# 1/12: the person's hand holds another object = D455 object in >= give_busy_frac of the hand frames over 1.5 s, latched for
+# give_busy_hold_s (was give_busy_frames 20 in 1 s: ~every frame at 21 Hz, the flickering detection let 2 offers through in 133932)
+give_busy_frac: 0.5
+give_busy_hold_s: 1.5
+give_command_s: 15.0
+give_check_m: 0.1
+give_check_frames: 5
+give_check_px: 1500
+rearm_seen_s: 1.5
+offer_reach_m: 0.08
+offer_reach_window_s: 1.5
+offer_retract_m: 0.2
+offer_retract_s: 0.5
+offer_retract_speed_m_s: 0.3
+offer_retract_lead_s: 0.3
+give_leave_m: 0.1
+target_pd_omega: 25.0
+target_pd_acc_max_m_s2: 4.0
+object_offset_tau_s: 0.0
+object_offset_max_m: 0.1
+goal_ff_tau_s: 0.2
+goal_ff_max_m_s: 0.35
+approach_s: 1.5
+approach_blend_s: 0.8
+rot_rate_deg_s: 40.0
+shake_rate_deg_s: 180.0
+home_joints: [0.0]
+palm_kalman_sigma_a: 3.0
+palm_kalman_sigma_m: 0.006
+palm_min_cutoff_hz: 0.8
+palm_beta: 1.5
+hold_down_empty_per_s: 3.0
+hold_down_alone_per_s: 1.5
+hold_down_nothing_per_s: 1.0
+grasp_commit_n: 5
+grasp_agree_deg: 20.0
+grasp_keep_s: 3.0
+# 1/12 (141650: the first descent 3.6-4.2 cm beside the object, which had slid in the hand after the commit; every D405 grasp was on
+# it): at the descent start and while descending (until grasp_pad_track_min_h_m from the top) the pad goes to the median of the D405
+# grasps of the last grasp_pad_track_s with the committed heading, within grasp_pad_track_max_m / _dz_m, at most _speed_m_s
+grasp_pad_track: true
+# 1/12 (152319, the user: "only when the D405 is practically all dark"): at the verdict, the gripper nets still 'armed', the D405 view
+# covered (depth missing or < 10 cm) in >= grasp_covered_frac of the view in EVERY frame from grasp_occluded_from_s AND the D455 seeing the
+# hand empty = held (follow/grasp_cycle.py covered_held). A fallen object leaves the view open: no. 161840 at 16:20:08: the case held,
+# the lens 81-88 % covered (under gripper_state's 90 %), the nets 'armed', "I missed it": 0.8 here, with the D455 hand check
+# (gripper_state logs the covered %: "view covered ... % median, ... % max")
+grasp_covered_frac: 0.8
+grasp_occluded_from_s: 1.5
+grasp_pad_track_s: 0.4
+grasp_pad_track_max_m: 0.06
+grasp_pad_track_dz_m: 0.03
+grasp_pad_track_min_n: 3
+grasp_pad_track_speed_m_s: 0.05
+grasp_pad_track_min_h_m: 0.03
+grasp_switch_n: 30
+grasp_switch_hold_s: 1.0
+grip_offset_max_rate_m_s: 0.08
+follow_euro_beta: 5.0
+follow_euro_d_cutoff_hz: 1.0
+ik_orientation_weight: 0.1
+gesture_safety_links: link_4,link_5,tool0
+enabled: true
+view_offset_from_raw_palm: false
+
+# ---- FR3 (1/12/2026): the robot-specific values of the KUKA brain for the Franka FR3 ----
+joint_states_topic: /NS_1/joint_states   # the FR3 joints (the KUKA: /joint_states)
+joint_extra_margin_rad: [0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1]   # as the follower: joints 4 and 7 kept further from their limits
+# the Franka Hand (follow/franka_hand.py): no gripper_state node, the finger joints and the gripper service
+hand_finger_joints: [fr3_finger_joint1, fr3_finger_joint2]
+hand_joint_states_topic: /NS_1/joint_states
+hand_service: /NS_1/gripper_controller/set_gripper   # std_srvs/SetBool, True = close (franka_rt_controllers gripper_controller)
+hand_open_min_width_m: 0.07      # fully open 0.08 m
+hand_empty_width_m: 0.004        # closed on nothing: the fingers meet (< 4 mm)
+hand_settle_s: 0.2               # fingers still this long = the closing (or opening) is over
+hand_present_open_s: 0.8         # give: the person's hand at the object, still, this long -> open
+gripper_active: true             # the grasp cycle of an active gripper: DESCEND -> GRIP (close) -> LIFT, no PUSH
+hand_close_tol_m: 0.006          # close when the real TCP is within 6 mm of the grasp point (the FR3 executor's TIGHT approach_tol)
+hand_close_dwell_s: 0.4          # ... for 0.4 s (its close_dwell_s)
+hand_close_timeout_s: 2.0        # close anyway 2 s after the target reached the grasp point

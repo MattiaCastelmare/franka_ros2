@@ -38,3 +38,9 @@ franka_experiments/models/
 # FR3 twin (tools/fr3_twin): outputs and prepared inputs, not in git
 risultati/
 replay/
+
+# 1/12/2026: run logs and twin results (as the KUKA repo)
+experiment_logs/
+risultati/
+.voice_out/
+.voice_player.pid

@@ -10,6 +10,7 @@ Startup order
      or the grasp cycle with grasp_executor:=true
 """
 
+import os
 from launch import LaunchDescription
 from launch.actions import (DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription, LogInfo,
                             OpaqueFunction, RegisterEventHandler, SetEnvironmentVariable, TimerAction)
@@ -149,7 +150,8 @@ def _launch_setup(context):
                       condition=IfCondition(LaunchConfiguration('start_grasp'))),
         # grasp pose -> /handover/grasp_pose (HGGD on the main camera and on the D405)
         ExecuteProcess(cmd=['python3', SCRIPTS + _grasp_script(p, 'pose'), 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=false', *_grasp_params(p)],
+                            '--ros-args', '-p', 'use_sim_time:=false', *_grasp_params(p),
+                            *os.environ.get('POSE_ARGS', '').split()],   # 8/12: lab settings (config/grasp_lab_8dic.sh), default none
                        output='screen', additional_env=PERCEPTION_ENV,
                        condition=IfCondition(LaunchConfiguration('start_grasp_pose'))),
 
@@ -197,7 +199,8 @@ def _launch_setup(context):
         name='handover_qddot_commander_process', output='screen',
         cmd=['python3', SCRIPTS + (_grasp_script(p, 'executor') if grasp_executor else 'handover_qddot_commander.py'),
              '--ros-args', '-r', '__node:=handover_qddot_commander', *(_grasp_params(p) if grasp_executor else []),
-             '-p', f'gripper_service:={"/" + ns if ns else ""}/gripper_controller/set_gripper'],
+             '-p', f'gripper_service:={"/" + ns if ns else ""}/gripper_controller/set_gripper',
+             *(os.environ.get('EXEC_ARGS', '').split() if grasp_executor else [])],   # 8/12: lab settings of the executor
         additional_env=PERCEPTION_ENV)
 
     # ------------------------------------------------------------ startup gates
