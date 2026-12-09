@@ -358,13 +358,13 @@ The top equation subtracts the observer dynamics from the actual momentum dynami
 
 The middle block shows the transfer function for each joint and its time constant, which is one divided by the observer gain. A higher gain gives a faster response, but can also increase sensitivity to measurement and model errors.
 
-The bottom expression defines the collision flag: it becomes one when the absolute value of any residual component is above its threshold. The gain sets the response speed, while the threshold sets when we detect contact. We count a detection event when the flag changes from zero to one.
+The bottom expression defines the collision flag: it becomes one when the absolute value of any residual component is above its threshold. The gain sets the response speed, while the threshold sets when we detect contact. 
 
-Detection and force reconstruction are used to study contact, while both controllers continue tracking. The observer does not change their control commands.
+Detection and force reconstruction are used to study contact, while both controllers continue tracking and does not change their control commands.
 
 ## Slide 25 – From joint-torque estimate to fingertip force
 
-Besides detecting contact, we want to estimate the force acting at the fingertip. This slide shows how we go from the filtered residual to that force.
+Besides detecting contact, we want to estimate the force acting at the fingertip, so we show how we go from the filtered residual to that force.
 
 The top block writes the residual dynamics in discrete time using implicit Euler and the interval between consecutive samples. Rearranging this equation gives the external joint-torque estimate in the middle block: the residual plus a correction based on its change over time.
 
@@ -376,31 +376,29 @@ We next check how quickly the detector responds in the two experiments and wheth
 
 These plots show that the detector identifies the main contacts in both experiments. The 4 milliseconds shown on the right measure the delay between the start of the simulated wall force and detection, with the same delay for Baseline and Optimized. Detection starts when at least one joint residual crosses the 0.1-newton-meter threshold. This is a joint-torque threshold, used to avoid treating every small residual as contact.
 
-The 33 milliseconds describe the observer time constant, obtained as one divided by its gain of 30 per second. This sets how quickly the residual follows changes in external torque; it is not a fixed waiting time before detection. The residual can cross the threshold while it is still growing, which explains the much shorter detection delay.
+-The 33 milliseconds describe the observer time constant, obtained as one divided by its gain of 30 per second. This sets how quickly the residual follows changes in external torque; it is not a fixed waiting time before detection. The residual can cross the threshold while it is still growing, which explains the much shorter detection delay.-
 
-For the circular trial, the four contact episodes include a main impact and a recontact in each lap. Only two detection events are recorded because the filtered residual stays above threshold during the brief release, so the flag does not reset before recontact. We therefore use the simulated wall force to define the impact intervals. Fast detection also does not mean accurate force peaks, as the next plots show.
+For the circular trial, the four contact episodes include a main impact and a recontact in each lap. Only two detection events are recorded because the filtered residual stays above threshold during the brief release, so the flag does not reset before recontact. 
 
 ## Slides 28–29 – Force reconstruction: circular and perpendicular trials
 
-These two plots check force reconstruction in the circular and perpendicular trials. The black curve is the simulated wall force, the dashed orange curve is the estimate from the filtered residual, and the blue curve uses filter inversion. Correcting for the known filter gives a force close to the simulated one, as expected with the nominal model and no noise. This checks our implementation of force reconstruction from joint measurements.
+These two plots check force reconstruction in the circular and perpendicular trials. The black curve is the simulated wall force, the dashed orange curve is the estimate from the filtered residual, and the blue curve uses filter inversion. Correcting for the known filter gives a force close to the simulated one, as expected with the nominal model and no noise. 
 
-We apply the correction offline to check its accuracy, but it uses only current and previous samples and could also run online. We still need to test its sensitivity to noise, model errors and timing errors. Collision detection continues to use the filtered residual.
+We apply the correction offline to check its accuracy, but it uses only current and previous samples and could also run online.
 
 ## Slide 30 – Circular tracking from a singular posture
 
-We now test circular tracking from a posture where the translational Jacobian has rank two. Both controllers use the nominal circular gains and complete two laps, but their tracking law must also work at rank loss.
+We now test circular tracking from a posture where the translational Jacobian has rank two. At this posture, the robot cannot independently control all three Cartesian directions, so we must adapt the tracking inverse and the null-space projector.
 
-The top block uses singular value decomposition, or SVD, to find the available Cartesian directions. We keep singular values greater than 0.005 times the largest one, and their number gives the numerical rank. The matrix U-r contains the directions we keep, and its transpose projects both the Jacobian and the desired tracking acceleration into this reduced task.
+First, singular value decomposition, or SVD, identifies the Cartesian directions we can use. We keep singular values greater than 0.005 times the largest one, which excludes directions that are unavailable or too weak. Their number gives the numerical rank, and the corresponding directions form the matrix U-r. Its transpose projects the Jacobian and the requested tracking acceleration into the reduced task.
 
-The middle block calculates the tracking acceleration using damped least squares, or DLS. Tracking requires a specific Cartesian acceleration. If joint motion has only a small effect on the fingertip in one direction, producing that acceleration can require a very large joint acceleration. The ordinary pseudoinverse divides by the singular values, which causes this amplification when they are small. DLS limits it by accepting some tracking error. Baseline uses standard DLS, while Optimized uses inertia-weighted DLS.
+Within this task, an ordinary pseudoinverse still divides by the retained singular values. A small value can therefore require a large joint acceleration to produce the requested fingertip acceleration. We use damped least squares, or DLS, with lambda equal to 0.005 to limit this amplification, accepting some tracking error. Baseline uses standard DLS, while Optimized uses inertia-weighted DLS.
 
-Lambda is also 0.005, but it has a different role from the threshold: the threshold selects directions, while lambda limits the inverse gains in the directions we keep.
+For the secondary terms, the goal is to select joint motions that leave the retained task unchanged. We use undamped pseudoinverses here because a damped projector would let these terms interfere with tracking. The inverse singular values cancel in the projector, so we can build it directly from the SVD bases without dividing by small values. This protects the retained task directions, while secondary motion can still affect the discarded ones.
 
-The bottom block uses undamped pseudoinverses to build the null-space projectors. Here, we select joint motions that leave the retained task unchanged, instead of asking for a specific Cartesian acceleration. The inverse singular values cancel in the projector, so the code builds it directly from the SVD bases without dividing by small values. Using DLS in this projector would allow secondary terms to affect the retained tracking directions. We therefore use damping for tracking and an exact projector for the secondary terms.
+In Optimized, the resulting acceleration preference is passed to the QP, whose tracking cost still uses the full Cartesian task. Effective mass is also calculated using the full physical Jacobian and the wall normal.
 
-Optimized sends this reduced-task preference to the QP, while the QP tracking cost still uses the full Cartesian task. We also calculate effective mass using the full physical Jacobian and the wall normal.
-
-The secondary terms can still affect directions that we discard. Also, force components in the null space of the transposed Jacobian cannot be reconstructed. The accurate three-component force estimates shown earlier were from the nominal full-rank trials.
+At an exact rank loss, force components in the null space of the transposed Jacobian cannot be reconstructed. The three-component force estimates shown earlier concern the nominal full-rank trials.
 
 ## Slide 31 – Simulation replay from a singular posture
 
