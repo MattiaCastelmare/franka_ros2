@@ -586,6 +586,9 @@ def _box_dist_t(Q, c, half):
     return q.clamp(min=0).norm(dim=-1) + q.max(-1).values.clamp(max=0)
 
 
+CW = 1.0   # 9/12: the contact weight of score_batch5 (methods.py cw=<alpha>)
+
+
 @torch.inference_mode()
 def score_batch5(obs, acts, nets, dev, max_width=0.08, palm_rel=None, n_rel=None, n_pts=GQ_PTS, feats=False):
     """(widths, quality) with the evaluator-5 ensemble: score_batch's openings and points + gq5.features, all candidates at
@@ -683,7 +686,8 @@ def score_batch5(obs, acts, nets, dev, max_width=0.08, palm_rel=None, n_rel=None
         q = nets(pts, width, f)[0]
     else:
         with torch.autocast('cuda', dtype=torch.float16, enabled=FP16 and str(dev).startswith('cuda')):  # 4/11: real time
-            q = torch.stack([torch.sigmoid(lg[:, 0].float()) * torch.sigmoid(-lg[:, 1].float())
+            # 9/12/2026 (the user: contacts ~3 % with ~8 % new offers): CW = alpha in P(held) x (1 - P(contact))^alpha; 1 = as trained
+            q = torch.stack([torch.sigmoid(lg[:, 0].float()) * torch.sigmoid(-lg[:, 1].float()) ** CW
                              for lg in (net(pts, width, f) for net in nets)]).mean(0)
     wq = torch.stack([width, q]).cpu().numpy()  # one transfer
     return (wq[0], wq[1], f.cpu().numpy()) if feats else (wq[0], wq[1])
@@ -785,7 +789,8 @@ def _score5_core(p, R, O, pr, nv, nets, max_width, n_pts):
         q = nets(pts, width, f)[0]
     else:
         with torch.autocast('cuda', dtype=torch.float16, enabled=FP16):
-            q = torch.stack([torch.sigmoid(lg[:, 0].float()) * torch.sigmoid(-lg[:, 1].float())
+            # 9/12/2026 (the user: contacts ~3 % with ~8 % new offers): CW = alpha in P(held) x (1 - P(contact))^alpha; 1 = as trained
+            q = torch.stack([torch.sigmoid(lg[:, 0].float()) * torch.sigmoid(-lg[:, 1].float()) ** CW
                              for lg in (net(pts, width, f) for net in nets)]).mean(0)
     return width, q.reshape(-1).float(), f
 
