@@ -92,7 +92,7 @@ The Baseline controller does not include any term designed to reduce the effecti
 
 Optimized keeps the same fingertip tracking objective as Baseline. It uses the extra freedom in the joints to look for postures with a lower effective mass along the wall normal.
 
-To read the first box, imagine applying a one-newton force to the fingertip along the wall normal $n$. The vector $h=J^T n$ gives the torque that this force produces at each of the seven joints. The vector $\xi=M^{-1}h$ gives the joint accelerations contributed by those torques. Their scalar product, $h^T\xi$, is the inverse of the effective mass we defined on slide 5.
+For a one-newton force along the wall normal, $h=J^T n$ gives the joint torques. We then multiply by $M^{-1}$ to obtain $\xi$, the joint accelerations produced by those torques. Their scalar product, $h^T\xi$, is the inverse of the effective mass we defined on slide 5.
 
 We then ask how the effective mass changes when we make a small change to each joint angle. A change in posture affects both the inertia matrix $M$ and the way the contact force maps to joint torques through $h$. The first term in brackets shows how the change in $M$ affects the effective mass. The second shows how the change in $h$ affects it. The seven derivatives form the gradient, which we calculate analytically at each control step. The negative gradient indicates the direction in which the effective mass decreases locally.
 
