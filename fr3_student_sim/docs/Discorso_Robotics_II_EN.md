@@ -358,7 +358,7 @@ The top equation subtracts the observer dynamics from the actual momentum dynami
 
 The middle block shows the transfer function for each joint and its time constant, which is one divided by the observer gain. A higher gain gives a faster response, but can also increase sensitivity to measurement and model errors.
 
-The bottom expression defines the collision flag: it becomes one when the absolute value of any residual component is above its threshold. The gain sets the response speed, while the threshold sets when we detect contact. 
+The bottom expression defines the collision flag: it becomes one when the absolute value of any residual component is above its threshold. The gain sets the response speed, while the threshold sets when we detect contact.
 
 Detection and force reconstruction are used to study contact, while both controllers continue tracking and does not change their control commands.
 
@@ -378,11 +378,11 @@ These plots show that the detector identifies the main contacts in both experime
 
 -The 33 milliseconds describe the observer time constant, obtained as one divided by its gain of 30 per second. This sets how quickly the residual follows changes in external torque; it is not a fixed waiting time before detection. The residual can cross the threshold while it is still growing, which explains the much shorter detection delay.-
 
-For the circular trial, the four contact episodes include a main impact and a recontact in each lap. Only two detection events are recorded because the filtered residual stays above threshold during the brief release, so the flag does not reset before recontact. 
+For the circular trial, the four contact episodes include a main impact and a recontact in each lap. Only two detection events are recorded because the filtered residual stays above threshold during the brief release, so the flag does not reset before recontact.
 
 ## Slides 28–29 – Force reconstruction: circular and perpendicular trials
 
-These two plots check force reconstruction in the circular and perpendicular trials. The black curve is the simulated wall force, the dashed orange curve is the estimate from the filtered residual, and the blue curve uses filter inversion. Correcting for the known filter gives a force close to the simulated one, as expected with the nominal model and no noise. 
+These two plots check force reconstruction in the circular and perpendicular trials. The black curve is the simulated wall force, the dashed orange curve is the estimate from the filtered residual, and the blue curve uses filter inversion. Correcting for the known filter gives a force close to the simulated one, as expected with the nominal model and no noise.
 
 We apply the correction offline to check its accuracy, but it uses only current and previous samples and could also run online.
 
@@ -408,39 +408,19 @@ The replay shows Baseline on the left and Optimized on the right, using the same
 
 Both views use the same camera and simulation time, with slower playback near contact. The force curves below connect the arm motion to each impact. The orange marker shows fingertip contact in the replay; it is separate from observer detection.
 
-The paths look similar even though the arm postures are different. The next table compares the recorded entry speeds and tracking errors.
+The paths look similar even though the arm postures are different. The next plots compare their behaviour during the first impact.
 
-## Slide 32 – Singular-start numerical results
+## Slides 32–33 – Singular start: first-impact comparison
 
-To compare the controllers, we look at mass reduction, entry speed and tracking accuracy in the singular-start experiment.
+We now compare the first-impact plots to see how the two controllers behave during compression and release. Both slides use the same layout: the dashed line marks contact onset, and the energy on the right is calculated from the mass and speed in the last sample before contact.
 
-The first two rows show that effective mass decreases by 27.34 percent, while entry speed changes by only 1.91 percent, within our five-percent tolerance. The next rows show the effect on impact: pre-impact normal kinetic energy decreases by about 30 percent, peak force and penetration by about 20 percent, and first-cycle impulse by about 38 percent.
+With Optimized, the pre-impact normal kinetic energy is lower, about 18.8 millijoules compared with 26.9 for Baseline, and force and penetration reach lower peaks at similar entry speed.
 
-The last row shows the main trade-off: pre-impact RMS error increases from 0.0337 to 0.4903 millimeters. The mass reduction therefore comes with less accurate tracking than in the nominal circular comparison.
+The first cycle also ends differently. With Baseline, the fingertip starts moving back into the wall after about 84 milliseconds, before the force reaches zero. We stop the first-cycle measurement at this change of direction to keep the next compression separate. With Optimized, the force reaches zero and the fingertip detaches after 59 milliseconds, so the cycle ends at detachment.
 
-The blue box shows that both runs include rank two before contact, but just before impact Baseline has rank two and Optimized has reached rank three. The experiment starts from a singular posture, but the two impacts happen at different ranks, so we cannot say that singularity alone explains the smaller mass reduction.
+The lower force and shorter first cycle help explain the reduced impulse. This benefit comes with a larger tracking error. We now check the constraints and computation time.
 
-Both trials complete two laps and all Optimized QP updates pass the checks, but the mass reduction stays below the 30-percent target. The experiment runs successfully without reaching this target.
-
-## Slide 33 – Singular start: Baseline first impact
-
-We first look at how compression and release define the first impact interval, using Baseline as the reference.
-
-These four Baseline plots show the first impact. The dashed vertical line marks contact onset, and we use the mass and speed from the previous sample to calculate the pre-impact normal kinetic energy shown on the right.
-
-The speed plot shows the fingertip moving back from the wall as force and penetration decrease. After about 84 milliseconds, it starts moving into the wall again before the force reaches zero. We end the first-cycle measurement at this change of direction, so the next compression is counted separately.
-
-We use this force history to compare with the Optimized result on the next slide.
-
-## Slide 34 – Singular start: Optimized first impact
-
-We then look at Optimized to compare the force peaks and the way the first contact cycle ends.
-
-The Optimized plots use the same layout. Force and penetration reach lower peaks, and the pre-impact normal kinetic energy shown on the right is also lower: about 18.8 millijoules, compared with 26.9 for Baseline.
-
-Here, the force reaches zero and the fingertip detaches after 59 milliseconds, so the first cycle ends at detachment, before recompression. Together with the previous table, these curves show lower fingertip loads at similar entry speed, with the larger tracking error we have already discussed. We now check the constraints and computation time.
-
-## Slide 35 – Constraints and computation time
+## Slide 34 – Constraints and computation time
 
 Before drawing conclusions, we check the joint and torque limits and the computation time of the nominal trials.
 
@@ -452,7 +432,7 @@ The bottom rows separate controller time from total computation time for both Ba
 
 Slowing the simulation gives the software more time per step. On the real robot, a one-kilohertz loop must complete both computation and communication within one millisecond.
 
-## Slide 36 – Conclusions and future work
+## Slide 35 – Conclusions and future work
 
 Finally, we bring together the main results and the changes needed before testing on the real robot.
 
@@ -466,6 +446,6 @@ The final box also lists tests with measurement noise, model errors, joint frict
 
 We also need to check that the full loop meets its timing requirements on the target hardware before testing it on the Franka Emika R3.
 
-## Slide 37 – Thank you for your attention
+## Slide 36 – Thank you for your attention
 
 This concludes the presentation of our project. Thank you for your attention.
