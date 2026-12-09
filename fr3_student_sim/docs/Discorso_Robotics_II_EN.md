@@ -36,6 +36,8 @@ We start from the dynamic model of the robot. We use the standard dynamic equati
 
 The motor torque includes the contribution needed to compensate gravity, together with the inertial and Coriolis terms.
 
+In the same box, $\tau_{\mathrm{ext}}=J^T F$ shows how the contact force at the fingertip produces external torques at the joints. This relation follows from the principle of virtual work.
+
 To describe the interaction with the environment, we introduced a virtual wall located at 0.62 meters along the x-axis, with its outward normal pointing along the negative x-direction.
 
 We define penetration into the wall using the variable delta, which is positive when the fingertip is inside the wall plane. Its time derivative is the normal velocity, counted as positive when the fingertip moves further into the wall.
@@ -43,8 +45,6 @@ We define penetration into the wall using the variable delta, which is positive 
 The normal force is modeled using a unilateral spring-damper system. The elastic component depends on penetration, while the damping component is active only during compression.
 
 We take the fingertip velocity and subtract its component along the wall normal. What remains is the sliding velocity along the wall. We also introduced a smooth tangential friction component that opposes sliding along the wall. The force acts only at the fingertip; the consequences of this assumption will be discussed at the end.
-
-Finally, using the principle of virtual work, we can transform the Cartesian contact force into external joint torques through the transpose of the Jacobian.
 
 The four nominal runs use the same wall position, stiffness of 20,000 newtons per meter, damping of 15 newton seconds per meter, and friction coefficient of 0.30.
 
