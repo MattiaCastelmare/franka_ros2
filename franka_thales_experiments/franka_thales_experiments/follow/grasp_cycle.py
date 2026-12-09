@@ -27,6 +27,9 @@ class GraspCycleMixin:
                 and float(np.linalg.norm(self.palm_raw - self.grasp_palm)) <= self.grasp_still_m and self.hold_score >= self.descend_min_score)
 
     def on_grasp(self, msg):
+        # 9/12: the published scores of the last 2 s, for the new-offer rule (reoffer_needed)
+        t_g = self.now()
+        self.grasp_scores = [x for x in getattr(self, 'grasp_scores', []) if t_g - x[0] <= 2.0] + [(t_g, float(msg.score))]
         self.grasp_palm = self.palm_raw.copy() if self.palm_raw is not None else None
         p, o = msg.pose.position, msg.pose.orientation
         self.grasp = (np.array([p.x, p.y, p.z]), Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix(), self.now())
@@ -98,7 +101,28 @@ class GraspCycleMixin:
         """Angle [rad] from the target's orientation to R, the claws being symmetric."""
         return min(Rotation.from_matrix(self.R_t.T @ R).magnitude(), Rotation.from_matrix(self.R_t.T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
 
+    def reoffer_needed(self, now):
+        """9/12/2026 (bench of the lab PC): the score that asks for ONE new offer, None when the grasp goes ahead. Off with
+        reoffer_below 0; after a request the next offer is taken whatever its score (reoffer_window_s, or until a descent)."""
+        if getattr(self, 'reoffer_below', 0.0) <= 0.0:
+            return None
+        if self.reoffer_t is not None and now - self.reoffer_t <= self.reoffer_window_s:
+            return None
+        s = [v for t, v in getattr(self, 'grasp_scores', []) if now - t <= self.reoffer_score_s]
+        if not s:
+            return None
+        best = max(s)
+        return best if best < self.reoffer_below else None
+
+    def ask_reoffer(self, now, score):
+        """Back home asking the person to hold the object out another way (the bench's reoffer=1,romode=1)."""
+        self.reoffer_t, self.settle_since = now, None
+        self.get_logger().info(f'new offer asked: best grasp score {score:.2f} < {self.reoffer_below:.2f}')
+        self.say_pub.publish(String(data='Please hold it out to me another way.'))
+        self.set_phase('RETURN', f'low grasp score {score:.2f}: offer it another way')
+
     def start_descend(self, R):
+        self.reoffer_t = None   # 9/12: a descent ends the new-offer request (the next delivery decides again)
         axis = R[:, 2]  # down the approach, the tool axis
         if getattr(self, 'pad_track', False):
             # 1/12: the pad on the object the D405 sees now, not on the palm offset of the commit (utils/grasp_commit.d405_pad)

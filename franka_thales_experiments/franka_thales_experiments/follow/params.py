@@ -415,6 +415,14 @@ class ParamsMixin:
         self.give_leave, self.give_palm0 = float(par('give_leave_m')), None
         self.give_goal_p, self.give_peak, self.give_pull_t, self.give_still_t = None, 0.0, None, None
         self.grasp_settle_s = float(par('grasp_settle_s'))    # hand still and arm over it this long before going down
+        # 9/12/2026 (bench of the lab PC, the evaluator chosen: gq5d5, gq5_cw 3, ONE new offer when the first offer's score is under
+        # 0.35, the robot then always goes down: 7.8 % new offers, 86.8 % held, 3.1 % hand contacts on the 6 sets). reoffer_below > 0:
+        # ready to go down but the best published grasp score of the last reoffer_score_s under it -> 'offer it another way', back
+        # home; the next offer is taken whatever its score (for reoffer_window_s, or until a descent starts). 0 = off (as before).
+        self.reoffer_below = float(par('reoffer_below', 0.0))
+        self.reoffer_window_s = float(par('reoffer_window_s', 60.0))
+        self.reoffer_score_s = float(par('reoffer_score_s', 0.5))
+        self.reoffer_t, self.grasp_scores = None, []
         self.grasp_xy = float(par('grasp_align_m'))
         self.grasp_align_deg = float(par('grasp_align_deg'))  # 9/11 lab: 8 -> 12, 'turning to its heading' held 16 of the waits
         # 1/12 (5e: 'turning to its heading' 66 % of the waits before a descent): the descent may start with the wrist this far

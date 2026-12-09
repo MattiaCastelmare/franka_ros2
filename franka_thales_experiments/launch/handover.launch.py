@@ -83,7 +83,9 @@ def _launch_setup(context):
                             arguments=['--ros-args', *arg('follower_args').split()] if arg('follower_args').strip() else []))
         actions.append(Node(package='franka_thales_experiments', executable='handover_manager', name='handover_manager', additional_env=SOLVER_ENV,
                             output='screen', parameters=[{'use_sim_time': sim_time, 'grasp_enabled': arg('behavior') == 'grasp'}],
-                            arguments=['--ros-args', *arg('exec_args').split()] if arg('exec_args').strip() else []))
+                            # 9/12: also BRAIN_ARGS from the environment (config/grasp_lab_9dic.sh: the new-offer rule), as in the twin
+                            arguments=(['--ros-args', *arg('exec_args').split(), *os.environ.get('BRAIN_ARGS', '').split()]
+                                       if (arg('exec_args').strip() or os.environ.get('BRAIN_ARGS', '').strip()) else [])))
 
     # the perception configs (camera_extrinsics.yaml, hand_tracking.yaml) are in 'base': the FR3 URDF's own root (base -> fr3_link0),
     # published by the driver's robot_state_publisher (the KUKA needed a base_link -> base here)

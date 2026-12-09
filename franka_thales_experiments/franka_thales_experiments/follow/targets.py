@@ -556,6 +556,10 @@ class TargetMixin:
             if self.grasp_on:
                 self.search_talk(now)   # 20/11: what the robot is doing over the object, said to the operator
             if self.grasp_on and self.ready_to_descend(now, p):
+                low = self.reoffer_needed(now)   # 9/12: one new offer under reoffer_below (off by default)
+                if low is not None:
+                    self.ask_reoffer(now, low)
+                    return home_p, home_R
                 self.start_descend(R)
             return p, R
         if self.phase in ('DESCEND', 'PUSH', 'GRIP'):

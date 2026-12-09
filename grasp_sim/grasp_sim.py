@@ -272,6 +272,11 @@ class GraspSim(Node):
                         offers.append((mode, side))
             self.plan, self.offer_plan = plan, offers
         self.offer_pub = self.create_publisher(String, '/grasp_sim/offer', 10)
+        # 9/12/2026: the KUKA-like brain waits for a new command after every grasp ('gripper re-armed: waiting for a new command',
+        # as in the lab, where the operator says "Kuka, grasp" for each object). GRASP_SIM_CMD_EACH_OFFER=1: the person says
+        # 'grasp' (/handover/command) at every new offer, so the trials after the first are not left at HOME.
+        self.cmd_each_offer = os.environ.get('GRASP_SIM_CMD_EACH_OFFER', '0') == '1'
+        self.cmd_pub = self.create_publisher(String, '/handover/command', 10) if self.cmd_each_offer else None
         # 2/12: the world's choice of the hand (the left one mirrored): the perception follows it
         self.create_subscription(String, '/grasp_sim/offer', self.on_world_offer, 10)
         self.out_dir = os.path.join(os.environ.get('GRASP_SIM_OUT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.hand_tmp', 'grasp_sim'),
@@ -905,6 +910,11 @@ class GraspSim(Node):
     def posture(self):
         return scene.hand_posture(self.trial['object']) if self.trial else 'cup'
 
+    def _say_grasp(self):
+        """GRASP_SIM_CMD_EACH_OFFER: the operator's 'grasp' command for the new offer (see __init__)."""
+        if self.cmd_pub is not None:
+            self.cmd_pub.publish(String(data='grasp'))
+
     def set_state(self, state):
         self.state, self.state_t = state, self.now()
 
@@ -951,6 +961,7 @@ class GraspSim(Node):
                     self._pending_offer = msg_
                 else:
                     self.offer_pub.publish(msg_)
+                    self._say_grasp()
         if self.orient == 'grid':
             k = sum(1 for r in self.results if r['object'] == name)
             yaw, tilt = ORIENT_GRID[k % len(ORIENT_GRID)]
@@ -1074,6 +1085,7 @@ class GraspSim(Node):
             if getattr(self, '_pending_offer', None) is not None:   # GRASP_SIM_OFFER_AT_TAKE: now the person switches hands
                 self.offer_pub.publish(self._pending_offer)
                 self._pending_offer = None
+                self._say_grasp()
             self.set_state('TAKE')
         elif self.state == 'TAKE' and elapsed >= TAKE_S:
             self.move(np.array(tr['give']), COME_S)

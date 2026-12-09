@@ -165,6 +165,10 @@ class RLPoseNode(HP.PriorPoseNode):
         RL.CONTEXT_CPU_MAX = int(par('context_cpu_max', 6000))  # context on the CPU (KD-tree) on <= this many points; 0: GPU
         self.finger_cut = bool(par('finger_cut', True))  # object pixels on the finger bones go to the context (4/11)
         RL.FP16 = bool(par('fp16', True))  # evaluator 5 in half precision on the GPU (4/11: 5.7 vs 9.2 ms per call)
+        # 9/12/2026 (bench of the lab PC: gq5d5, alpha 3, one new offer under 0.35 -> 86.8 % held, 3.1 % hand contacts on the 6 sets):
+        # gq5_cw = alpha in the evaluator's score P(held) x (1 - P(contact))^alpha; 1 = the score as trained (as before). Set before
+        # the evaluator and its CUDA graphs are built: the graphs capture the exponent.
+        RL.CW = float(par('gq5_cw', 1.0))
         # evaluator 5 (gq5_dir: gq5_0.pt ... ensemble with explicit grasp features, .hand_tmp/rl_grasp/gq5.py; training: chosen
         # grasp held 59.7 % against 55.6 % for evaluator 4, scoreboard +8-40 points); used instead of gq_path when given
         gq5_dir = str(par('gq5_dir', os.path.join(MODELS, 'gq5d')))
@@ -178,6 +182,10 @@ class RLPoseNode(HP.PriorPoseNode):
             self.gq5_dev = dev
         # gq5_trt: the ensemble as one TensorRT FP16 engine (gq5.onnx in that directory, the .plan built once per GPU), 4/11
         gq5_trt = str(par('gq5_trt', os.path.join(MODELS, 'gq5d_trt')))
+        if gq5_trt and RL.CW != 1.0 and os.path.exists(os.path.join(gq5_trt, 'gq5.onnx')):
+            # the TensorRT engine returns the combined score of the trained ensemble: it cannot apply gq5_cw
+            self.get_logger().warn(f'gq5_cw {RL.CW:g}: the TensorRT engine ignores it, the torch ensemble is used ({gq5_dir})')
+            gq5_trt = ''
         if gq5_trt and os.path.exists(os.path.join(gq5_trt, 'gq5.onnx')) and torch.cuda.is_available():
             prof = {'pts': ((1, 256, 4), (128, 256, 4), (512, 256, 4)), 'width': ((1,), (128,), (512,)),
                     'feat': ((1, 21), (128, 21), (512, 21))}
