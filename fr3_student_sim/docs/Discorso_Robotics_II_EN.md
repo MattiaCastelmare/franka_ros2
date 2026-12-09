@@ -388,17 +388,17 @@ We apply the correction offline to check its accuracy, but it uses only current 
 
 ## Slide 30 – Circular tracking from a singular posture
 
-We now test circular tracking from a posture where the translational Jacobian has rank two. At this posture, the robot cannot independently control all three Cartesian directions, so we must adapt the tracking inverse and the null-space projector.
+We now test circular tracking from a posture where the translational Jacobian has rank two. At this posture, the robot cannot independently control all three Cartesian directions, so we first select the directions that the tracking task can use.
 
-First, singular value decomposition, or SVD, identifies the Cartesian directions we can use. We keep singular values greater than 0.005 times the largest one, which excludes directions that are unavailable or too weak. Their number gives the numerical rank, and the corresponding directions form the matrix U-r. Its transpose projects the Jacobian and the requested tracking acceleration into the reduced task.
+The top block uses singular value decomposition, or SVD. We keep singular values greater than 0.005 times the largest one and exclude the weaker directions. Their number gives the numerical rank. The matrix U-r contains the directions we keep, and its transpose projects the Jacobian and the requested acceleration into the reduced task.
 
-Within this task, an ordinary pseudoinverse still divides by the retained singular values. A small value can therefore require a large joint acceleration to produce the requested fingertip acceleration. We use damped least squares, or DLS, with lambda equal to 0.005 to limit this amplification, accepting some tracking error. Baseline uses standard DLS, while Optimized uses inertia-weighted DLS.
+The middle block then computes the tracking acceleration using the pseudoinverse of this reduced Jacobian. Only the retained singular values are inverted. Baseline selects the solution with the smallest joint-acceleration norm, while Optimized uses the inertia-weighted pseudoinverse and minimizes the corresponding cost with M. Both solutions satisfy the acceleration request in the retained directions.
 
-For the secondary terms, the goal is to select joint motions that leave the retained task unchanged. We use undamped pseudoinverses here because a damped projector would let these terms interfere with tracking. The inverse singular values cancel in the projector, so we can build it directly from the SVD bases without dividing by small values. This protects the retained task directions, while secondary motion can still affect the discarded ones.
+The bottom block constructs the null-space projectors from the same pseudoinverses. Their role is to keep posture feedback, joint damping and mass reduction from changing the retained task. The inverse singular values cancel in the projector, so it is calculated directly from the SVD bases. Secondary motion can still affect directions that we discard, and the selected subspace can change when a singular value crosses the threshold.
 
-In Optimized, the resulting acceleration preference is passed to the QP, whose tracking cost still uses the full Cartesian task. Effective mass is also calculated using the full physical Jacobian and the wall normal.
+Optimized passes the resulting acceleration preference to the QP, whose tracking cost still uses the full Cartesian task. Effective mass is also calculated using the full physical Jacobian and the wall normal.
 
-At an exact rank loss, force components in the null space of the transposed Jacobian cannot be reconstructed. The three-component force estimates shown earlier concern the nominal full-rank trials.
+At an exact rank loss, some force components cannot be reconstructed from joint torques. The force estimates shown earlier concern the nominal full-rank trials.
 
 ## Slide 31 – Simulation replay from a singular posture
 

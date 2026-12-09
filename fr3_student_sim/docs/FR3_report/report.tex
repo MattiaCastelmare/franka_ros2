@@ -1620,39 +1620,33 @@ $\boldsymbol{U}$. The reduced task is
 \end{equation}
 
 \subsection{Baseline controller}
-The baseline computes the tracking acceleration by damped least squares
-(DLS) with damping factor $\lambda=0.005$. The objective trades Cartesian
-tracking accuracy for smaller joint accelerations:
+The baseline uses the pseudoinverse of the reduced Jacobian. Inverting
+only the retained singular values gives the minimum-norm solution of
 \begin{equation}
-    \min_{\boldsymbol{u}}\;
-    \tfrac12\|\boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{u}
-               -\ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\|_2^2
-    +\tfrac{\lambda^2}{2}\|\boldsymbol{u}\|_2^2.
+    \min_{\boldsymbol{u}\in\mathbb{R}^7}\;
+    \tfrac12\|\boldsymbol{u}\|_2^2
+    \quad\text{subject to}\quad
+    \boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{u}
+    =\ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t).
     \label{eq:singular_baseline_ls}
 \end{equation}
-The DLS solution uses the matrix
-\begin{equation}
-    \boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
-      =\boldsymbol{J}_r^T(\boldsymbol{q})
-       \left[
-           \boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{J}_r^T(\boldsymbol{q})
-           +\lambda^2\boldsymbol{I}_r
-       \right]^{-1}.
-    \label{eq:singular_baseline_inverse}
-\end{equation}
-The posture and damping terms use the pseudoinverse of the reduced
-Jacobian to form the null-space projector
+The tracking solution is
+$\boldsymbol{J}_r^{\#}(\boldsymbol{q})
+\ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)$.
+The posture and damping terms use the corresponding null-space projector
 \begin{equation}
     \boldsymbol{N}_{B,r}(\boldsymbol{q})
     =\boldsymbol{I}_7
      -\boldsymbol{J}_r^{\#}(\boldsymbol{q})\boldsymbol{J}_r(\boldsymbol{q}).
+    \label{eq:singular_baseline_projector}
 \end{equation}
-
-The joint acceleration and desired motor torque are then
+Since $\boldsymbol{J}_r\boldsymbol{N}_{B,r}=\boldsymbol{0}$,
+the secondary terms leave the retained acceleration task unchanged.
+The complete baseline law is
 \begin{equation}
     \boxed{\begin{aligned}
         \boldsymbol{u}_B(\boldsymbol{q},\dot{\boldsymbol{q}},t)
-        &=\boldsymbol{J}_{r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
+        &=\boldsymbol{J}_r^{\#}(\boldsymbol{q})
           \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\\
         &\quad+\boldsymbol{N}_{B,r}(\boldsymbol{q})
               \bigl[k_{q,B}(\boldsymbol{q}_0-\boldsymbol{q})
@@ -1665,24 +1659,20 @@ The joint acceleration and desired motor torque are then
 \end{equation}
 
 \subsection{Optimized controller}
-The optimized controller replaces the acceleration penalty in
-equation~\eqref{eq:singular_baseline_ls} with
-$\tfrac{\lambda^2}{2}\boldsymbol{u}^T\boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}$.
-The resulting inertia-weighted DLS matrix is
+The optimized tracking term is the solution of the inertia-weighted
+minimum-norm problem
 \begin{equation}
-    \begin{aligned}
-    \boldsymbol{J}_{M,r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
-      &={}\boldsymbol{M}^{-1}(\boldsymbol{q})\boldsymbol{J}_r^T(\boldsymbol{q})\\
-      &\quad\cdot\left[
-          \boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{M}^{-1}(\boldsymbol{q})
-          \boldsymbol{J}_r^T(\boldsymbol{q})+\lambda^2\boldsymbol{I}_r
-      \right]^{-1}.
-    \end{aligned}
+    \min_{\boldsymbol{u}\in\mathbb{R}^7}\;
+    \tfrac12\boldsymbol{u}^T\boldsymbol{M}(\boldsymbol{q})\boldsymbol{u}
+    \quad\text{subject to}\quad
+    \boldsymbol{J}_r(\boldsymbol{q})\boldsymbol{u}
+    =\ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t).
     \label{eq:singular_weighted_inverse}
 \end{equation}
-The projector uses the inertia-weighted pseudoinverse
+Its solution uses the inertia-weighted pseudoinverse
 $\boldsymbol{J}_{M,r}^{\#}(\boldsymbol{q})$ of the reduced Jacobian,
-with metric $\boldsymbol{M}(\boldsymbol{q})$,
+with metric $\boldsymbol{M}(\boldsymbol{q})$.
+The corresponding projector is
 \begin{equation}
     \boldsymbol{N}_{M,r}(\boldsymbol{q})
       =\boldsymbol{I}_7
@@ -1698,7 +1688,7 @@ and the wall normal. The preferred acceleration is
 \begin{equation}
     \boxed{\begin{aligned}
         \boldsymbol{u}_{\mathrm{pref}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
-        ={}&\boldsymbol{J}_{M,r,\lambda}^{\mathrm{DLS}}(\boldsymbol{q})
+        ={}&\boldsymbol{J}_{M,r}^{\#}(\boldsymbol{q})
             \ddot{\boldsymbol{x}}_r(\boldsymbol{q},\dot{\boldsymbol{q}},t)\\
            &-k_{\mathrm{ns}}\boldsymbol{N}_{M,r}(\boldsymbol{q})\dot{\boldsymbol{q}}\\
            &-\alpha(t)k_m\boldsymbol{M}^{-1}(\boldsymbol{q})
@@ -1707,6 +1697,13 @@ and the wall normal. The preferred acceleration is
     \end{aligned}}
     \label{eq:singular_optimized_preference}
 \end{equation}
+Both tracking terms satisfy the reduced acceleration task, while their
+secondary terms remain in its null space. The SVD threshold controls
+which Cartesian directions are retained; near the threshold, inverse
+gains can still be large and the selected subspace can change when a singular value crosses the threshold.
+The null-space projector is computed directly from the SVD bases,
+without divisions by the retained singular values.
+
 This preference is supplied to the QP in equation~\eqref{eq:optimized_qp},
 whose Cartesian tracking term uses the full Jacobian $\boldsymbol{J}(\boldsymbol{q})$.
 The selected acceleration $\boldsymbol{u}_{Q,k}$ determines the desired
