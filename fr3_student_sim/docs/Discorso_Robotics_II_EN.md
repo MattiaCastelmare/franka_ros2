@@ -92,11 +92,11 @@ The Baseline controller does not include any term designed to reduce the effecti
 
 Optimized keeps the same fingertip tracking objective as Baseline. It uses the extra freedom in the joints to look for postures with a lower effective mass along the wall normal.
 
-To read the first box, imagine applying a one-newton force to the fingertip along the wall normal $n$. The vector $h=J^T n$ gives the torque that this force produces at each of the seven joints. The vector $\xi=M^{-1}h$ gives the joint accelerations contributed by those torques. Their scalar product, $h^T\xi$, is the inverse of the effective mass we defined on slide 5.
+For a one-newton force along the wall normal, $h=J^T n$ gives the joint torques. We then multiply by $M^{-1}$ to obtain $\xi$, the joint accelerations produced by those torques. Their scalar product, $h^T\xi$, is the inverse of the effective mass we defined on slide 5.
 
 We then ask how the effective mass changes when we make a small change to each joint angle. A change in posture affects both the inertia matrix $M$ and the way the contact force maps to joint torques through $h$. The first term in brackets shows how the change in $M$ affects the effective mass. The second shows how the change in $h$ affects it. The seven derivatives form the gradient, which we calculate analytically at each control step. The negative gradient indicates the direction in which the effective mass decreases locally.
 
-The middle box shows how we preserve fingertip tracking. The inertia-weighted projector $N_M$ lets us keep the part of a joint acceleration that leaves the fingertip acceleration unchanged, as shown by $JN_M=0$. The mass-gradient correction starts as a torque. We project it with $N_M^T$ and use $M^{-1}$ to turn it into a joint acceleration. The second identity, $JM^{-1}N_M^T=0$, shows that this correction also preserves the fingertip acceleration in the nominal model.
+The middle box shows how we preserve fingertip tracking. The inertia-weighted projector $N_M$ lets us keep the part of a joint acceleration that leaves the fingertip acceleration unchanged, as shown by $JN_M=0$. The mass-gradient correction starts as a torque. We project it with $N_M^T$ and use $M^{-1}$ to turn it into a joint acceleration. The second identity, $JM^{-1}N_M^T=0$, shows that the projected torque has zero contribution to the fingertip acceleration in the nominal model.
 
 The last box builds the preferred acceleration $u_{\mathrm{pref}}$ for the seven joints by adding three terms.
 
@@ -106,7 +106,7 @@ The second term is for damping. We use $N_M\dot q$ to pick out the part of the j
 
 The third term is for reducing effective mass. We start with the torque $-k_m\nabla_q m_n$. The minus sign selects the direction opposite to the gradient, and $k_m$ sets the strength of the correction. We project this torque with $N_M^T$ to preserve the nominal fingertip acceleration, then use $M^{-1}$ to turn it into joint acceleration. The factor $\alpha(t)$ brings in this term gradually over the first 100 milliseconds.
 
-The sum is the acceleration we would like the joints to follow. On the next slide, the QP uses it as a reference while enforcing the joint and torque limits.
+The sum is the acceleration we would like the joints to follow. On the next slide, the QP uses this acceleration as a reference while enforcing the joint and torque limits.
 
 ## Slide 9 – Optimized control: quadratic program
 
@@ -124,7 +124,7 @@ We assigned a weight of 1000 to Cartesian tracking in order to give it more impo
 
 It is important to point out that the QP does not directly minimize the effective mass. Instead, mass reduction is promoted indirectly through the preferred acceleration.
 
-The acceleration bounds come from the joint position, velocity and stopping-distance conditions shown next. We also check torque limits for both the command passed to the simulation interface and the total motor torque, which includes gravity.
+The QP also enforces joint acceleration and torque limits.
 
 The problem is strictly convex and has a unique minimizer whenever a feasible solution exists. To solve it, we use OSQP, a numerical solver for convex quadratic programs.
 
