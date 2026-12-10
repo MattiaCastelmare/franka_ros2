@@ -6,7 +6,10 @@ import sys, json, rosbag2_py, numpy as np
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 from scipy.spatial.transform import Rotation as Rot
-r = rosbag2_py.SequentialCompressionReader(); r.open(rosbag2_py.StorageOptions(uri=sys.argv[1], storage_id=''), rosbag2_py.ConverterOptions('', ''))
+try:
+    r = rosbag2_py.SequentialCompressionReader(); r.open(rosbag2_py.StorageOptions(uri=sys.argv[1], storage_id=''), rosbag2_py.ConverterOptions('', ''))
+except ValueError:   # a plain bag (10/12: the light bags of the parallel twins)
+    r = rosbag2_py.SequentialReader(); r.open(rosbag2_py.StorageOptions(uri=sys.argv[1], storage_id=''), rosbag2_py.ConverterOptions('', ''))
 T = {t.name: t.type for t in r.get_all_topics_and_types()}
 r.set_filter(rosbag2_py.StorageFilter(topics=['/tf', '/grasp_sim/offer', '/handover/grasp_pose']))
 obj, side, out = None, None, {}

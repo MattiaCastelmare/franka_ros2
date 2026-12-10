@@ -5,8 +5,7 @@ import re
 import subprocess
 import sys
 
-import os
-S = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'punteggio.sh')
+S = '/tmp/claude-1000/s/133849895308/punteggio.sh'
 # metric: (regex on the punteggio output, True when higher is better)
 M = {'held %': (r'held \d+/\d+ \((\d+) %\)', True),
      'contact %': (r'contact \(bench: < 5 mm\) \d+ \((\d+) %\)', False),

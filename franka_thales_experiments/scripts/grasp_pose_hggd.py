@@ -516,6 +516,9 @@ class GraspPoseNode(Node):
         # 10/12/2026 (the user: "use the tracker for the thumb and the fingers, the D405 to confirm"): the main camera tracker's 21
         # hand points (HandTrackingRaw.hand_points, base frame), checked with skeleton_clear beside the D405's own skeleton
         self.d455_gap = float(par('d455_skeleton_gap_m', 0.0))   # 0 = off
+        self.reach_wrist = float(par('reach_wrist_m', 0.0))   # 10/12 v33: wrists beyond this from the shoulder rank lower; 0 = off
+        self.hand_far = float(par('hand_far_m', 0.0))
+        self.thumb_gap = float(par('thumb_gap_m', 0.0))   # 10/12 v34: the D455 thumb vs the hand's body and link 7; 0 = off   # 10/12 v33: candidates nearer the D455 skeleton rank lower (ranking only); 0 = off
         self._raw21 = None
         if self.d455_gap > 0.0:
             from franka_thales_msgs.msg import HandTrackingRaw as _HTR
@@ -916,6 +919,15 @@ class GraspPoseNode(Node):
             dv = co[None, :] - np.asarray(g['t'])
             yax = np.asarray(g['R'])[:, :, 1]
             perp = dv - np.sum(dv * yax, axis=1)[:, None] * yax
+            # 10/12/2026 v33 (closings on the edge: twin failures at 0.93-1.0 of the object's half size off its centre, held
+            # grasps 0.73): on an elongated object (screwdriver, pen, hammer, bottle) the position ALONG it is free (the KUKA takes
+            # the far end, away from the fist): only the offset across its main axis counts
+            op = points[region][::max(1, int(region.sum()) // 800)]
+            if len(op) > 20:
+                ev, evec = np.linalg.eigh(np.cov((op - co).T))
+                if ev[-1] > 4.0 * max(ev[-2], 1e-9):
+                    a = evec[:, -1]
+                    perp = perp - np.sum(perp * a, axis=1)[:, None] * a
             dist = np.linalg.norm(perp, axis=1)
             g['score'] = np.asarray(g['score']) * np.clip(1.0 - self.centroid_pref * dist / 0.03, 0.05, 1.0)
         if g is not None and self.rot_pref > 0.0 and len(g['score']):
@@ -1206,6 +1218,53 @@ class GraspPoseNode(Node):
             self.stats['collision'] += 1
             return
 
+        # 10/12/2026 v34 (v33's HAND FORCE log: the person's THUMB hit the Franka Hand's body (pb_f_thumb_2 - fr3_hand, 9x) and link 7
+        # (pb_f_thumb_0 - fr3_link7, 6x), the gripper's fingers only 4x): the thumb's 4 D455 points (1-4) against the hand's body
+        # box and link 7 (a 5 cm cylinder 13-25 cm back along the approach), thumb_gap_m of margin; kept only if a candidate survives
+        tg = getattr(self, 'thumb_gap', 0.0)
+        r21t = getattr(self, '_raw21', None)
+        if tg > 0.0 and r21t is not None and abs(r21t[0] - stamp(depth_msg)) <= 0.3:
+            th = r21t[1][1:5]
+            th = th[np.isfinite(th).all(1)]
+            ix = np.flatnonzero(ok)
+            if len(th) and len(ix):
+                x_, y_ = axes[ix, :, 0], axes[ix, :, 1]
+                z_ = np.cross(x_, y_)
+                hit = np.zeros(len(ix), bool)
+                for P in th:
+                    q = P[None] - tips[ix]
+                    a, b, c = -(q * x_).sum(1), (q * y_).sum(1), (q * z_).sum(1)   # a: behind the tips along the approach
+                    body = ((a > -HAND_BOX_X[1] - tg) & (a < -HAND_BOX_X[0] + tg) & (np.abs(b) < HAND_BOX_Y[1] + tg)
+                            & (np.abs(c) < HAND_BOX_Z[1] + tg))
+                    l7 = (a > 0.12) & (a < 0.26) & (np.hypot(b, c) < 0.05 + tg)
+                    hit |= body | l7
+                if (~hit).any():
+                    ok[ix[hit]] = False
+                    self.stats['thumb on the hand body'] = self.stats.get('thumb on the hand body', 0) + int(hit.sum())
+        # 10/12/2026 v33 (the remaining hand contacts: fist-held screwdriver / pen / hammer closed 0-5 mm from the fingers though
+        # every gap rule passed): ranking only (the published score stays the evaluator's), the gripper's open fingers within
+        # hand_far_m of the D455 skeleton (the tracker's 21 points, the thumb included) rank lower, linearly
+        hf = getattr(self, 'hand_far', 0.0)
+        r21 = getattr(self, '_raw21', None)
+        if hf > 0.0 and r21 is not None and abs(r21[0] - stamp(depth_msg)) <= 0.3:
+            kp = r21[1][np.isfinite(r21[1]).all(1)]
+            ix = np.flatnonzero(ok)
+            if len(kp) and len(ix):
+                wo = np.maximum(g['width'][ix], self.check_open_w)
+                F = np.stack([tips[ix] + sd * 0.5 * wo[:, None] * axes[ix, :, 1] - f * self.finger_out * axes[ix, :, 0]
+                              for sd in (-1.0, 1.0) for f in (0.0, 0.5, 1.0)], 1)
+                dk = np.linalg.norm(F[:, :, None, :] - kp[None, None], axis=3).min((1, 2))
+                scores = np.asarray(scores, float).copy()
+                scores[ix] = scores[ix] * np.clip(dk / hf, 0.2, 1.0)
+        # 10/12/2026 v33 (the can: 4/4 'no grasp', held 73-77 cm from the base, the TCP 6 cm short of a top grasp): ranking only,
+        # the grasps whose wrist (21 cm back along the approach) is beyond the FR3's comfortable reach from the shoulder rank lower
+        rw = getattr(self, 'reach_wrist', 0.0)
+        if rw > 0.0:
+            ix = np.flatnonzero(ok)
+            wr = tips[ix] - 0.21 * axes[ix, :, 0] - np.array([0.0, 0.0, 0.333])
+            dw = np.linalg.norm(wr, axis=1)
+            scores = np.asarray(scores, float).copy()
+            scores[ix] = scores[ix] * np.clip((rw + 0.08 - dw) / 0.08, 0.2, 1.0)
         # best score, but keep the previous grasp while it is still close and good enough
         idx = np.where(ok)[0]
         best = idx[np.argmax(scores[idx])]

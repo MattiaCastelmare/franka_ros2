@@ -425,6 +425,9 @@ hand_lateral_tol_m: 0.0           # 10/12 17:20 lean FR3 brain; was 0.008       
 grasp_descend_refine: false      # 10/12 17:20 lean FR3 brain; was true       # 10/12 (cube on its corners: the heading frozen at the descent's start, 32 deg off; the later grasps 7 deg): on the way down the heading follows the newest grasps on the same spot
 grasp_standoff_tol_m: 0.0        # 10/12 (the user): the descent only with the REAL TCP at the standoff (pregrasp_m back along the approach) within this ...
 grasp_standoff_deg: 10.0         # ... and turned within this; 0 m = off (as before: the target within grasp_align_m and grasp_descend_align_deg)
+grasp_standoff_goal: false       # 10/12: with a fresh grasp the follow's goal is its standoff (pregrasp_m back along the approach), as the bench's executor
+grasp_standoff_wait_s: 0.0       # 10/12: > 0: the standoff gate the only blocker this long -> descend anyway
+grasp_standoff_reach_m: 0.0      # 10/12: > 0: the standoff shortened (to 4 cm) while farther than this from the FR3 shoulder
 grip_pinch_n: 0.0                # 10/12 (diag A: the hand closed on the thumb, 117-1154 N): more external force than this in the first grip_pinch_s of the closing -> open, back up, again; 0 = off
 grip_pinch_s: 0.6
 grasp_fast_score: 0.0            # 10/12 (the user: high-confidence grasps are good grasps): a grasp scored >= this (median of the last 0.5 s) descends at once ...

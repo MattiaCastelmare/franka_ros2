@@ -1183,7 +1183,13 @@ class World(Node):
             b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
             if (b1 in self.robot_bodies and b2 in hands) or (b2 in self.robot_bodies and b1 in hands):
                 mujoco.mj_contactForce(m, d, i, f6)
-                worst = max(worst, float(fnorm(f6[:3])))
+                fc = float(fnorm(f6[:3]))
+                if fc > worst:
+                    worst, who = fc, (m.body(b1).name, m.body(b2).name)
+        if worst > 50.0 and d.time - getattr(self, 'hf_log_t', -1.0) > 0.5:
+            # 10/12 v31 (ball held 4.5 cm from the hand, 1818 N): which robot body hit which person body
+            self.hf_log_t = d.time
+            self.get_logger().info(f'HAND FORCE {worst:.0f} N: {who[0]} - {who[1]}')
         self.hand_force_max = max(self.hand_force_max, worst)
         self.hand_force_now = worst
         self.force_n = getattr(self, 'force_n', 0) + 1

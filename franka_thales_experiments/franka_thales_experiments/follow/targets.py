@@ -346,6 +346,17 @@ class TargetMixin:
         c, s_ = np.cos(cur), np.sin(cur)
         return np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]]) @ R_view
 
+    def standoff_point(self, p, R):
+        """10/12 v32: the standoff pregrasp_m back along the approach, shortened (down to 4 cm) when that point is beyond the FR3's
+        comfortable reach from the shoulder (v31: the can held 75-77 cm from the base, the standoff 12 cm further: never reached)."""
+        d = self.pregrasp_m
+        sh = np.array([0.0, 0.0, 0.333])
+        rmax = float(getattr(self, 'standoff_reach_m', 0.0))
+        if rmax > 0.0:
+            while d > 0.04 and float(np.linalg.norm(p - d * R[:, 2] - sh)) > rmax:
+                d -= 0.01
+        return p - d * R[:, 2]
+
     def follow_goal(self, now):
         p, R_view = self.view_goal()
         # In a plain follow the gripper never turns to a grasp: only the position with the standoff.
@@ -358,6 +369,11 @@ class TargetMixin:
             # keeps its heading.
             pv = self.decision_velocity()   # 1/12: W75 with decision_velocity_w75
             slow = pv is None or float(np.linalg.norm(pv)) < self.turn_speed
+            if getattr(self, 'standoff_goal', False) and c is not None and self.gc.t_commit is not None:
+                # 10/12 v31: the committed grasp (moved with the palm, no jumps between candidates: v30's standoff jumped with each new
+                # grasp, 701 waits 'turning', 24 % no grasp) -> its standoff pose is the follow's goal
+                Rv = c[1] if getattr(self, 'grasp_cam_locked', False) else self.camera_away(R_view, c[1], c[0])
+                return self.standoff_point(c[0], Rv), Rv
             if c is not None and self.gc.t_commit is not None and now - self.gc.t_commit >= self.turn_stable and slow:
                 # 27/11 (lab 165126: the wrist turned -130 deg before the descent, +50 was the same grasp): of the two symmetric
                 # headings the one nearer the follow's own (R_view), not the present one (the turn crept after the grasps' headings)
@@ -365,6 +381,12 @@ class TargetMixin:
             return p, R_view
         if self.grasp_fresh(now):
             R = self.grasp[1]
+            if getattr(self, 'standoff_goal', False):
+                # 10/12/2026 18:25 (the bench's executor: the gripper at the standoff, pregrasp_m back along the grasp's approach, then
+                # straight in; the twin followed the palm with the view offset and came down off the axis: 14-18 % hand contacts vs the
+                # bench's 3 %, the can's rim): with a fresh grasp the follow's goal IS the standoff pose, oriented as the grasp
+                Rv = R if getattr(self, 'grasp_cam_locked', False) else self.camera_away(R_view, R, self.grasp[0])
+                return self.standoff_point(self.grasp[0], Rv), Rv
             # heading of the claws only near the pregrasp (the wrist turns once, at the end, not while following)
             if np.linalg.norm(p - self.p_t) > self.align_m:
                 return p, R_view

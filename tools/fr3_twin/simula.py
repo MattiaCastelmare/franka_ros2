@@ -103,8 +103,12 @@ BAG_TOPICS = ['/handover/grasp_phase', '/handover/hand_state', '/handover/grasp_
               '/grasp_sim/hand_actual', '/grasp_sim/hand_force', '/grasp_sim/gripper', '/grasp_sim/reflex',
               '/franka_robot_state_broadcaster/external_wrench_in_base_frame', '/NS_1/franka/joint_states', '/NS_1/joint_states',
               '/camera/camera/color/camera_info', '/d405/d405/color/camera_info', '/handover/command', '/rosout']
+if e('BAG_FRAMI', '0') == '1':   # 10/12 evening: the grasp node's inputs too, for prova_prese.sh (the grasp rules replayed offline)
+    BAG_TOPICS += ['/d405/d405/color/image_raw', '/d405/d405/aligned_depth_to_color/image_raw', '/d405/d405/aligned_depth_to_color/camera_info',
+                   '/handover/hand_tracking_raw', '/handover/hand_tracking_filtered', '/handover/distance', '/handover/grasp_extent',
+                   '/handover/grasp_rejected', '/camera/camera/aligned_depth_to_color/camera_info']
 BAG_SEL = ("-a --compression-mode message --compression-format zstd -x '.*(image_raw|object_mask|depth|points|compressed).*'"
-           if e('BAG_TUTTO', '0') == '1' else ' '.join(BAG_TOPICS))
+           if e('BAG_TUTTO', '0') == '1' else ('--compression-mode message --compression-format zstd ' if e('BAG_FRAMI', '0') == '1' else '') + ' '.join(BAG_TOPICS))
 if e('BAG', '0') == '1':
     bagger = subprocess.Popen(['docker', 'exec', '-e', f'ROS_DOMAIN_ID={DOMAIN}', '-e', 'ROS_LOCALHOST_ONLY=1', NAME, 'bash', '-lc',
                                'source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && cd /ros2_ws/src/risultati && '

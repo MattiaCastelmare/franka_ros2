@@ -34,7 +34,10 @@ class FrankaHandMixin:
         self.touch_high = float(par('hand_touch_high_m'))
         self.lateral_tol = float(par('hand_lateral_tol_m'))
         self.descend_refine = bool(par('grasp_descend_refine'))
-        self.standoff_tol, self.standoff_deg = float(par('grasp_standoff_tol_m')), float(par('grasp_standoff_deg'))   # 10/12: the real TCP at the standoff before the descent
+        self.standoff_tol, self.standoff_deg = float(par('grasp_standoff_tol_m')), float(par('grasp_standoff_deg'))
+        self.standoff_goal = bool(par('grasp_standoff_goal'))
+        self.standoff_wait = float(par('grasp_standoff_wait_s'))
+        self.standoff_reach_m = float(par('grasp_standoff_reach_m'))   # 10/12 v32: 0 = off   # 10/12 v31: at most this long held at the standoff gate     # 10/12: with a fresh grasp the follow goes to its standoff pose   # 10/12: the real TCP at the standoff before the descent
         self.grip_pinch_n, self.grip_pinch_s = float(par('grip_pinch_n')), float(par('grip_pinch_s'))   # 10/12: a closing on the hand opens again
         self.fast_score, self.fast_hand_v, self.fast_align_deg = float(par('grasp_fast_score')), float(par('grasp_fast_hand_v')), float(par('grasp_fast_align_deg'))   # 10/12: the fast lane      # 10/12: the heading follows the newest D405 grasps on the way down          # 10/12: the last cm of the descent only with the TCP this close sideways
         self.d405_stay = float(par('grasp_d405_stay_m'))           # 10/12: the D405's object within this of the grasp: no 'hand moved' abort          # 10/12: a touch this far over the grasp point aborts instead of closing     # 10/12: closed on the object, the person's time to let go before the lift                 # 10/12: the closing's limit in GRIP (KUKA: grip_s)             # the fingers still for this long = settled

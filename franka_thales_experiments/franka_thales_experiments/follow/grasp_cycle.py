@@ -91,12 +91,19 @@ class GraspCycleMixin:
                 # every descent, started with the TARGET within 2.5 cm and 35 deg): the REAL TCP at the standoff (pregrasp_m back
                 # along the grasp's approach) within standoff_tol_m and turned within standoff_deg, as the bench's executor
                 Tr = self.fk(self.q)
-                so = self.grasp[0] - self.pregrasp_m * R[:, 2]
+                so = self.standoff_point(self.grasp[0], R)   # 10/12 v32: shortened when out of reach
                 rt = min(Rotation.from_matrix(Tr[:3, :3].T @ R).magnitude(),
                          Rotation.from_matrix(Tr[:3, :3].T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
                 if getattr(self, 'grasp_cam_locked', False):
                     rt = Rotation.from_matrix(Tr[:3, :3].T @ R).magnitude()
                 ok = float(np.linalg.norm(Tr[:3, 3] - so)) <= st and rt <= np.radians(self.standoff_deg)
+                # 10/12 v31: the standoff the only thing missing for standoff_wait_s -> go (the grasp always within 10 s)
+                sw = getattr(self, 'standoff_wait', 0.0)
+                if not ok and sw > 0.0:
+                    self.standoff_since = now if getattr(self, 'standoff_since', None) is None else self.standoff_since
+                    ok = now - self.standoff_since >= sw
+                else:
+                    self.standoff_since = None
             if ok and self.gripper_open(now) is False and getattr(self, 'gripper_active', False):
                 # FR3: the Franka Hand not open yet (still opening after the last grasp / give): open it and wait, nothing to say
                 if not self.hand_closed_cmd:
