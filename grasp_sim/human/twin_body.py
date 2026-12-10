@@ -14,6 +14,8 @@ import os
 import re
 
 import numpy as np
+THUMB_INPLANE_DEG = 10.0   # 10/12/2026: in a power grip the thumb's metacarpal at most this out of the palm's plane
+THUMB_MCP_DEG = 30.0   # 10/12/2026: the thumb's proximal phalanx at most this off its metacarpal (was 60)
 import os as _os_fm, sys as _sys_fm
 _sys_fm.path.insert(0, _os_fm.path.dirname(_os_fm.path.dirname(_os_fm.path.abspath(__file__))) if 'human' in __file__ else _os_fm.path.dirname(_os_fm.path.abspath(__file__)))
 from fastmath import fcross, fnorm  # noqa: E402  9/12: fast 3-vector cross / norm (fastmath.py)
@@ -1111,6 +1113,27 @@ class TwinBody:
             near = np.sum((V - palm) ** 2, axis=1) < 0.25 ** 2   # only the part of the object a finger can reach
             tree = cKDTree(V[near]) if near.any() else None
         self.tree = tree
+        # 10/12/2026 (the twin at 0.65-0.80 x real time; cProfile 9/12: fingers() 9 ms a call, half of place_person): the curl angles
+        # depend only on the object's pose in the hand frame (and the grip): kept while that pose moves less than 2 mm, the phalanges
+        # then placed with them (no rays / KD-tree queries). GRASP_SIM_FINGER_CACHE=0: as before
+        ckey = None
+        if m is not None and V is not None and len(V) and os.environ.get('GRASP_SIM_FINGER_CACHE', '1') == '1':
+            idx = [0, len(V) // 3, (2 * len(V)) // 3, len(V) - 1]
+            rel = np.round((np.asarray(V)[idx] - palm) @ Rh / 0.002).astype(int)
+            tt_ = getattr(self, 'thumb_target', None)
+            ttr = tuple(np.round((np.asarray(tt_, float) - palm) @ Rh / 0.002).astype(int)) if tt_ is not None else None
+            fc_ = getattr(self, 'finger_curls', None)
+            # 10/12 (the user: "decide the grip at the start: the fingers stay still and are only carried by the arm"): the key is
+            # the grip itself (object, mode, hand), not the object's pose in the hand: the fingers are solved once per offer.
+            # GRASP_SIM_FINGER_CACHE=pose: re-solved when the object moves 2 mm in the hand
+            ckey = (hand, getattr(self, 'grip', None), side, len(V),
+                    tuple(sorted((k_, tuple(v_)) for k_, v_ in fc_.items())) if fc_ else None)
+            if os.environ.get('GRASP_SIM_FINGER_CACHE_MODE', 'grip') == 'pose':
+                ckey = ckey + (tuple(rel.ravel()), ttr)
+        cache = getattr(self, '_finger_cache', None)
+        hit = cache is not None and ckey is not None and cache[0] == ckey
+        angles = cache[1] if hit else {}
+        cur = {'name': None}
 
         def free(p, dirv, L, r):
             if m is None:
@@ -1127,9 +1150,12 @@ class TwinBody:
         def chain(p, base, bend, lens, radii, start=(0.0, 0.0, 0.0)):
             """Three phalanges from p, each turning by up to its c_max from the previous one, stopped by the object."""
             pts, angle = [p], 0.0
+            got = []
             for k in range(3):
                 best = start[k]
-                if m is not None and hand in ('hold', 'fist'):
+                if hit and cur['name'] in angles:
+                    best = angles[cur['name']][k]
+                elif m is not None and hand in ('hold', 'fist'):
                     best = None
                     for a in np.linspace(0.0, start[k], 12):   # curl while the phalanx stays off the object (start: this finger's max)
                         dv = np.cos(angle + a) * base + np.sin(angle + a) * bend
@@ -1145,11 +1171,14 @@ class TwinBody:
                                 break
                 elif m is None and hand == 'hold' and getattr(self, 'hold_c', None) is not None:
                     best = self.hold_c[k]
+                got.append(best)
                 angle += best
                 dv = np.cos(angle) * base + np.sin(angle) * bend
                 q = p + dv * lens[k]
                 pts.append(q)
                 p = q
+            if ckey is not None and not hit:
+                angles[cur['name']] = got
             return pts
 
         for fname, (y, ratios) in FINGERS.items():
@@ -1158,6 +1187,7 @@ class TwinBody:
             fc = getattr(self, 'finger_curls', None)   # 2/12: the offer's pose (grips.POSES): each finger its own curl, still stopped by the object
             if hand == 'hold' and fc and fname in fc:
                 cm = fc[fname]
+            cur['name'] = fname
             pts = chain(p0, X, Z, [r * HL for r in ratios], [self._frad(side, fname, k) for k in range(3)], cm)
             self.chain_pts = getattr(self, 'chain_pts', {})
             self.chain_pts[fname] = [np.array(q, float) for q in pts]   # 2/12: MCP, PIP, DIP, tip (the tracker's landmarks)
@@ -1177,8 +1207,12 @@ class TwinBody:
         az, el = np.radians(40.0), np.radians(20.0)
         if hold_t:
             vt = np.asarray(tt, float) - p0
-            az = float(np.clip(np.arctan2(vt @ Y, vt @ X), np.radians(20.0), np.radians(60.0)))
-            el = float(np.clip(np.arctan2(vt @ Z, np.hypot(vt @ X, vt @ Y)), np.radians(5.0), np.radians(40.0)))
+            az = float(np.clip(np.arctan2(vt @ Y, vt @ X), np.radians(15.0), np.radians(70.0)))   # 10/12: 20-60 -> 15-70 (CMC: the metacarpal does the aiming)
+            el = float(np.clip(np.arctan2(vt @ Z, np.hypot(vt @ X, vt @ Y)), np.radians(0.0), np.radians(50.0)))
+            if getattr(self, 'thumb_inplane', False):
+                # 10/12/2026 (the user: "to be natural the thumb goes on in the same direction as the palm / back of the hand"): in a fist
+                # (power: the cup's handle, the hammer) the thumb lies along the hand's plane, out of it at most THUMB_INPLANE_DEG
+                el = min(el, np.radians(THUMB_INPLANE_DEG))
         d0 = np.cos(el) * (np.cos(az) * X + np.sin(az) * Y) + np.sin(el) * Z
         lt = [r * HL for r in THUMB]
         p1 = p0 + lt[0] * d0
@@ -1187,16 +1221,27 @@ class TwinBody:
             d1 = np.asarray(tt, float) - p1
             d1 /= max(fnorm(d1), 1e-9)
             cang = float(np.clip(d1 @ d0, -1.0, 1.0))
-            if np.arccos(cang) > np.radians(60.0):   # limited to 60 deg off the metacarpal, in the same plane
+            # 10/12/2026 (the user: "a fold where the first phalanx starts, a man is not made like that"): the thumb's MCP flexes
+            # 0-50 deg and barely deviates sideways (Barakat 2013; Hume 1990): the proximal phalanx at most THUMB_MCP_DEG off the
+            # metacarpal (was 60, a visible kink at the knuckle); the metacarpal itself turned towards the target instead (below)
+            lim = np.radians(THUMB_MCP_DEG)
+            if np.arccos(cang) > lim:
                 pp = d1 - cang * d0
                 pp /= max(fnorm(pp), 1e-9)
-                d1 = np.cos(np.radians(60.0)) * d0 + np.sin(np.radians(60.0)) * pp
+                d1 = np.cos(lim) * d0 + np.sin(lim) * pp
+        if hold_t and getattr(self, 'thumb_inplane', False):   # 10/12: the phalanges go on along the hand's plane as well
+            zc = float(d1 @ Z)
+            lim_z = np.sin(np.radians(THUMB_INPLANE_DEG))
+            if zc > lim_z:
+                d1 = d1 - (zc - lim_z) * Z
+                d1 /= max(fnorm(d1), 1e-9)
         bend = 0.6 * Z - 0.4 * Y
         bend = bend - (bend @ d1) * d1
         bend /= fnorm(bend)
         th_max = (0.25, 0.35, 0.3) if (hand == 'hold' and getattr(self, 'grip', '') == 'support') else tuple(0.6 * a for a in c_max)
         c_keep = c_max
         c_max = (th_max[1], th_max[2], 0.0)
+        cur['name'] = 'thumb'
         ph = chain(p1, d1, bend, [lt[1], lt[2], 0.002], [self._frad(side, 'thumb', 1), self._frad(side, 'thumb', 2),
                                                          self._frad(side, 'thumb', 2)], (th_max[1], th_max[2], 0.0))
         c_max = c_keep
@@ -1205,6 +1250,8 @@ class TwinBody:
         self.chain_pts['thumb'] = [np.array(q, float) for q in pts]   # 2/12: CMC, MCP, IP, tip
         for k in range(3):
             self._seg(d, f'f_thumb_{k}', pts[k], pts[k + 1])
+        if ckey is not None and not hit:
+            self._finger_cache = (ckey, angles)
         self.skin_hands(d, side, palm, Rh)
 
     def skin_hands(self, d, side, palm, Rh):

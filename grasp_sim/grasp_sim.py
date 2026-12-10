@@ -81,6 +81,9 @@ NOISE_M, NORMAL_NOISE_RAD = 0.002, np.radians(3.0)
 DETECT_S = 0.25
 MIN_PX = 150
 TAKE_S, COME_S, AWAY_S, LETGO_S = 0.5, 1.6, 1.5, 0.3
+HOME_TOL_M, HOME_WAIT_S = 0.02, 12.0   # 10/12: the next offer with the arm back home (arm_at_home)
+FORCE_HOME_S = float(os.environ.get('GRASP_SIM_FORCE_HOME_S', '3.0'))   # 10/12 (the user): after this, the arm put back home by the scene (0 = never)
+RELEASE_ON_CLOSE_S = float(os.environ.get('GRASP_SIM_RELEASE_ON_CLOSE_S', '0.5'))   # 10/12: the person lets go this long into the closing (0 = at the lift)
 DROP_M, DROP_S = 0.06, 0.5  # let-go from an open palm: down 6 cm along -palm normal in 0.5 s, then away
 DRIFT_S = 0.7
 TABLE_PALM_Z = -0.012           # mode table: perceived palm landmarks just under the table top (skin ~1.2 cm)
@@ -92,6 +95,7 @@ TABLE_POSES = {'pen': ('standing', 'lying'), 'marker': ('standing', 'lying'), 'c
                'box': ('standing', 'lying'), 'can': ('standing', 'lying'), 'bottle': ('standing', 'lying')}  # table_pose:=varied
 TABLE_HAND_PARK = (0.0, 1.2, 0.4)  # mode table: the physical hand, out of the scene
 GIVE_TIMEOUT_S = 25.0
+CMD_REPEAT_S = 0.5      # 10/12: GRASP_SIM_CMD_EACH_OFFER, the operator repeats "grasp" while the robot waits at HOME (3 s: the person had already withdrawn)
 # 14/11 (grasp twin): after a replayed window the person keeps offering, still, this long (2 s = the 12/11 KUKA replay rule)
 REPLAY_PATIENCE_S = float(os.environ.get('GRASP_SIM_REPLAY_PATIENCE', '2.0'))
 REOFFER_S, BACK_M, BACK_S = 1.5, 0.25, 1.0
@@ -886,7 +890,7 @@ class GraspSim(Node):
         if self.chosen is None or self.chosen[0] != held or not 0.0 <= t - self.chosen[2] <= PROPAGATE_S:
             return
         i = self.chosen[1]
-        msg = GraspPose(width=float(c['width'][i]), score=float(c['clear'][i]), confidence=1.0, gripper_camera=True)
+        msg = GraspPose(width=float(c['width'][i]), score=1.0, confidence=1.0, gripper_camera=True)   # 10/12: score 1 (was the clearance in m: under the brain's re-offer 0.35, the ideal grasp never descended)
         msg.header.stamp, msg.header.frame_id = stamp, 'base'
         msg.source_stamp.sec, msg.source_stamp.nanosec = divmod(int(round(self.chosen[2] * 1e9)), 1_000_000_000)
         msg.valid_until.sec, msg.valid_until.nanosec = divmod(int(round((t + VALIDITY_S) * 1e9)), 1_000_000_000)
@@ -914,6 +918,7 @@ class GraspSim(Node):
         """GRASP_SIM_CMD_EACH_OFFER: the operator's 'grasp' command for the new offer (see __init__)."""
         if self.cmd_pub is not None:
             self.cmd_pub.publish(String(data='grasp'))
+            self._last_cmd_t = self.now()
 
     def set_state(self, state):
         self.state, self.state_t = state, self.now()
@@ -942,6 +947,8 @@ class GraspSim(Node):
             # 2/12 (the user: "you show the back of the hand"): with the person, the hand is decided HERE with its orientation (the world
             # no longer swaps it): the object's own way, the hands alternating from one trial to the next
             plan = (scene.MODE_OF.get(scene.hand_posture(name).replace('_l', ''), 'palm'), 'l' if len(self.results) % 2 else 'r')
+            if os.environ.get('GRASP_SIM_SIDE') in ('l', 'r'):   # 10/12: one hand only (diagnosis)
+                plan = (plan[0], os.environ['GRASP_SIM_SIDE'])
             scene.OFFER.pop(name, None)
         if plan is not None:   # 2/12: this trial's way of offering (scene.OFFER, also sent to the world)
             mode, side = plan
@@ -1024,6 +1031,10 @@ class GraspSim(Node):
         if t <= 0.0:
             return
         if self.state == 'WAIT':
+            if getattr(self, 'home_tcp', None) is None:   # 10/12: the brain's HOME pose = the TCP at rest before the first trial
+                p = self.pose('fr3_hand_tcp')
+                if p is not None:
+                    self.home_tcp = np.asarray(p[0], float).copy()
             if len(self.ready) == len(READY) and self.mode == 'present':
                 self.get_logger().info('pipeline ready: objects shown to the D405, robot still')
                 self.present_next(t)
@@ -1070,7 +1081,7 @@ class GraspSim(Node):
             tr['stuck'] = self.phase
             self.arm_home_pub.publish(Empty())  # 10/11: arm jammed, put back at the start pose (trial marked 'stuck')
         if (self.state == 'AWAY' and elapsed >= AWAY_S and t - self.motion[0] >= self.motion[1]
-                and (self.phase == 'HOME' or stuck)):
+                and (self.phase == 'HOME' or stuck) and (self.arm_at_home(elapsed) or stuck)):
             self.held = tr['object']
             if tr.get('place') is not None:  # table: the object already at rest there when the hand "comes"
                 self.park_pub.publish(Empty())
@@ -1098,6 +1109,12 @@ class GraspSim(Node):
             self.move(np.array(tr['give']), BACK_S)  # ~0.5 m/s: the observer's approach is >= 0.3 m/s
             self.set_state('COME')
         elif self.state == 'GIVE':
+            # 10/12/2026: the brain waits for a new command after the gripper is re-armed (lab: the operator says "Kuka, grasp" once it
+            # is armed). The person's 'grasp' at the offer came 1-3 s BEFORE the re-arm of the previous grasp and was lost: half the
+            # offers ended "no grasp in 25 s" (vis10, 9/12 val9b). With the robot at HOME in front of the offer, the person says it
+            # again every CMD_REPEAT_S, as the operator does
+            if self.cmd_pub is not None and self.phase == 'HOME' and t - getattr(self, '_last_cmd_t', -1e9) >= CMD_REPEAT_S:
+                self._say_grasp()
             if self.drift_m > 0.0 and self.phase == 'APPROACH' and not tr.get('drift'):
                 a = self.rng.uniform(0.0, 2.0 * np.pi)
                 d = self.drift_m * np.array([np.cos(a), np.sin(a), self.rng.uniform(-0.3, 0.3)])
@@ -1109,7 +1126,9 @@ class GraspSim(Node):
                 self.move(tr['give'] + BACK_M * back / np.linalg.norm(back), BACK_S)
                 tr['reoffers'] += 1
                 self.set_state('BACK')
-            elif self.phase == 'HOLD':
+            elif self.phase == 'HOLD' or (self.phase == 'CLOSE' and RELEASE_ON_CLOSE_S > 0.0 and t - self.phase_t >= RELEASE_ON_CLOSE_S):
+                # 10/12/2026 (the user: "held by the handle, it has to rip it out of my hand: close, then give me the time to take the
+                # fingers off the handle"): the person lets go once the gripper has been closing RELEASE_ON_CLOSE_S, before the lift
                 tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
                 tr['letgo'] = None if tcp is None or obj is None else tcp[1].T @ (obj[0] - tcp[0])
                 self.held = ''
@@ -1122,11 +1141,25 @@ class GraspSim(Node):
             # then to its far pose. Straight to 'far' the palm swept the gripper's fingers, 1-2 cm over it in a top-down grasp
             # (sim 31/10: 111-173 N between the hand and the fingers in HOLD, the mouse knocked out)
             open_palm = scene.hand_posture(tr['object']) in ('cup', 'flat')
-            if open_palm and 'drop' not in tr and elapsed >= LETGO_S:
+            # 10/12/2026 (v15 bags: cube / box / bottle held at 46-48 mm, then squeezed out of the gripper before the lift: the person
+            # let go during the closing and 0.3 s later took the hand away; its kinematic finger capsules swept through the object): a
+            # person keeps the hand where it is until the robot has lifted the object off it; the hand moves only from the lift on
+            if self.phase not in ('HOLD', 'RETURN', 'HOME', 'OPEN', 'RETREAT') and not tr.get('lifted'):
+                pass
+            elif not tr.get('lifted'):
+                tr['lifted'], self.state_t = True, t   # the let-go's own timing from the lift
+            elif open_palm and 'drop' not in tr and elapsed >= LETGO_S:
                 tr['drop'] = self.hand[0] - DROP_M * self.hand[1][:, 2]
                 self.move(tr['drop'], DROP_S)
             elif (elapsed >= LETGO_S + (DROP_S if open_palm else 0.0) and self.motion[3] is not tr['far']):
                 self.move(tr['far'], COME_S)
+            # 10/12/2026 (tazza11b: 'dropped' with the cup held all the way, bag): the person now lets go during the closing
+            # (RELEASE_ON_CLOSE_S) and the fingers then centre the object by 3-4 cm: the slip's reference is taken again when the lift
+            # starts (the gripper closed), not at the let-go
+            if self.phase == 'HOLD' and not tr.get('letgo_at_lift'):
+                tcp_, obj_ = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
+                if tcp_ is not None and obj_ is not None:
+                    tr['letgo'], tr['letgo_at_lift'] = tcp_[1].T @ (obj_[0] - tcp_[0]), True
             if self.phase in ('OPEN', 'RETREAT', 'RETURN', 'HOME'):
                 tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
                 if tr.get('letgo') is None or tcp is None or obj is None:
@@ -1238,10 +1271,40 @@ class GraspSim(Node):
             self.move(tr['far'], COME_S)
             self.summary()
             raise SystemExit
+        # 10/12/2026 (the user: "after each grasp back to the initial pose", "put it back home by force"): the operator's 'home' (the
+        # brain stops following and returns; the next offer's 'grasp' starts it again), then arm_at_home puts the arm at the start pose
+        if self.cmd_pub is not None and FORCE_HOME_S > 0.0:
+            self.cmd_pub.publish(String(data='home'))
         self.new_trial()
         self.counted = self.trial['object']
         self.set_state('AWAY')
         self.park_pub.publish(Empty())  # the person picks up what fell
+
+    def arm_at_home(self, elapsed):
+        """10/12/2026 (the user: "after each grasp back to the initial pose, not starting from where it was"; 13:15 "you may also
+        put it back home by force, without waiting for it to get there"): the next offer only with the brain at HOME and the measured
+        TCP within HOME_TOL_M of the start pose (recorded before the first trial), still. FORCE_HOME_S after the trial without it:
+        /grasp_sim/arm_home puts the arm back at the start pose at rest (once per trial); HOME_WAIT_S at most"""
+        p = self.pose('fr3_hand_tcp')
+        if p is None or getattr(self, 'home_tcp', None) is None:
+            return True
+        prev, self._home_prev = getattr(self, '_home_prev', None), np.asarray(p[0], float).copy()
+        still = prev is not None and float(np.linalg.norm(p[0] - prev)) < 0.002
+        near = float(np.linalg.norm(np.asarray(p[0]) - self.home_tcp)) <= HOME_TOL_M
+        ok = self.phase == 'HOME' and near and still
+        tr = self.trial if self.trial is not None else {}
+        # only with the arm still: stopped short of home (the brain's target already there); moving, it is still on its way and the
+        # follower would take it back out to the brain's target
+        # at once once the brain is at HOME (its target home: nothing takes the arm back out); in RETURN after FORCE_HOME_S, still
+        if (not ok and FORCE_HOME_S > 0.0 and not near and not tr.get('forced_home')
+                and ((self.phase == 'HOME') or (self.phase == 'RETURN' and elapsed > FORCE_HOME_S and still))):
+            tr['forced_home'] = True
+            self.get_logger().info(f'arm not home {FORCE_HOME_S:.0f} s after the trial ({100 * float(np.linalg.norm(np.asarray(p[0]) - self.home_tcp)):.0f} cm): put back at the start pose')
+            self.arm_home_pub.publish(Empty())
+        if not ok and elapsed > HOME_WAIT_S:
+            self.get_logger().warn(f'arm not back home {HOME_WAIT_S:.0f} s after the trial: next offer anyway', throttle_duration_sec=5.0)
+            return True
+        return ok
 
     def present_next(self, t):
         """Next pose under the D405 (start pose: TCP 0.32, 0, 0.46 looking down), slowly; the end after the last."""

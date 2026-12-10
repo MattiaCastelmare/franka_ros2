@@ -30,6 +30,22 @@ from franka_experiments.utils import rl_grasp as RL
 
 MODELS = '/ros2_ws/src/franka_experiments/models/rl_grasp'
 POLICY = os.path.join(MODELS, 'policy_mm6.pt')  # defaults: the best configuration (4/11, full sim 38/55)
+def feasible_tcp(P, p, R):
+    """10/12/2026: per grasp (Franka TCP p, R: z approach, y closing), True when neither the Franka Hand's body nor the D405 + mount
+    (in one of the two symmetric headings) has cloud points P (base) inside its box (TCP frame; HG constants, + margins)."""
+    q = np.einsum('nmk,nkj->nmj', P[None] - p[:, None], R)          # points in each TCP frame: x, y closing, z approach
+    x, y, z = q[..., 0], q[..., 1], q[..., 2]
+    m = HG.HAND_MARGIN
+    body = ((np.abs(x) < HG.HAND_BOX_Z[1] + m) & (np.abs(y) < HG.HAND_BOX_Y[1] + m)
+            & (z > HG.HAND_BOX_X[0] - m) & (z < HG.HAND_BOX_X[1] + m)).sum(1) >= HG.CAM_MIN_PTS   # 10/12 15:40: the measured hull
+    mc = HG.CAM_MARGIN
+    def cam(sg):   # the D405 box at TCP (-0.059, -0.009, -0.0415) +- (0.021, 0.021, 0.0115), the mount 4.5 cm behind it
+        xs, ys = sg * x, sg * y
+        return ((xs > -0.059 - 0.021 - mc) & (xs < -0.059 + 0.025 + mc) & (ys > -0.031 - mc) & (ys < 0.013 + mc)
+                & (z > -0.0415 - 0.0115 - 0.045 - mc) & (z < -0.0415 + 0.0115 + mc)).sum(1) >= HG.CAM_MIN_PTS
+    return ~body & ~(cam(1.0) & cam(-1.0))
+
+
 DEPTH0 = 0.02  # graspnet depth of the candidates: the published pose is t + depth * approach = the TCP
 
 
@@ -485,6 +501,21 @@ class RLPoseNode(HP.PriorPoseNode):
                     sb = lambda cands: RL.score_batch5(obs_e, cands, self.gq5, self.gq5_dev, self.max_width, pr_rel, n_rel)[:2]
             else:
                 sb = lambda cands: RL.score_batch(obs, cands, self.gq, self.gq_dev, self.max_width)
+            if os.environ.get('GRASP_SIM_FEASIBLE', '0') == '1':   # 10/12: GRASP_SIM_FEASIBLE=0: off (A/B)
+                # 10/12/2026 (the user: "look for the grasps that are feasible with the camera there too"): every candidate the evaluator
+                # scores, the CEM's too, is checked against the whole cloud (object + hand + context, base frame) for the Franka Hand's
+                # body and the D405 + mount (HG.HAND_BOX / CAM_BOX, TCP frame; the camera in either of the two symmetric headings):
+                # an infeasible one scores 0, so the search refines among the feasible grasps only
+                Pf = HG.voxels(P[::2]) if len(P) > 6000 else HG.voxels(P)
+                sb_e = sb
+                def sb(cands, _sb=sb_e, _P=Pf):
+                    w_, q_ = _sb(cands)
+                    q_ = np.asarray(q_, dtype=np.float64).copy()
+                    if len(cands):
+                        bad = ~feasible_tcp(_P, *RL.grasp_poses(np.asarray(cands), cv, A))
+                        q_[bad] = 0.0
+                        self.stats['infeasible scored 0'] = self.stats.get('infeasible scored 0', 0) + int(bad.sum())
+                    return w_, q_
             widths, gq_score = sb(acts)
             widths = list(widths)
             if len(kinds) != len(acts):
@@ -665,7 +696,11 @@ class RLPoseNode(HP.PriorPoseNode):
         palm = min(list(self.normals), key=lambda n: abs(n[0] - t), default=None)
         up = palm is not None and abs(t - palm[0]) <= self.palm_max_age_s and self.palm_up(palm[1])
         gap, clear = HG.HAND_GAP, (self.clearance, self.finger_clearance)
+        open_w = getattr(self, 'check_open_w', 0.0)
         if up:
+            # 10/12/2026: an object lying on a palm turned up: the fingers come down beside it over the palm (the palm rule's own
+            # margin), the open-hand check (check_open_w, for the fingers wrapped round an object) would refuse every grasp from above
+            self.check_open_w = 0.0
             HG.HAND_GAP = RL.PALM_GAP if self.palm_rule else HP.PALM_UP_GAP  # 5 mm from the skin ~ bone radius + 5 mm
             self.clearance, self.finger_clearance = HP.PALM_UP_LM, HP.PALM_UP_SURFACE
         HG.HAND_GAP += self.extra_gap
@@ -674,6 +709,7 @@ class RLPoseNode(HP.PriorPoseNode):
             return HG.GraspPoseNode.publish(self, depth_msg, pose, g, *rest)
         finally:
             HG.HAND_GAP = gap
+            self.check_open_w = open_w
             self.clearance, self.finger_clearance = clear
             pick, ctx = self.best_pick, getattr(self, '_ext_ctx', None)
             if self.pub_extent is not None and pick is not None and ctx is not None and pick[1] < len(ctx[1]):

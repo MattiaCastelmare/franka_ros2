@@ -66,7 +66,7 @@ CAMERAS = {
              'depth_range': (0.4, 6.0), 'noise_at_1m': 0.002, 'hz': 60.0},             # before 1280x720 at 30 Hz; f of the lab D455 camera_info 1/12: 427.6/426.5)
     'd405': {'ns': '/d405/d405', 'frame': 'd405_color_optical_frame', 'parent': 'fr3_link8',
              'size': (640, 480), 'f': 387.3, 'pose': _extrinsics('d405_extrinsics'),
-             'depth_range': (0.07, 1.0), 'noise_at_1m': 0.011, 'hz': 30.0},  # 1 mm at 0.3 m; 30 Hz as the lab D405
+             'depth_range': (0.07, 1.0), 'noise_at_1m': 0.011, 'hz': float(os.environ.get('GRASP_SIM_D405_HZ', '20.0'))},   # 10/12: 20 Hz = what the lab's D405 delivers (19-23 Hz in the 10/12 lab bags, set to 30: USB)  # 1 mm at 0.3 m; 30 Hz as the lab D405
 }
 LINK8_IN_LINK7 = np.array([0.0, 0.0, 0.107])
 if CELL == 'kuka':
@@ -846,6 +846,9 @@ def offer_set(name, mode, side, rng):
 _OFFER_POSES = None
 
 
+OFFER_R_M = tuple(float(v) for v in os.environ.get('GRASP_SIM_OFFER_R_M', '0.50,0.72').split(','))   # 10/12: the palm's distance from the base (was 0.38-0.68)
+
+
 def offer_pose_person(mode, side, rng, name=None):
     """2/12 (the user: "look at the bag landmarks of when I offer, learn from them, within the anatomical limits"; "offer the objects
     TOWARDS the robot"; 11:40 "replicate my pictures' poses"): the user's own WRIST positions while offering (human/offer_poses.npz from
@@ -872,8 +875,10 @@ def offer_pose_person(mode, side, rng, name=None):
     upright = (name in G.UPRIGHT) if name else False
     for _ in range(400):
         k = -1
-        tx = float(rng.uniform(0.35, 0.60))   # 2/12, 12:40 (the user): across the table, the offer in front of the robot
-        f = -np.array([tx, ty]) / np.hypot(tx, ty)
+        tx = float(rng.uniform(0.30, 0.85 if side == 'l' else 0.60))   # 2/12, 12:40 (the user): across the table, the offer in front of the robot; 10/12: the left hand from further along (OFFER_R_M)
+        # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): GRASP_SIM_FACE_TABLE=1 (default)
+        # the person faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg); 0 = as before
+        f = np.array([0.0, 1.0]) if os.environ.get('GRASP_SIM_FACE_TABLE', '1') == '1' else -np.array([tx, ty]) / np.hypot(tx, ty)
         fw = np.r_[f, 0.0]
         left = np.cross(up, fw)
         base = np.array([tx, ty, FLOOR_Z])
@@ -890,7 +895,18 @@ def offer_pose_person(mode, side, rng, name=None):
         if G.pose_cost(mode, side, R, f, upright) > (10.0 if mode == 'palm' else 15.0):   # 2/12: this arm cannot do the pose: another
             continue
         palm = wr + R @ np.array([0.075, 0.0, 0.0])
-        if 0.38 <= np.hypot(palm[0], palm[1]) <= 0.68 and palm[1] >= edge + 0.05 and 0.15 <= palm[2] <= 0.55:
+        # 10/12/2026 (the user: "offered with the left hand it struggles"; cup runs 10m-10s: left 2/14, right 10/15): the left hand
+        # sat 40-45 cm from the FR3's base (the person's left of the stand point), the right 60-65; the arm folded over its base, hit
+        # the hand (3.9-8.2 kN), reflexes. The lab's offers: 59 cm median, 72 p95 (KUKA bags): both hands within OFFER_R_M
+        r_lo, r_hi = OFFER_R_M
+        # 10/12, 13:10 (tazza10u: the left hand's cup 11 cm further out than the palm, its free wall 16 cm out: the grasps went across
+        # the opening, a finger on the rim): the distance of the OBJECT's centre (this offer's placement in the hand), the palm's if none
+        oc = palm
+        if name and name in OFFER and 't' in OFFER[name]:
+            oc = palm + R @ np.asarray(OFFER[name]['t'], float)
+        # 10/12 15:30 (A/B: a cup offered with the palm 77 cm out, past the observer's observer_max_base_m 0.75, never seen as an
+        # offer): the palm itself within r_hi too (the lab's p95 72 cm)
+        if r_lo <= np.hypot(oc[0], oc[1]) <= r_hi and np.hypot(palm[0], palm[1]) <= r_hi and palm[1] >= edge + 0.05 and 0.15 <= palm[2] <= 0.55:
             return dict(stand=[tx, ty], facing=f.tolist(), palm=palm, R=R, angles=ang, sample=k, sh=sh, el=el, wr=wr)
     return None
     P, Rs = _OFFER_POSES[f'palm_{side}'], _OFFER_POSES[f'R_{side}']
@@ -905,7 +921,9 @@ def offer_pose_person(mode, side, rng, name=None):
     for _ in range(400):
         k = int(rng.choice(sel))
         tx = float(rng.uniform(0.30, 0.80))
-        f = -np.array([tx, ty]) / np.hypot(tx, ty)
+        # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): GRASP_SIM_FACE_TABLE=1 (default)
+        # the person faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg); 0 = as before
+        f = np.array([0.0, 1.0]) if os.environ.get('GRASP_SIM_FACE_TABLE', '1') == '1' else -np.array([tx, ty]) / np.hypot(tx, ty)
         fw = np.r_[f, 0.0]
         B = np.column_stack([np.cross(fw, up), fw, up])
         palm = np.array([tx, ty, FLOOR_Z]) + B @ P[k]

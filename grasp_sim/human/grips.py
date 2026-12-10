@@ -18,6 +18,7 @@ The hand's orientation in the world (offer_frame) faces the robot: never the bac
 """
 import os
 
+import os as _os
 import numpy as np
 import os as _os_fm, sys as _sys_fm
 _sys_fm.path.insert(0, _os_fm.path.dirname(_os_fm.path.dirname(_os_fm.path.abspath(__file__))) if 'human' in __file__ else _os_fm.path.dirname(_os_fm.path.abspath(__file__)))
@@ -273,13 +274,18 @@ def place(name, pose, V, rng):
     if pose == 'fist':
         if upright:                                      # a container upright in the fist (the thumb exactly up: offer_frame)
             zl = -Y                                       # its +z up = the right thumb's side
-            if name in HANDLE and rng.uniform() < 0.5:   # by the handle: the bar in the fist, the cup's wall beyond the fingers
+            # 10/12/2026 (the user's screenshots 12:06-12:07: the hand round the cup's body, the gripper closing on the rim stopped at
+            # 41-46 mm by the person's fingers, then the cup slipped out on the lift, 4/4): a cup is offered by its HANDLE, the body
+            # and the rim free for the gripper. GRASP_SIM_CUP_HANDLE_P: the share by the handle (default 1; 0.5 as before)
+            if name in HANDLE and rng.uniform() < float(_os.environ.get('GRASP_SIM_CUP_HANDLE_P', '1.0')):   # by the handle: the bar in the fist
                 xl = -Z
                 R = np.column_stack([xl, fcross(zl, xl), zl])
                 gp = np.array([0.012, 0.0, 0.0])
                 gp[2] = float(palm_top(gp[None, :2])[0]) + HANDLE[name]['bar_r'] + CLEAR
                 t = gp - R @ np.array([HANDLE[name]['axis_x'], 0.0, 0.0])
-                return out('power', 'SIDE', t, R, gp)
+                # 10/12/2026 (the user, screenshot 12:28:56: "the thumb in a super unnatural position", it reached past the bar into the
+                # cup): the thumb on TOP of the handle (the bar's upper end, 2.2 cm + 0.6 cm up the cup's axis), as one holds a mug
+                return out('power', 'SIDE', t, R, gp + 0.032 * zl - 0.015 * Z)   # 10/12 13:35: + back towards the palm, not over the rim
             xl = Z                                        # around the body: the handle (if any) away from the palm, out to the robot
             R = np.column_stack([xl, fcross(zl, xl), zl])
             body = V[np.abs(V[:, 0]) < 0.06] if name in HANDLE else V

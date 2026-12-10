@@ -327,10 +327,10 @@ class ParamsMixin:
         # point between home and the view pose, and the look at the palm fades out on arrival (with_rise_and_look): the D405 then
         # looks straight down 30 cm beside the hand. confirm_look_deg > 0: in CONFIRM the D405 keeps pointing at the palm, at most this
         # far from straight down (the FR3's 7th joint keeps the arm's posture). 0 = off (the KUKA's behaviour)
-        self.confirm_look = np.radians(float(par('confirm_look_deg', 0.0)))
+        self.confirm_look = np.radians(float(par('confirm_look_deg')))
         # 9/12 (FR3 twin, its own cell: the offered object 0.50-0.60 m over the base, the D405 at home 0.49 m, below it): in CONFIRM
         # the camera at least confirm_above_m over the palm, so that it looks at the hand from above. 0 = off (the KUKA's geometry)
-        self.confirm_above = float(par('confirm_above_m', 0.0))
+        self.confirm_above = float(par('confirm_above_m'))
         self.confirm_fraction = float(par('confirm_fraction'))
         self.confirm_far_fraction, self.confirm_far_hits = float(par('confirm_far_fraction')), int(par('confirm_far_hits'))  # 16/11, see targets.py  # CONFIRM goes this far towards the view pose
         self.grasp_max_age = float(par('grasp_max_age_s'))  # 9/11 lab: 0.4 -> 0.8, 'grasp old' held 16 of the waits (2-3 poses/s live)
@@ -450,6 +450,7 @@ class ParamsMixin:
         self.abort_wait = float(par('grasp_abort_wait_s'))   # 24/11: an abort in the PUSH waits this long, still, for the gripper's firing
         self.abort_move = float(par('grasp_abort_move_m'))   # hand moved this far during the way down: back up
         self.abort_speed = float(par('grasp_abort_speed_m_s'))
+        self.abort_speed_hold = float(par('grasp_abort_speed_hold_s'))   # 10/12: the speed over abort_speed this long (0 = at once, as before)
         self.cooldown_s = float(par('after_grasp_cooldown_s'))
         self.settle_since, self.descend, self.lift_goal, self.done_t = None, None, None, -1e9
         # smoothing of the published target

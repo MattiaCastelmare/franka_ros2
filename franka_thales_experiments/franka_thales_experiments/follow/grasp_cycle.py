@@ -3,9 +3,9 @@
 Part of the handover_manager node: GraspCycleMixin is a base class of HandoverManager (nodes/handover_manager.py) and uses its state.
 """
 import numpy as np
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 from std_msgs.msg import Bool, String
-from franka_thales_experiments.utils.grasp_commit import d405_pad
+from franka_thales_experiments.utils.grasp_commit import d405_pad, align_flip
 from franka_thales_experiments.follow.common import JOINTS, stamp
 
 
@@ -32,6 +32,8 @@ class GraspCycleMixin:
         self.grasp_scores = [x for x in getattr(self, 'grasp_scores', []) if t_g - x[0] <= 2.0] + [(t_g, float(msg.score))]
         self.grasp_palm = self.palm_raw.copy() if self.palm_raw is not None else None
         p, o = msg.pose.position, msg.pose.orientation
+        # 10/12/2026: GraspPose.gripper_camera False = the grasp node found the D405 clear only in this heading (camera_hits)
+        self.grasp_cam_locked = not bool(msg.gripper_camera)
         self.grasp = (np.array([p.x, p.y, p.z]), Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix(), self.now())
         # 1/12: every D405 grasp as it came, also in DESCEND (utils/grasp_commit.d405_pad)
         self.raw_pads = [x for x in getattr(self, 'raw_pads', []) if self.now() - x[0] <= 1.0] + [(self.now(), self.grasp[0].copy(), self.grasp[1])]
@@ -70,12 +72,31 @@ class GraspCycleMixin:
     def ready_to_descend(self, now, p_goal):
         ok = False
         # 9/11 lab: 2 descents started with the hold score at 0.0-0.07 (an object 1.2 m from the palm) and ended at once: only with the object surely held
+        # 10/12/2026 (the user: "the new evaluator gives high-confidence grasps: good grasps"; time to the grasp 9-15 s against the
+        # KUKA's ~5.5): a grasp scored >= fast_score in the last 0.5 s takes the fast lane: the hand slow enough (< fast_hand_v, not
+        # 'still'), the wrist within fast_align_deg, no settle time. Below it, the rules as before
+        sc = [x[1] for x in getattr(self, 'grasp_scores', []) if now - x[0] <= 0.5]
+        fast = getattr(self, 'fast_score', 0.0) > 0.0 and len(sc) > 0 and float(np.median(sc)) >= self.fast_score
+        still_ok = self.is_still or (fast and self.palm_v is not None and float(np.linalg.norm(self.palm_v)) < self.fast_hand_v)
         if (self.grasp_fresh(now) and now - self.last_object_t <= 0.4
-                and self.hold_score >= self.descend_min_score and self.is_still and float(np.linalg.norm(p_goal[:2] - self.p_t[:2])) <= self.grasp_xy):
+                and self.hold_score >= self.descend_min_score and still_ok and float(np.linalg.norm(p_goal[:2] - self.p_t[:2])) <= self.grasp_xy):
             R = self.grasp[1]  # the claws are symmetric: either heading
-            turn = min(Rotation.from_matrix(self.R_t.T @ R).magnitude(),
-                       Rotation.from_matrix(self.R_t.T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
-            ok = turn <= np.radians(self.descend_align_deg)   # 1/12: may start up to this, the turn ends on the way down (see grasp_goal)
+            turn = Rotation.from_matrix(self.R_t.T @ R).magnitude()
+            if not getattr(self, 'grasp_cam_locked', False):   # 10/12: a camera-locked heading counts as published only
+                turn = min(turn, Rotation.from_matrix(self.R_t.T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
+            ok = turn <= np.radians(self.fast_align_deg if fast else self.descend_align_deg)   # 1/12: may start up to this, the turn ends on the way down (see grasp_goal); 10/12 fast lane
+            st = getattr(self, 'standoff_tol', 0.0)
+            if ok and st > 0.0 and self.q is not None:
+                # 10/12/2026 17:50 (the user: "does it go to the standoff pose? that could solve it"; the can: a finger on its rim in
+                # every descent, started with the TARGET within 2.5 cm and 35 deg): the REAL TCP at the standoff (pregrasp_m back
+                # along the grasp's approach) within standoff_tol_m and turned within standoff_deg, as the bench's executor
+                Tr = self.fk(self.q)
+                so = self.grasp[0] - self.pregrasp_m * R[:, 2]
+                rt = min(Rotation.from_matrix(Tr[:3, :3].T @ R).magnitude(),
+                         Rotation.from_matrix(Tr[:3, :3].T @ R @ np.diag([-1.0, -1.0, 1.0])).magnitude())
+                if getattr(self, 'grasp_cam_locked', False):
+                    rt = Rotation.from_matrix(Tr[:3, :3].T @ R).magnitude()
+                ok = float(np.linalg.norm(Tr[:3, 3] - so)) <= st and rt <= np.radians(self.standoff_deg)
             if ok and self.gripper_open(now) is False and getattr(self, 'gripper_active', False):
                 # FR3: the Franka Hand not open yet (still opening after the last grasp / give): open it and wait, nothing to say
                 if not self.hand_closed_cmd:
@@ -95,7 +116,7 @@ class GraspCycleMixin:
             self.settle_since = None
             return False
         self.settle_since = now if self.settle_since is None else self.settle_since
-        return now - self.settle_since >= self.grasp_settle_s
+        return now - self.settle_since >= (0.0 if fast else self.grasp_settle_s)
 
     def wrist_turn(self, R):
         """Angle [rad] from the target's orientation to R, the claws being symmetric."""
@@ -138,7 +159,9 @@ class GraspCycleMixin:
                 self.get_logger().info(f'pad on the D405 object: moved {100 * float(np.linalg.norm(q[:2] - self.grasp[0][:2])):.1f} cm '
                                        f'across, {100 * float(q[2] - self.grasp[0][2]):+.1f} cm in height')
                 self.grasp = (np.asarray(q, float).copy(), self.grasp[1], self.grasp[2])
-        self.descend = dict(h0=float((self.grasp[0] - self.p_t) @ axis), g=self.grasp[0].copy(), palm=self.palm.copy(), R=R.copy(), s=0.0,
+        if getattr(self, 'touch_shift', None) is None:
+            self.touch_shift = np.zeros(3)
+        self.descend = dict(h0=float((self.grasp[0] - self.p_t) @ axis), g=self.grasp[0].copy() + self.touch_shift, palm=self.palm.copy(), R=R.copy(), s=0.0,
                             t=self.now(), axis=axis)
         self.set_phase('DESCEND', f'grasp {np.round(self.grasp[0], 3).tolist()}')
 
@@ -172,7 +195,34 @@ class GraspCycleMixin:
             self.set_phase('GRIP', f'fired: pushed {100 * d.get("push", 0.0):.1f} cm, peak force {self.peak_force:.1f} N'
                            + (f' (the hand moved {100 * moved:.0f} cm: no more following it)' if moved > self.abort_move else ''))
             return self.p_t.copy(), d['R']
-        if self.phase != 'GRIP' and (not self.hand_fresh(now) or moved > self.abort_move or speed > self.abort_speed):
+        # 10/12/2026 (FR3 twin, tazza10n: 3 of 7 descents aborted 'hand moved 2-4 cm, 0.30-0.45 m/s' with the person's TRUE hand still,
+        # drift <= 0.2 cm, speed p90 <= 0.04 m/s: the tracked palm jumps as the gripper comes over the hand): the speed only once it
+        # lasts grasp_abort_speed_hold_s (a hand taken away keeps going); the 5 cm displacement as before, at once
+        fast = speed > self.abort_speed
+        d['fast_t'] = (d.get('fast_t') or now) if fast else None
+        fast = fast and now - d['fast_t'] >= getattr(self, 'abort_speed_hold', 0.0)
+        # 10/12 (tazza10p trial 2: 'hand moved 5-6 cm' twice, the true hand still): the displacement too only once it lasts
+        far = moved > self.abort_move
+        d['far_t'] = (d.get('far_t') or now) if far else None
+        far = far and (now - d['far_t'] >= getattr(self, 'abort_speed_hold', 0.0) or moved > 2.0 * self.abort_move)
+        # 10/12/2026 13:50 (tazza10z, left-hand offers: 'hand moved 10-20 cm at 0.00-0.05 m/s' four times, the person's hand still: the
+        # D455 tracker jumped to the other hand while the gripper covered this one): the D405 seeing the object still at the grasp point
+        # (within grasp_d405_stay_m, seen in the last 0.6 s) overrules the D455 palm
+        seen = getattr(self, 'obj_seen', None)
+        stay = getattr(self, 'd405_stay', 0.0)
+        d405_holds = (stay > 0.0 and seen is not None and now - seen[0] <= 0.6
+                      and float(np.linalg.norm(np.asarray(seen[1])[:2] - d['g'][:2])) <= stay)
+        # 10/12 14:00 (tazza11a, left hand: closed with the TCP 4-8 cm off the grasp point SIDEWAYS, 1-3 cm vertically): the grasp point
+        # moved with the D455 palm (top = g + palm - palm0), which had jumped to the other hand. While the D405 holds the object at the
+        # grasp, the palm's jump is not followed: the palm offset frozen at its last trusted value
+        pt = d.get('palm_trust', d['palm'])
+        if self.palm is not None and (not d405_holds or float(np.linalg.norm(self.palm[:2] - pt[:2])) <= 0.02):
+            pt = self.palm.copy()   # the palm followed: no D405 check, or within 2 cm of the trusted one
+        d['palm_trust'] = pt
+        if (far or fast) and d405_holds:
+            far = fast = False
+            self.get_logger().info('the D455 palm moved, the D405 sees the object still at the grasp: going on', throttle_duration_sec=1.0)
+        if self.phase != 'GRIP' and (not self.hand_fresh(now) or far or fast):
             # A PUSH abort first stops the arm for grasp_abort_wait_s: fired meanwhile = the grasp above; still armed = FOLLOW.
             if self.phase == 'PUSH' and self.abort_wait > 0.0:
                 d['abort_t'] = d.get('abort_t') or now
@@ -185,7 +235,7 @@ class GraspCycleMixin:
         dt = float(np.clip(now - d['t'], 0.0, 0.05))
         d['t'] = now
         # the top of the object is at d['g'] + what the palm did since: the pad reaches it, then push_m past it
-        top = d['g'] + (self.palm - d['palm'])
+        top = d['g'] + ((d['palm_trust'] if d.get('palm_trust') is not None else self.palm) - d['palm'])
         # From the contact (PUSH) the hand is followed in x y only, the height stays at the contact; a hand giving way more
         # than push_give_m is not pressed further: abort.
         if self.phase == 'PUSH' and 'z_top' in d:
@@ -202,12 +252,80 @@ class GraspCycleMixin:
                 step = e * min(1.0, self.pad_track_v * dt / max(n, 1e-9))
                 d['g'][:2] += step
                 top[:2] += step
+        if self.phase == 'DESCEND' and d['h0'] - d['s'] < self.descend_wait_m:
+            # 10/12/2026 16:55 (v20: cube / box / mouse on the palm 0.8-2.1 cm aside after 1.5 s, the descent given up; the target kept
+            # moving with the palm and the close-range D405 grasps): in the last descend_wait_m the target stays where it is in x y,
+            # the arm converges on a still point
+            if d.get('top_xy') is None:
+                d['top_xy'] = top[:2].copy()
+            top[:2] = d['top_xy']
+        if self.phase == 'DESCEND' and getattr(self, 'descend_refine', False) and d['h0'] - d['s'] > self.descend_wait_m:
+            # 10/12/2026 14:40 (val11d, bag: the cube closed on its corners, the heading at the descent's start 32 deg off its faces,
+            # the grasps published on the way down 7 deg; the user: "with the evaluator 86 %": the bench scored every frame's grasp):
+            # on the way down, until descend_wait_m over the contact, the heading follows the newest D405 grasp on the same spot
+            # (within 2.5 cm, approach within 20 deg), the nearer of its two symmetric headings, a third of the way per grasp
+            fresh = [x for x in getattr(self, 'raw_pads', []) if now - x[0] <= 0.3 and float(np.linalg.norm(x[1][:2] - d['g'][:2])) <= 0.025
+                     and float(x[2][:, 2] @ d['R'][:, 2]) >= np.cos(np.radians(20.0))]
+            if fresh and fresh[-1][0] > d.get('refined_t', -1e9):
+                d['refined_t'] = fresh[-1][0]
+                Rn = fresh[-1][2] if getattr(self, 'grasp_cam_locked', False) else align_flip(d['R'], fresh[-1][2])
+                d['R'] = Slerp([0.0, 1.0], Rotation.from_matrix([d['R'], Rn]))(1.0 / 3.0).as_matrix()
         if self.phase == 'DESCEND':
             # 1/12: a descent started with the wrist still turning (grasp_descend_align_deg) stops descend_wait_m before the contact
             # until the wrist is within grasp_align_deg: never on the object askew
-            if d['h0'] - d['s'] - self.descend_v * dt < self.descend_wait_m and self.wrist_turn(d['R']) > np.radians(self.grasp_align_deg):
+            # 10/12/2026 (FR3, the user: "why does it take so long to go down"): hand_descend_time_s > 0 with the Franka Hand: the
+            # descent is a minimum-jerk profile over the whole height (Flash & Hogan 1985: zero speed and acceleration at both ends),
+            # not 5 cm/s held then stopped dead (the KUKA's passive-gripper speed): the TCP reaches the grasp point with the target
+            # instead of ~1 s behind it, and the hand closes at once. 0 = the constant descend_speed_m_s as before
+            T = getattr(self, 'descend_time', 0.0) if getattr(self, 'gripper_active', False) else 0.0
+            if T > 0.0:
+                tau = min(1.0, d.get('tau', 0.0) + dt / T)
+                s_next = max(d['h0'], 0.0) * (10.0 * tau ** 3 - 15.0 * tau ** 4 + 6.0 * tau ** 5)
+            else:
+                s_next = d['s'] + self.descend_v * dt
+            if d['h0'] - s_next < self.descend_wait_m and self.wrist_turn(d['R']) > np.radians(self.grasp_align_deg):
                 return top - d['axis'] * max(d['h0'] - d['s'], 0.0), d['R']
-            d['s'] += self.descend_v * dt
+            # 10/12/2026 14:20 (val11b: mouse and box closed with the real TCP 1.9-2.7 cm SIDEWAYS of the grasp point, a finger on the
+            # mouse's top; dropped / closed empty): the last descend_wait_m only with the real TCP within hand_lateral_tol_m of the
+            # grasp point's line; until then the descent waits there (the arm catches up sideways)
+            lat_tol = getattr(self, 'lateral_tol', 0.0)
+            if lat_tol > 0.0 and self.q is not None and d['h0'] - s_next < self.descend_wait_m:
+                tcp_l = self.fk(self.q)[:3, 3]
+                e_ = top - tcp_l
+                lat = float(np.linalg.norm(e_ - (e_ @ d['axis']) * d['axis']))
+                if lat > lat_tol and now - d.get('lat_t', now) < 2.0:
+                    d['lat_t'] = d.get('lat_t', now)
+                    return top - d['axis'] * max(d['h0'] - d['s'], 0.0), d['R']
+                if lat > lat_tol:   # 10/12 16:55 (v19: closings 1.4-3.2 cm aside, empty / dropped): still aside after 1.5 s: again, not askew
+                    return self.abort_grasp(f'{100 * lat:.1f} cm aside of the grasp point after 2 s')
+            if T > 0.0:
+                d['tau'] = tau
+            if getattr(self, 'gripper_active', False) and hasattr(self, 'touching') and self.touching(now) and not d.get('touch'):
+                # 10/12: touching (the object or the hand) on the way down: no further down, close here (the KUKA's force limit)
+                rem = float(d['h0'] - d['s'])
+                if self.q is not None:   # the REAL TCP's distance from the grasp point (the target can be down already, the arm held up or aside)
+                    tcp_ = self.fk(self.q)[:3, 3]
+                    rem = max(rem, float((d['g'] - tcp_) @ d['axis']), float(np.linalg.norm((top - tcp_) - ((top - tcp_) @ d['axis']) * d['axis'])))
+                # 10/12/2026 13:40 (left-hand cup offers: a finger on the rim 5-7 cm over the grasp point, closed there on the rim's
+                # edge, the cup dropped): touching more than hand_touch_high_m over the grasp point = on something else (the rim, the
+                # hand): no closing there, back up and try again
+                if rem > getattr(self, 'touch_high', 1e9):
+                    # 10/12/2026 16:00 (diag A: the can 0/2 and the box 1/2, a finger on the rim, up and down at the same spot until the
+                    # 25 s were over): the contact's side from the force (it pushes the robot away from what it hit): the next descents
+                    # 1 cm further that way, at most 2 cm (touch_shift, reset at HOME)
+                    fh = np.r_[np.asarray(self.f_ext, float)[:2], 0.0]
+                    if float(np.linalg.norm(fh)) > 1.0 and False:   # 10/12 16:30 off (v18: 20 shifts, the can still 0/4)
+                        sh = getattr(self, 'touch_shift', np.zeros(3)) + 0.01 * fh / float(np.linalg.norm(fh))
+                        n_ = float(np.linalg.norm(sh))
+                        self.touch_shift = sh * min(1.0, 0.02 / max(n_, 1e-9))
+                    self.get_logger().info(f'touch on the way down: {float(np.linalg.norm(self.f_ext)):.1f} N, {100 * rem:.1f} cm over the grasp point: not there, again '
+                                           f'(next descents {100 * float(np.linalg.norm(getattr(self, "touch_shift", np.zeros(3)))):.1f} cm aside)')
+                    return self.abort_grasp(f'touch {100 * rem:.0f} cm over the grasp point')
+                d['touch'] = float(np.linalg.norm(self.f_ext))
+                d['h0'] = d['s']
+                self.get_logger().info(f'touch on the way down: {d["touch"]:.1f} N, {100 * rem:.1f} cm short: closing there')
+            if not d.get('touch'):
+                d['s'] = s_next
             if d['h0'] - d['s'] <= 0.0 and getattr(self, 'gripper_active', False):
                 # FR3 (1/12): the Franka Hand closes when the REAL TCP is at the grasp point (the KUKA's passive gripper went on
                 # pushing 3 cm, so the target's arrival was enough; a parallel gripper closed with the TCP still lagging behind
@@ -217,11 +335,17 @@ class GraspCycleMixin:
                 d['at_t'] = d.get('at_t') or now
                 tcp = self.fk(self.q)[:3, 3] if self.q is not None else None
                 close_to = tcp is not None and float(np.linalg.norm(tcp - top)) <= self.hand_close_tol
+                if d.get('touch'):   # 10/12: stopped by a touch: the TCP is where it can be, close now
+                    close_to, d['in_t'] = True, d.get('in_t') or (now - self.hand_close_dwell)
                 d['in_t'] = (d.get('in_t') or now) if close_to else None
                 if not ((d['in_t'] is not None and now - d['in_t'] >= self.hand_close_dwell) or now - d['at_t'] >= self.hand_close_timeout):
                     return top, d['R']
-                d['push'], d['grip_t'] = 0.0, now
                 err = float(np.linalg.norm(tcp - top)) if tcp is not None else float('nan')
+                # 10/12/2026 (tazza10z: closed by the timeout with the TCP 8.1 cm from the grasp point, held up on the rim / the hand; the
+                # cup dropped): after the timeout, farther than hand_touch_high_m = not at the object: again, no closing in the air
+                if not d.get('touch') and np.isfinite(err) and err > getattr(self, 'touch_high', 1e9):
+                    return self.abort_grasp(f'TCP {100 * err:.0f} cm from the grasp point after {self.hand_close_timeout:.1f} s')
+                d['push'], d['grip_t'] = 0.0, now
                 self.hand_cmd(True, f'at the grasp point, TCP {100 * err:.1f} cm from it')
                 self.rearm_wait, self.grip_t, self.last_fired = True, now, False
                 self.set_phase('GRIP', f'closing the Franka Hand at the grasp point (TCP {100 * err:.1f} cm from it)')
@@ -245,7 +369,22 @@ class GraspCycleMixin:
         elif self.phase == 'GRIP' and getattr(self, 'gripper_active', False):
             # FR3: the hand closing; done when the fingers are still (closed on the object, or on nothing), at most grip_s
             held = self.hand_holds(now)
-            if held is not None or now - d['grip_t'] >= self.grip_s:
+            # 10/12/2026 16:05 (diag A: the Franka Hand closing on the person's thumb / fingers, 117-1154 N): a closing that meets
+            # more than grip_pinch_n of external force in its first grip_pinch_s is on the hand, not only on the object (the object's
+            # squeeze is between the two fingers, ~0 net): open at once, back up, try again
+            pn = getattr(self, 'grip_pinch_n', 0.0)
+            if (pn > 0.0 and self.f_ext is not None and now - d['grip_t'] <= getattr(self, 'grip_pinch_s', 0.6)
+                    and float(np.linalg.norm(self.f_ext)) > pn):
+                self.hand_cmd(False, f'pinching the hand ({float(np.linalg.norm(self.f_ext)):.0f} N)')
+                return self.abort_grasp(f'pinching the hand, {float(np.linalg.norm(self.f_ext)):.0f} N')
+            # 10/12/2026 (FR3 twin, the cup: grip_s 0.5 s is the KUKA's latch; the Franka Hand needs ~0.4 s from 8 cm at 0.1 m/s + the
+            # 0.2 s settle: it lifted at 6-11 mm, still closing, read 'on nothing'): the Franka Hand's own limit, hand_grip_s
+            if held and d.get('held_t') is None:
+                d['held_t'] = now
+            # 10/12/2026 (the user: "close, then give me the time to take the fingers off the handle"): closed on the object, still
+            # hand_lift_after_s before the lift (the person lets go; a lift at once ripped the cup off a fist round its handle)
+            wait = held and now - d['held_t'] < self.hand_lift_after_s
+            if (held is not None and not wait) or now - d['grip_t'] >= self.hand_grip_s + (self.hand_lift_after_s if held else 0.0):
                 self.last_fired = bool(held)
                 self.get_logger().info(f'Franka Hand closed: {"an object between the fingers" if held else "on nothing"}'
                                        f' ({1000 * (self.hand_width or 0.0):.1f} mm)')

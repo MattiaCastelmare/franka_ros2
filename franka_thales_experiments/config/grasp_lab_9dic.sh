@@ -10,7 +10,7 @@ M=/ros2_ws/src/franka_experiments/models/rl_grasp
 export HANDOVER_OBJ_CONF=0.3
 export POSE_ARGS="-p policy_path:=$M/policy_mm9.pt -p gq5_dir:=$M/gq5d5 -p gq5_cw:=3.0 -p gq5_trt:=none -p policy_offset_m:=0.08 \
  -p wall_v2:=true -p palm_v2:=true -p h2r_candidates:=cupline,edge,palmaxis,boxside,parts,recentre \
- -p gq5_kp:=true -p gq5_vec:=true -p temporal:=true -p temporal_lockn:=3 -p temporal_lock:=0.9 -p tracker_min_hz:=27.0"
+ -p gq5_kp:=true -p gq5_vec:=true -p temporal:=true -p temporal_lockn:=3 -p temporal_lock:=0.9 -p tracker_min_hz:=27.0 -p hand_surface_gap_m:=0.01 -p d455_skeleton_gap_m:=0.01"
 # the brain (handover_manager): one new offer under 0.35, the next offer always taken
-export BRAIN_ARGS="-p reoffer_below:=0.35"
+export BRAIN_ARGS="-p reoffer_below:=0.35 -p reoffer_score_s:=2.0"   # 10/12 17:05: the best score over 2 s (the bench: after ~10 views), not 0.5 s (twin: 20 of 30 re-offers at 0.30-0.35)
 echo "grasp: gq5d5 + cw 3 + mm9 + memory / 3-view lock (POSE_ARGS); new offer under 0.35 (BRAIN_ARGS); HANDOVER_OBJ_CONF=0.3"

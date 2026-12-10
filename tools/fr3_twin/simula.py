@@ -26,6 +26,8 @@ B = Path(__file__).resolve().parent
 # 1/12: in franka_ros2 the workspace is the repo itself (tools/fr3_twin/ -> ../..), mounted as /ros2_ws/src; FR3_WS to change it
 WS = Path(os.environ.get('FR3_WS', B.parents[1])).resolve()
 OUT = WS / 'risultati'
+# 10/12/2026 (the user: "use the whole PC"): DOMINIO=<n> runs this twin on its own ROS domain, so several run side by side (88, 89, ...)
+DOMAIN = os.environ.get('DOMINIO', '87')
 NAME = os.environ.get('FR3_CONTAINER', 'franka_ros2')
 if len(sys.argv) < 3:
     sys.exit(__doc__)
@@ -52,7 +54,7 @@ env = {
     'POSE_SCRIPT': f"{S}/{e('POSE_SCRIPT', 'handover_grasp_rl.py')}", 'EXEC_SCRIPT': f'{S}/handover_grasp_wait.py',
     'POSE_ARGS': pose, 'EXEC_ARGS': executor,
     'GS_MULTI_PIECE': '1', 'GS_PRESERVE_HOLES': '1', 'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
-    'ROS_DOMAIN_ID': '87', 'ROS_LOCALHOST_ONLY': '1',
+    'ROS_DOMAIN_ID': DOMAIN, 'ROS_LOCALHOST_ONLY': '1',
     # 9/12 (lab Alienware: the D455 depth reached the tracker emulation 170-320 ms late over UDP, half the tracker frames lost):
     # FR3_DDS=shm (default; FR3_DDS=udp the old transport) -> Fast DDS shared memory with 64 MB segments (fastdds_shm.xml of the repo, as on the real robot)
     **({'FASTRTPS_DEFAULT_PROFILES_FILE': '/ros2_ws/src/fastdds_shm.xml'} if os.environ.get('FR3_DDS', 'shm') == 'shm' else {}),
@@ -70,7 +72,7 @@ env.update({k: os.environ[k] for k in ('BRAIN_ARGS', 'FOLLOWER_ARGS') if os.envi
 objects = e('OGGETTI', 'mouse,ball,screwdriver,pen,cup,hammer,watch,cube,box,can,bottle')
 # PIPELINE=franka (1/12): franka_thales_experiments, the KUKA's structure (gemello/sim_franka.launch.py); default the FR3 executor
 LAUNCH = 'sim_franka.launch.py' if e('PIPELINE', '') == 'franka' else 'sim.launch.py'
-launch = (f"ros2 launch /ros2_ws/src/gemello/{LAUNCH} viewer:={e('VIEWER', 'false')} rviz:=false grasps:=hggd "
+launch = (f"ros2 launch /ros2_ws/src/gemello/{LAUNCH} viewer:={e('VIEWER', 'false')} rviz:=false grasps:={e('GRASPS', 'hggd')} "
           f"sway_m:={e('SWAY_M', '0.0015')} sway_hz:=0.5 trials:={trials} objects:={objects} seed:={seed} "
           f"detect_s:=0.03 detect_lag_s:=0.02 {e('LAUNCH_EXTRA', '')}")
 inner = ('ulimit -c 0 && source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && '
@@ -86,7 +88,7 @@ if e('GIUNTI', '0') == '1':   # joint logger nel container: /NS_1/joint_states +
     def run_logger():
         global logger
         time.sleep(5)
-        logger = subprocess.Popen(['docker', 'exec', '-e', 'ROS_DOMAIN_ID=87', '-e', 'ROS_LOCALHOST_ONLY=1', NAME, 'bash', '-lc',
+        logger = subprocess.Popen(['docker', 'exec', '-e', f'ROS_DOMAIN_ID={DOMAIN}', '-e', 'ROS_LOCALHOST_ONLY=1', NAME, 'bash', '-lc',
                                    'source /opt/ros/humble/setup.bash && cd /ros2_ws/src/gemello && '
                                    f'exec python3 joint_logger.py /ros2_ws/src/risultati/joints_{label}.npz'],
                                   stdout=open(OUT / f'joints_{label}.out', 'w'), stderr=subprocess.STDOUT)
@@ -95,20 +97,29 @@ if e('GIUNTI', '0') == '1':   # joint logger nel container: /NS_1/joint_states +
 # 1/12 (the user: "a bag of the Franka after the run too, to work on the twin"): BAG=1 records every topic of the twin but the
 # rendered images (heavy, made again by running it) in risultati/bag_<label>, zstd per message
 bagger = None
+TASKSET = ('taskset -c ' + os.environ['FR3_CPUS'] + ' ') if os.environ.get('FR3_CPUS') else ''
+BAG_TOPICS = ['/handover/grasp_phase', '/handover/hand_state', '/handover/grasp_pose', '/handover/d405_hold', '/handover/d405_object',
+              '/handover/d455_object', '/handover/hand_object', '/tf', '/tf_static', '/grasp_sim/offer', '/grasp_sim/held',
+              '/grasp_sim/hand_actual', '/grasp_sim/hand_force', '/grasp_sim/gripper', '/grasp_sim/reflex',
+              '/franka_robot_state_broadcaster/external_wrench_in_base_frame', '/NS_1/franka/joint_states', '/NS_1/joint_states',
+              '/camera/camera/color/camera_info', '/d405/d405/color/camera_info', '/handover/command', '/rosout']
+BAG_SEL = ("-a --compression-mode message --compression-format zstd -x '.*(image_raw|object_mask|depth|points|compressed).*'"
+           if e('BAG_TUTTO', '0') == '1' else ' '.join(BAG_TOPICS))
 if e('BAG', '0') == '1':
-    bagger = subprocess.Popen(['docker', 'exec', '-e', 'ROS_DOMAIN_ID=87', '-e', 'ROS_LOCALHOST_ONLY=1', NAME, 'bash', '-lc',
+    bagger = subprocess.Popen(['docker', 'exec', '-e', f'ROS_DOMAIN_ID={DOMAIN}', '-e', 'ROS_LOCALHOST_ONLY=1', NAME, 'bash', '-lc',
                                'source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && cd /ros2_ws/src/risultati && '
-                               f'rm -rf bag_{label} && exec ros2 bag record -a -o bag_{label} --compression-mode message '
-                               "--compression-format zstd -x '.*(image_raw|object_mask|depth|points|compressed).*'"],  # camera_info kept: camera rates
+                               f'rm -rf bag_{label} && exec {TASKSET}ros2 bag record -o bag_{label} ' + BAG_SEL],
+                              # 10/12/2026 (4 twins side by side: each recorder of -a took ~1.1 cores, off the twins' cores, load 55 on 32):
+                              # BAG_TUTTO=1 = everything but the images, as before; default the analysis topics only, uncompressed
                               stdout=open(OUT / f'bag_{label}.out', 'w'), stderr=subprocess.STDOUT)
 log_path = OUT / f'{label}.log'
 with log_path.open('w') as log:
     rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
 if bagger is not None:
-    subprocess.run(['docker', 'exec', NAME, 'bash', '-c', "pkill -INT -f '[r]os2 bag record -a -o bag_'; true"])
+    subprocess.run(['docker', 'exec', NAME, 'bash', '-c', f"pkill -INT -f '[r]os2 bag record.* -o bag_{label} '; true"])
     bagger.wait(timeout=30)
 if logger is not None:
-    subprocess.run(['docker', 'exec', NAME, 'bash', '-c', 'pkill -INT -f "[j]oint_logger.py"; true'])
+    subprocess.run(['docker', 'exec', NAME, 'bash', '-c', f'pkill -INT -f "[j]oint_logger.py /ros2_ws/src/risultati/joints_{label}.npz"; true'])
     time.sleep(3)
 meta.update(exit_code=rc, end=time.time())
 text = log_path.read_text(errors='replace')

@@ -104,7 +104,7 @@ other_object_m: 0.0
 other_object_s: 3.0
 follow_nothing_neutral: false
 grip_offset_model: true
-grasp_commit: true
+grasp_commit: false              # 10/12 18:00 FR3 (v27: 80 % held, the can 0/4 -> 2/4): the grasp node already locks the best grasp over 3 views (temporal lock, as the bench); the KUKA commit (first family repeated 5 times) made the wrist chase switches; KUKA true
 grasp_turn_stable_s: 1.0   # 27/11 (lab 182933: jerky moments mid-follow at each grasp switch, the wrist restarting its turn): 0.5 -> 1.0
 descend_min_hold_score: 0.8
 grasp_z_gain: 0.05
@@ -194,7 +194,10 @@ min_tcp_radius_m: 0.3
 view_m: 0.15
 pregrasp_m: 0.12
 approach_rise_m: 0.0
-confirm_fraction: 0.3
+confirm_fraction: 1.0              # 10/12 FR3 (KUKA lab: approach straightness 1.34, tool turn 18 deg; FR3 twin 2.43, 103 deg: to 30 % of the way, then tilting the D405 60 deg to the palm, then on): the look goes straight to the follow pose over the hand, the D405 framing it, the tool vertical; KUKA 0.3
+confirm_look_deg: 0.0            # 10/12 14:50: off again (it tilted the tool up to 60 deg; with confirm_fraction 1 the follow pose frames the hand); 13:00 60 (left hand not in the D405)
+                                 # the hand in the D405, the camera on the table beside it): in CONFIRM the D405 kept on the palm, <= 60 deg off down
+confirm_above_m: 0.0             # 10/12 14:50: the follow pose's own height (view_m over the palm); 13:00 0.25
 grasp_max_age_s: 0.8
 align_m: 0.04
 hold_s: 1.5
@@ -235,7 +238,7 @@ offer_retract_frames: 4
 grasp_settle_s: 0.3
 grasp_align_m: 0.025
 grasp_align_deg: 12.0
-grasp_descend_align_deg: 20.0   # 1/12 (5e, replays of 3 runs): 12 -> 20, descents 5/7 -> 8/9, to DESCEND 1.9 -> 1.2 s, no more aborts; 12 = as before
+grasp_descend_align_deg: 35.0   # 10/12 13:40: 35 -> 15 (left-hand cup offers: a descent stopped by a finger on the rim closed with the turn unfinished, 35-45 deg off radial, the cup dropped); 10/12 FR3 35 (faster); before: 20.0   # 1/12 (5e, replays of 3 runs): 12 -> 20, descents 5/7 -> 8/9, to DESCEND 1.9 -> 1.2 s, no more aborts; 12 = as before
 grasp_descend_wait_m: 0.03     # ... stopping this far over the contact until the wrist is within grasp_align_deg
 descend_speed_m_s: 0.05
 push_m: 0.03
@@ -251,6 +254,8 @@ lift_m: 0.12
 grasp_abort_wait_s: 0.5
 grasp_abort_move_m: 0.05
 grasp_abort_speed_m_s: 0.25
+grasp_abort_speed_hold_s: 0.25  # 10/12 FR3 twin: the speed abort only if it lasts (palm jumps under the gripper, the true hand still)
+grasp_d405_stay_m: 0.07          # 10/12 (left-hand offers: the D455 palm jumped 10-20 cm to the other hand under the gripper): the D405 seeing the object within this of the grasp point overrules a 'hand moved' abort; 0 = off
 after_grasp_cooldown_s: 6.0
 target_omega: 12.0
 target_filter: third_order
@@ -363,7 +368,7 @@ goal_ff_tau_s: 0.2
 goal_ff_max_m_s: 0.35
 approach_s: 1.5
 approach_blend_s: 0.8
-rot_rate_deg_s: 40.0
+rot_rate_deg_s: 90.0          # 10/12 FR3 (v14: 38-63 waits "turning to its heading" per twin, 40 deg/s = 4.5 s for half a turn; FR3 joint 7 2.6 rad/s); KUKA 40
 shake_rate_deg_s: 180.0
 home_joints: [0.0]
 palm_kalman_sigma_a: 3.0
@@ -379,7 +384,7 @@ grasp_keep_s: 3.0
 # 1/12 (141650: the first descent 3.6-4.2 cm beside the object, which had slid in the hand after the commit; every D405 grasp was on
 # it): at the descent start and while descending (until grasp_pad_track_min_h_m from the top) the pad goes to the median of the D405
 # grasps of the last grasp_pad_track_s with the committed heading, within grasp_pad_track_max_m / _dz_m, at most _speed_m_s
-grasp_pad_track: true
+grasp_pad_track: false          # 10/12 17:20 lean FR3 brain (the bench executes the chosen grasp as it is); was true
 # 1/12 (152319, the user: "only when the D405 is practically all dark"): at the verdict, the gripper nets still 'armed', the D405 view
 # covered (depth missing or < 10 cm) in >= grasp_covered_frac of the view in EVERY frame from grasp_occluded_from_s AND the D455 seeing the
 # hand empty = held (follow/grasp_cycle.py covered_held). A fallen object leaves the view open: no. 161840 at 16:20:08: the case held,
@@ -411,10 +416,33 @@ hand_finger_joints: [fr3_finger_joint1, fr3_finger_joint2]
 hand_joint_states_topic: /NS_1/joint_states
 hand_service: /NS_1/gripper_controller/set_gripper   # std_srvs/SetBool, True = close (franka_rt_controllers gripper_controller)
 hand_open_min_width_m: 0.07      # fully open 0.08 m
-hand_empty_width_m: 0.004        # closed on nothing: the fingers meet (< 4 mm)
+hand_empty_width_m: 0.0015       # closed on nothing: the fingers meet (< 1.5 mm; 10/12: 4 mm = a cup wall held, read 2-3 mm in the twin: opened with the cup in it)
 hand_settle_s: 0.2               # fingers still this long = the closing (or opening) is over
+hand_grip_s: 1.5                 # 10/12: GRIP waits the fingers still up to this (8 cm at 0.1 m/s = 0.4 s + settle); grip_s 0.5 is the KUKA latch's
+hand_lift_after_s: 0.4          # 10/12 (the user, a cup by its handle): closed on the object, this long still before the lift: the person lets go
+hand_touch_high_m: 0.015          # 10/12: a touch on the way down more than this over the grasp point (a finger on a rim, on the hand): no closing, again
+hand_lateral_tol_m: 0.0           # 10/12 17:20 lean FR3 brain; was 0.008         # 10/12 (val11b: mouse, box closed 2-3 cm sideways): the last descend_wait_m of the descent only with the real TCP within this sideways of the grasp point (1.5 s at most); 0 = off
+grasp_descend_refine: false      # 10/12 17:20 lean FR3 brain; was true       # 10/12 (cube on its corners: the heading frozen at the descent's start, 32 deg off; the later grasps 7 deg): on the way down the heading follows the newest grasps on the same spot
+grasp_standoff_tol_m: 0.0        # 10/12 (the user): the descent only with the REAL TCP at the standoff (pregrasp_m back along the approach) within this ...
+grasp_standoff_deg: 10.0         # ... and turned within this; 0 m = off (as before: the target within grasp_align_m and grasp_descend_align_deg)
+grip_pinch_n: 0.0                # 10/12 (diag A: the hand closed on the thumb, 117-1154 N): more external force than this in the first grip_pinch_s of the closing -> open, back up, again; 0 = off
+grip_pinch_s: 0.6
+grasp_fast_score: 0.0            # 10/12 (the user: high-confidence grasps are good grasps): a grasp scored >= this (median of the last 0.5 s) descends at once ...
+grasp_fast_hand_v: 0.10          # ... with the hand under this speed (not 'still') ...
+grasp_fast_align_deg: 45.0       # ... and the wrist within this of its heading, no settle time; 0 score = off
+return_restart: false            # 10/12 (the user): after every attempt the arm goes all the way home before a new look (KUKA: a new look straight from RETURN)
+home_real_m: 0.02                # 10/12 (twin: HOME with the real TCP 12-25 cm away): HOME only with the measured TCP this close to home ...
+home_real_deg: 10.0              # ... and turned at most this from it; no new look before
 hand_present_open_s: 0.8         # give: the person's hand at the object, still, this long -> open
 gripper_active: true             # the grasp cycle of an active gripper: DESCEND -> GRIP (close) -> LIFT, no PUSH
 hand_close_tol_m: 0.006          # close when the real TCP is within 6 mm of the grasp point (the FR3 executor's TIGHT approach_tol)
-hand_close_dwell_s: 0.4          # ... for 0.4 s (its close_dwell_s)
+hand_close_dwell_s: 0.1          # ... for 0.1 s (10/12: 0.4, the executor's close_dwell_s, with the min-jerk descent the TCP arrives with the target)
+hand_wrench_topic: /franka_robot_state_broadcaster/external_wrench_in_base_frame   # 10/12: the FR3 external force estimate (O_F_ext_hat_K, base frame)
+hand_descend_force_n: 0.0         # 10/12 17:20 lean FR3 brain (v23: 73 % held, 2 % re-offers, score 34 vs 23 with the rules): no touch stop / close-at-touch; was 10.0        # 10/12: external force (FR3 estimate) over this in the descent: stop and close there (KUKA push_force_limit_n 10 N); 0 = off
+grasp_early_yaw: true            # 10/12 (the user): the last joint starts turning to the grasp's heading while following, not at the commit
+grasp_early_yaw_tau_s: 0.6       # ... low-passed (a grasp switch is not a jerk)
+grasp_camera_xy: [-0.059, -0.009]  # 10/12: the D405 in the TCP frame (d405_extrinsics on fr3_link8, the hand -45 deg): of the two symmetric headings the camera away from the hand
+grasp_camera_min_m: 0.08        # 10/12: the shorter wrist turn unless its D405 would come nearer the palm than this
+grasp_q7_max_rad: 2.5            # 10/12 (left-hand offers: joint 7 at -2.87 of +-2.90, the gripper 90 deg off the grasp): of the two symmetric headings the one keeping joint 7 within this
+hand_descend_time_s: 2.0         # 10/12: the descent as a minimum-jerk profile of 2 s (12 cm: peak 0.11 m/s; KUKA 1.86 s, 0.083 m/s); 0 = descend_speed_m_s
 hand_close_timeout_s: 2.0        # close anyway 2 s after the target reached the grasp point

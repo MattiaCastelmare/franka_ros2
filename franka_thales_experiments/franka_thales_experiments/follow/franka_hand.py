@@ -17,6 +17,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, Float32MultiArray
 from std_srvs.srv import SetBool
+from geometry_msgs.msg import WrenchStamped
 
 
 class FrankaHandMixin:
@@ -25,7 +26,18 @@ class FrankaHandMixin:
         self.hand_names = list(par('hand_finger_joints'))
         self.hand_open_min = float(par('hand_open_min_width_m'))     # opening of a ready hand (fully open 0.08 m)
         self.hand_empty = float(par('hand_empty_width_m'))           # closed on nothing: narrower than this
-        self.hand_settle_s = float(par('hand_settle_s'))             # the fingers still for this long = settled
+        self.hand_settle_s = float(par('hand_settle_s'))
+        self.hand_grip_s = float(par('hand_grip_s'))
+        self.return_restart = bool(par('return_restart'))
+        self.home_real_m, self.home_real_deg = float(par('home_real_m')), float(par('home_real_deg'))   # 10/12: HOME = the measured TCP home           # 10/12: false = back home before any new look (targets RETURN)
+        self.hand_lift_after_s = float(par('hand_lift_after_s'))
+        self.touch_high = float(par('hand_touch_high_m'))
+        self.lateral_tol = float(par('hand_lateral_tol_m'))
+        self.descend_refine = bool(par('grasp_descend_refine'))
+        self.standoff_tol, self.standoff_deg = float(par('grasp_standoff_tol_m')), float(par('grasp_standoff_deg'))   # 10/12: the real TCP at the standoff before the descent
+        self.grip_pinch_n, self.grip_pinch_s = float(par('grip_pinch_n')), float(par('grip_pinch_s'))   # 10/12: a closing on the hand opens again
+        self.fast_score, self.fast_hand_v, self.fast_align_deg = float(par('grasp_fast_score')), float(par('grasp_fast_hand_v')), float(par('grasp_fast_align_deg'))   # 10/12: the fast lane      # 10/12: the heading follows the newest D405 grasps on the way down          # 10/12: the last cm of the descent only with the TCP this close sideways
+        self.d405_stay = float(par('grasp_d405_stay_m'))           # 10/12: the D405's object within this of the grasp: no 'hand moved' abort          # 10/12: a touch this far over the grasp point aborts instead of closing     # 10/12: closed on the object, the person's time to let go before the lift                 # 10/12: the closing's limit in GRIP (KUKA: grip_s)             # the fingers still for this long = settled
         self.hand_present_open_s = float(par('hand_present_open_s'))  # give: the hand at the object this long -> open
         self.hand_width, self.hand_width_t, self.hand_moving_t = None, -1e9, -1e9
         self.hand_closed_cmd, self.hand_cmd_t = False, -1e9
@@ -37,6 +49,21 @@ class FrankaHandMixin:
         self.hand_close_tol = float(par('hand_close_tol_m'))         # the real TCP this near the grasp point ...
         self.hand_close_dwell = float(par('hand_close_dwell_s'))     # ... for this long -> close
         self.hand_close_timeout = float(par('hand_close_timeout_s'))  # close anyway this long after the target arrived
+        # 10/12/2026 (the user: "the contacts with the hand moderate, as the KUKA's in the lab": KUKA push peak 4.9 N p50, 10.3 p95, 12.3 max,
+        # its push stopped at push_force_limit_n 10 N): the FR3's own estimate of the external force (franka_robot_state_broadcaster,
+        # O_F_ext_hat_K in the base frame) over hand_descend_force_n during the descent = touching: stop there and close
+        self.f_ext, self.f_ext_t = None, -1e9
+        self.descend_force = float(par('hand_descend_force_n'))
+        if self.descend_force > 0.0:
+            self.create_subscription(WrenchStamped, str(par('hand_wrench_topic')),
+                                     self.on_wrench, qos_profile_sensor_data)
+        self.descend_time = float(par('hand_descend_time_s'))
+        self.early_yaw_on = bool(par('grasp_early_yaw'))            # 10/12: the wrist turns towards the grasp while following (targets.early_yaw)
+        self.early_yaw_tau = float(par('grasp_early_yaw_tau_s'))
+        cxy = [float(v) for v in par('grasp_camera_xy')]          # 10/12: the D405 in the TCP frame (x y), for targets.camera_away; [] = off
+        self.cam_xy = np.array(cxy) if len(cxy) == 2 else None
+        self.cam_min = float(par('grasp_camera_min_m'))
+        self.q7_max = float(par('grasp_q7_max_rad'))               # 10/12: the grasp heading keeping joint 7 within this (0 = off)            # 10/12: turned the long way only if the camera would be nearer than this   # 10/12: minimum-jerk descent of this duration (grasp_cycle); 0 = constant speed
 
     # -- reading
     def on_hand_joints(self, msg):
@@ -45,9 +72,22 @@ class FrankaHandMixin:
             return
         w = float(sum(pos[n] for n in self.hand_names))
         now = self.now()
-        if self.hand_width is None or abs(w - self.hand_width) > 0.0005:
-            self.hand_moving_t = now
+        # 10/12/2026 (FR3 twin, the cup: "closed on an object (45 mm)" then lifted, the fingers still closing, never on the wall): the
+        # joint states come at up to 1 kHz, a closing finger moves ~0.1 mm per message, under 0.5 mm: the per-message change read
+        # 'still' and the hand 'settled' 0.2 s after the command, mid-way. Moving = 0.5 mm from where it was last seen moving
+        ref = getattr(self, 'hand_ref_w', None)
+        if self.hand_width is None or ref is None or abs(w - ref) > 0.0005:
+            self.hand_moving_t, self.hand_ref_w = now, w
         self.hand_width, self.hand_width_t = w, now
+
+    def on_wrench(self, msg):
+        f = msg.wrench.force
+        self.f_ext, self.f_ext_t = np.array([f.x, f.y, f.z], float), self.now()
+
+    def touching(self, now):
+        """10/12: the external force over hand_descend_force_n (fresh, < 0.1 s): the robot touches something."""
+        return (self.descend_force > 0.0 and self.f_ext is not None and now - self.f_ext_t < 0.1
+                and float(np.linalg.norm(self.f_ext)) > self.descend_force)
 
     def hand_settled(self, now):
         return self.hand_width is not None and now - self.hand_moving_t >= self.hand_settle_s

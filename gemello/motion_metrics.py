@@ -25,7 +25,7 @@ if len(back):
     if len(kb):
         pt, ph = pt[:kb[0] + 1], ph[:kb[0] + 1]
 qidx = [(model.joints[model.getJointId(n)].idx_q, i + 1) for i, n in enumerate(names) if model.existJointName(n) and 'finger' not in n]
-START, DESC, END = (('CONFIRM', 'FOLLOW'), 'DESCEND', 'PUSH') if robot == 'kuka' else (('PREGRASP',), 'APPROACH', 'CLOSE')
+START, DESC, END = (('CONFIRM', 'FOLLOW'), 'DESCEND', 'PUSH') if robot == 'kuka' else ((('CONFIRM', 'FOLLOW'), 'DESCEND', 'GRIP') if robot == 'twin' else (('PREGRASP',), 'APPROACH', 'CLOSE'))   # 10/12: twin = FR3 with the KUKA brain (DESCEND -> GRIP, no push)
 
 
 def fk(row):

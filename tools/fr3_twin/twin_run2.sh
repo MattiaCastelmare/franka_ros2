@@ -11,7 +11,7 @@ L=$1; S=$2; PX=$3; EX=$4; EV=$5
 RTF_MIN=${RTF_MIN:-0.34}
 for attempt in 1 2 3; do
   [ -f $R/$L.json ] && break
-  while [ -f $H/HEAVY_BUSY ] || [ -f $H/TWIN_RUNNING ] || [ "$(free -m | awk 'NR==2{print $7}')" -lt 4000 ]; do sleep 30; done
+  while { [ -f $H/LAB_RUN ] && kill -0 "$(cat $H/LAB_RUN)" 2>/dev/null; } || [ -f $H/HEAVY_BUSY ] || [ -f $H/TWIN_RUNNING ] || [ "$(free -m | awk 'NR==2{print $7}')" -lt 4000 ]; do sleep 30; done
   echo "$L seed $S $(date '+%H:%M')" > $H/TWIN_RUNNING
   trap 'rm -f '"$H"'/TWIN_RUNNING' EXIT; trap 'rm -f '"$H"'/TWIN_RUNNING; exit 1' INT TERM
   echo "$(date '+%H:%M') start $L (seed $S, attempt $attempt)" >> $R/gemello_8dic.log

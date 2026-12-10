@@ -117,6 +117,7 @@ class Grasp(Node):
         self.last_palm = None
         self.pub = self.create_publisher(HandObjectState, '/handover/hand_object', 10)
         self.hold_pub = self.create_publisher(Int8, '/handover/d405_hold', 10)  # each D405 frame: 1 held, 2 empty hand, 3 object alone, 0 nothing
+        self.obj_mask_pub = self.create_publisher(Image, '/handover/d405_object_mask', 2)   # 10/12: the object's mask on the D405 (see the frame loop)
         self.hands_pub = self.create_publisher(Image, '/handover/d405_hands_mask', 2)  # quarter size, mono8, with the stamp of the D405 frame
         # The armed fingers are dark in two corners of the D405 image; both light = fired (or not armed).
         self.fingers_pub = self.create_publisher(Bool, '/handover/gripper_open_seen', 5)
@@ -499,6 +500,14 @@ class Grasp(Node):
                 if not (checking and not observed):  # the object in the gripper is not "an object with no hand" for the hold score
                     self.hold_pub.publish(Int8(data=1 if obj is not None else 2 if observed else
                                                3 if getattr(self.detector, 'saw_object', False) else 0))
+                # 10/12/2026 (the user: "show me what the D405 sees, the object's segmentation in green, live"): the object's mask of
+                # this D405 frame (quarter size, mono8, the frame's stamp; empty when no object) for tools/fr3_twin/vista_d405.py
+                om = np.zeros((rgb.height // 2, rgb.width // 2), np.uint8)
+                if obj is not None and obj.get('mask') is not None:
+                    om = (obj['mask'][::2, ::2] & ~obj.get('hand', np.zeros_like(obj['mask']))[::2, ::2]).astype(np.uint8) * 255
+                mo = self.bridge.cv2_to_imgmsg(om, 'mono8')
+                mo.header = rgb.header
+                self.obj_mask_pub.publish(mo)
                 hands = getattr(self.detector, 'hands_mask', None)
                 if hands is not None:
                     m = self.bridge.cv2_to_imgmsg(hands[::2, ::2].astype(np.uint8) * 255, 'mono8')

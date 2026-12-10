@@ -107,6 +107,8 @@ class HandoverManager(FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionM
         return self.get_clock().now().nanoseconds * 1e-9
 
     def set_phase(self, phase, reason=''):
+        if phase == 'HOME':
+            self.touch_shift = np.zeros(3)   # 10/12: the rim-touch shift (grasp_cycle) is per offer
         if phase != self.phase:
             if phase == 'OFFER' and self.phase != 'SHAKE':   # 22/11: the give resumed after a "no" is the same give
                 self.give_start_t = self.now()   # 20/11: an object leaving the gripper from here on is this give's (taken_now)

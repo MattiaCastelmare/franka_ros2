@@ -277,11 +277,81 @@ class TargetMixin:
         w = x * x * (3.0 - 2.0 * x)
         return self._soft0[1] + w * (np.asarray(p, float) - self._soft0[1])
 
+    def q7_after(self, Rc):
+        """10/12/2026: joint 7 predicted for the tool heading Rc (tool about vertical): q7 now + the yaw to turn / d(yaw)/d(q7), the
+        sensitivity from the arm's own kinematics at the present joints. None without joints."""
+        if self.q is None:
+            return None
+        yaw = lambda R: float(np.arctan2(R[1, 0], R[0, 0]))
+        T0 = self.fk(self.q)
+        q1 = np.array(self.q, float).copy(); q1[6] += 0.05
+        s_ = (yaw(self.fk(q1)[:3, :3]) - yaw(T0[:3, :3])) / 0.05
+        s_ = s_ if abs(s_) > 0.3 else (1.0 if s_ >= 0 else -1.0)
+        dy = (yaw(Rc) - yaw(T0[:3, :3]) + np.pi) % (2.0 * np.pi) - np.pi
+        return float(self.q[6]) + dy / s_
+
+    def camera_away(self, R_ref, R, p):
+        """Of the two symmetric headings of a grasp R at p (the Franka Hand's fingers are symmetric):
+        10/12/2026, 13:20 (tazza10v, left-hand offers: the gripper came down turned ~90 deg from the grasp, joint 7 at -2.87 of +-2.90, a
+        finger on the cup's rim; 10u a joint-7 reflex at 5.5 rad/s): first the heading whose joint 7 stays within grasp_q7_max_rad;
+        then the shorter turn (the user: "minimal movements"), the other only if the shorter one's D405 comes within grasp_camera_min_m
+        of the palm (the user: "the camera must not hit the fingers") and its camera is farther."""
+        F = np.diag([-1.0, -1.0, 1.0])
+        if getattr(self, 'grasp_cam_locked', False):
+            return R   # 10/12: only this heading keeps the D405 off the hand / object (grasp node): never turned 180 deg
+        short = align_flip(R_ref, R)
+        other = short @ F
+        lim = getattr(self, 'q7_max', 0.0)
+        if lim > 0.0:
+            qs, qo = self.q7_after(short), self.q7_after(other)
+            if qs is not None and qo is not None:
+                ok_s, ok_o = abs(qs) <= lim, abs(qo) <= lim
+                if ok_s != ok_o:
+                    return short if ok_s else other
+                if not ok_s:
+                    return short if abs(qs) <= abs(qo) else other
+        off = getattr(self, 'cam_xy', None)
+        if off is None or self.palm is None or p is None:
+            return short
+        p = np.asarray(p, float)
+        d_s = float(np.linalg.norm(p + short[:, :2] @ off - self.palm))
+        if d_s >= getattr(self, 'cam_min', 0.08):
+            return short
+        d_o = float(np.linalg.norm(p + other[:, :2] @ off - self.palm))
+        if lim > 0.0:
+            qo = self.q7_after(other)
+            if qo is not None and abs(qo) > lim:
+                return short
+        return other if d_o > d_s + 0.02 else short
+
+    def early_yaw(self, now, R_view):
+        """10/12/2026 (FR3, the user: "for long objects taken short from above the last joint turns the gripper at the very end; it
+        could start before"): while following, before the grasp is committed and turned to, the view's orientation turned about the
+        vertical towards the heading of the grasp seen now (of the two symmetric headings the nearer), low-passed (grasp_early_yaw_tau_s)
+        so that a grasp switch is not a jerk: the last joint is already near the grasp's heading when the commit comes. Off: R_view."""
+        if not getattr(self, 'early_yaw_on', False):
+            return R_view
+        g = self.grasp[1] if self.grasp_fresh(now) else None
+        want = 0.0
+        if g is not None:
+            g = self.camera_away(R_view, g, self.grasp[0])   # 10/12: the heading with the camera away from the hand
+            a = np.arctan2(g[1, 0], g[0, 0]) - np.arctan2(R_view[1, 0], R_view[0, 0])
+            a = (a + np.pi) % (2 * np.pi) - np.pi
+            want = float(a)
+        dt = float(np.clip(now - getattr(self, '_ey_t', now), 0.0, 0.1))
+        self._ey_t = now
+        cur = getattr(self, '_ey', 0.0)
+        cur += (want - cur) * (1.0 - np.exp(-dt / max(self.early_yaw_tau, 1e-3)))
+        self._ey = cur
+        c, s_ = np.cos(cur), np.sin(cur)
+        return np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]]) @ R_view
+
     def follow_goal(self, now):
         p, R_view = self.view_goal()
         # In a plain follow the gripper never turns to a grasp: only the position with the standoff.
         if not self.grasp_on:
             return p, R_view
+        R_view = self.early_yaw(now, R_view)
         if self.gc_on:  # a committed grasp: towards its heading from now on, while approaching (the orientation filter makes it one smooth turn)
             c = self.gc.current(now, self.palm_raw if self.palm_raw is not None else self.palm)
             # The wrist turns only to a grasp kept for grasp_turn_stable_s with the hand slower than grasp_turn_speed; otherwise it
@@ -291,7 +361,7 @@ class TargetMixin:
             if c is not None and self.gc.t_commit is not None and now - self.gc.t_commit >= self.turn_stable and slow:
                 # 27/11 (lab 165126: the wrist turned -130 deg before the descent, +50 was the same grasp): of the two symmetric
                 # headings the one nearer the follow's own (R_view), not the present one (the turn crept after the grasps' headings)
-                return p, align_flip(R_view, c[1])
+                return p, self.camera_away(R_view, c[1], c[0])   # 10/12: align_flip, the camera away from the hand
             return p, R_view
         if self.grasp_fresh(now):
             R = self.grasp[1]
@@ -355,6 +425,24 @@ class TargetMixin:
         return bp, R
 
     def goal(self, now):
+        """10/12/2026: _goal, and with the Franka Hand a touch (external force over hand_descend_force_n) outside the descent / grip /
+        give stops the arm there and backs it up 2 cm (the FR3's collision behaviour; the twin: 300 N on the person's fingers in
+        CONFIRM, the KUKA's contacts in the lab at most 12 N): for hand_touch_hold_s, then the phase goes on."""
+        if getattr(self, 'gripper_active', False) and hasattr(self, 'touching') and self.q is not None \
+                and self.phase in ('CONFIRM', 'FOLLOW', 'RETURN', 'HOME', 'OFFER', 'INSPECT', 'GESTURE', 'LIFT'):
+            if self.touching(now) and now - getattr(self, '_touch_t', -1e9) > 0.3:
+                T = self.fk(self.q)
+                # 10/12/2026 (twin 12:23, the robot pressed on the person's body and hand 300-570 N in CONFIRM / RETURN, backing up
+                # 2 cm UP into the same contact each time): back up 3 cm ALONG the external force (away from what it touches), +1 cm up
+                f = np.asarray(self.f_ext, float)
+                u = f / max(float(np.linalg.norm(f)), 1e-6)
+                self._touch_t, self._touch_goal = now, (T[:3, 3] + 0.03 * u + np.array([0.0, 0.0, 0.01]), T[:3, :3].copy())
+                self.get_logger().info(f'touch in {self.phase}: {float(np.linalg.norm(f)):.1f} N: stop and back off 3 cm along it')
+            if now - getattr(self, '_touch_t', -1e9) < 0.6:
+                return self._touch_goal
+        return self._goal(now)
+
+    def _goal(self, now):
         home_p, home_R = self.home
         if self.phase == 'SHAKE':
             return self.shake_goal(now, home_p, home_R)
@@ -410,6 +498,8 @@ class TargetMixin:
         self.d405_hits = [t for t in self.d405_hits if now - t <= 3.0]
         confirmed = self.evidence >= self.ev_confirm or d405_n >= self.d405_confirm_n
         if self.phase == 'HOME':
+            if not self.arm_home_real(home_p, home_R) and now - self.phase_t < 8.0:   # 10/12: no new look before the real arm is home (8 s at most)
+                return home_p, home_R
             if now - self.done_t <= self.cooldown_s:  # the object now in the gripper is in the D405's view: no new cycle at once
                 return home_p, home_R
             if now - self.gone_t <= self.hold_cool and sum(1 for t in self.hold_hits if now - t <= 0.5) < 6:
@@ -588,10 +678,23 @@ class TargetMixin:
             # With the grasp on, only a gripper known armed restarts (the HOME re-arm latch applies here too).
             armed_ok = (not self.rearm_wait and not getattr(self, 'await_cmd', False)
                         and (not self.grasp_on or self.gripper_state(now) == 'armed'))
-            if (self.present and now - self.done_t > self.cooldown_s and settled and not self.vetoed() and armed_ok
+            # 10/12/2026 (FR3, the user: "after each grasp back home, not starting again from where it was"): return_restart false =
+            # no new look from RETURN; the arm reaches home first, the next look starts from HOME
+            if (getattr(self, 'return_restart', True) and self.present and now - self.done_t > self.cooldown_s and settled and not self.vetoed() and armed_ok
                     and ((self.d455_held(now) and self.d455_t > self.gone_t) or (now - self.last_object_t <= 0.3 and restart))):
                 self.set_phase('CONFIRM', 'object again; ' + self.evidence_text(now))
-            elif np.linalg.norm(self.p_t - home_p) < 0.01:
+            elif np.linalg.norm(self.p_t - home_p) < 0.01 and (self.arm_home_real(home_p, home_R) or now - self.phase_t > 8.0):   # 8 s: never stuck
                 self.set_phase('HOME')
             return home_p, home_R
         return home_p, home_R
+
+    def arm_home_real(self, home_p, home_R):
+        """10/12/2026 (FR3 twin, tazza10u: HOME entered with the real TCP 12-25 cm and up to 67 deg from home, a new look 0.7 s later
+        at 8 cm / 36 deg; the user: "it did not go back to the initial pose"): the MEASURED TCP (fk of the joints) within home_real_m
+        and home_real_deg of home, not only the target. home_real_m 0 = off (the target only, as before)"""
+        tol = getattr(self, 'home_real_m', 0.0)
+        if tol <= 0.0 or self.q is None:
+            return True
+        T = self.fk(self.q)
+        ang = np.degrees(Rotation.from_matrix(home_R.T @ T[:3, :3]).magnitude())
+        return float(np.linalg.norm(T[:3, 3] - home_p)) <= tol and ang <= getattr(self, 'home_real_deg', 180.0)

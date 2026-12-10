@@ -18,7 +18,8 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, EmitEvent, ExecuteProcess, RegisterEventHandler, SetEnvironmentVariable
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
-from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution
+from launch.conditions import UnlessCondition
+from launch.substitutions import Command, LaunchConfiguration, PathJoinSubstitution, PythonExpression
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
@@ -37,13 +38,14 @@ def generate_launch_description():
     scenario = ExecuteProcess(
         cmd=['python3', os.path.join(HERE, 'grasp_sim.py'), '--ros-args', '-p', 'use_sim_time:=true',
              '-p', ['objects:=', arg('objects')], '-p', ['trials:=', arg('trials')], '-p', ['seed:=', arg('seed')],
-             '-p', 'mode:=handover', '-p', 'grasps:=hggd',
+             '-p', 'mode:=handover', '-p', ['grasps:=', arg('grasps')],   # 10/12: oracle = the scene's ideal grasps (diagnosis)
              '-p', ['detect_s:=', arg('detect_s')], '-p', ['detect_lag_s:=', arg('detect_lag_s')],
              '-p', ['hand_replay:=', arg('hand_replay')], '-p', ['hand_replay_windows:=', arg('hand_replay_windows')],
              '-p', ['sway_m:=', arg('sway_m')], '-p', ['sway_hz:=', arg('sway_hz')]],
         additional_env=env, output='screen')
     return LaunchDescription([
         DeclareLaunchArgument('objects', default_value='ball'),
+        DeclareLaunchArgument('grasps', default_value='hggd'),
         DeclareLaunchArgument('trials', default_value='1'),
         DeclareLaunchArgument('seed', default_value='0'),
         DeclareLaunchArgument('detect_s', default_value='0.033'),     # the YOLO of object_in_hand at the D405 rate
@@ -52,7 +54,7 @@ def generate_launch_description():
         DeclareLaunchArgument('hand_replay_windows', default_value='none'),
         DeclareLaunchArgument('sway_m', default_value='0.0015'), DeclareLaunchArgument('sway_hz', default_value='0.5'),
         DeclareLaunchArgument('viewer', default_value='false'),
-        SetEnvironmentVariable('ROS_DOMAIN_ID', '87'),
+        SetEnvironmentVariable('ROS_DOMAIN_ID', os.environ.get('ROS_DOMAIN_ID', '87')),   # 10/12: DOMINIO of simula.py (twins side by side)
         SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1'),
         SetEnvironmentVariable('OPENBLAS_NUM_THREADS', '1'),
         # world
@@ -64,9 +66,10 @@ def generate_launch_description():
         # perception: the tracker's stages on the simulated raw tracker
         Node(package='franka_thales_experiments', executable='hand_tracker', output='screen',   # no name=: it would rename the distance stage (a 2nd node) too
              arguments=['--raw-input', '/handover/hand_tracking_raw'], parameters=[hand_yaml, sim_time]),
-        # the grasp pose (FR3 RL grasp)
+        # the grasp pose (FR3 RL grasp); not with grasps:=oracle (10/12: the scene publishes the ideal grasps instead)
         ExecuteProcess(cmd=['python3', THALES + 'grasp_pose_rl.py', 'pose', '--ros-args', '-p', 'use_sim_time:=true',
-                            *os.environ.get('POSE_ARGS', '').split()], output='screen'),
+                            *os.environ.get('POSE_ARGS', '').split()], output='screen',
+                       condition=UnlessCondition(PythonExpression(["'", arg('grasps'), "' == 'oracle'"]))),
         # brain and planner
         Node(package='franka_thales_experiments', executable='handover_manager', output='screen',
              parameters=[{**sim_time, 'enabled': True, 'grasp_enabled': True}],
