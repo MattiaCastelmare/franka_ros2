@@ -490,9 +490,9 @@ are defined as
 
 Let $\boldsymbol{K}_p,\boldsymbol{K}_d\in \mathbb{R}^{3 \times 3}$
 be the diagonal positive-definite proportional and derivative feedback
-gain matrices, respectively. The requested Cartesian acceleration
-combines proportional--derivative (PD) feedback with feedforward
-acceleration according to
+gain matrices, respectively. We define the tracking target for
+$\boldsymbol{J}(\boldsymbol{q})\boldsymbol{u}$ by combining PD feedback
+and feedforward acceleration and subtracting the Jacobian derivative term:
 \begin{equation}
     \boldsymbol{a}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
     =
@@ -500,19 +500,22 @@ acceleration according to
     +
     \boldsymbol{K}_p\boldsymbol{e}(\boldsymbol{q},t)
     +
-    \boldsymbol{K}_d\dot{\boldsymbol{e}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
-    \label{eq:requested_cartesian_acceleration}
+    \boldsymbol{K}_d\dot{\boldsymbol{e}}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
+    -\dot{\boldsymbol{J}}(\boldsymbol{q},\dot{\boldsymbol{q}})\dot{\boldsymbol{q}}.
+    \label{eq:corrected_pd_target}
 \end{equation}
 
-The differential kinematics give the acceleration task for the nominal
-joint acceleration $\boldsymbol{u}$:
+For the nominal joint acceleration $\boldsymbol{u}$, the fingertip
+acceleration is $\ddot{\boldsymbol{p}}=\boldsymbol{J}\boldsymbol{u}
++\dot{\boldsymbol{J}}\dot{\boldsymbol{q}}$. Matching the PD request for
+$\ddot{\boldsymbol{p}}$ therefore requires
 \begin{equation}
     \boldsymbol{J}(\boldsymbol{q})\boldsymbol{u}
     =\boldsymbol{a}(\boldsymbol{q},\dot{\boldsymbol{q}},t)
-     -\dot{\boldsymbol{J}}(\boldsymbol{q},\dot{\boldsymbol{q}})\dot{\boldsymbol{q}}
-    \triangleq\ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t).
+    =\ddot{\boldsymbol{x}}(\boldsymbol{q},\dot{\boldsymbol{q}},t),
     \label{eq:cartesian_target}
 \end{equation}
+where $\ddot{\boldsymbol{x}}$ is another notation for the corrected target.
 
 For the secondary posture objective, let $\boldsymbol{q}_0$ be the
 initial joint configuration, $k_{q,B}>0$ the posture feedback gain,
@@ -901,13 +904,12 @@ is described in Section~\ref{sec:simulation-model}.
 The quantities in the objective and constraints are held fixed
 during each QP solve. All inequalities are interpreted componentwise.
 
-The Cartesian tracking term penalizes the difference
-between the nominal Cartesian acceleration generated
-by $\boldsymbol{u}$ and the Cartesian acceleration
-requested by the PD tracking law, taking into account
-the differential kinematics through
-$\ddot{\boldsymbol{x}}_k$, evaluated from
-equation~\eqref{eq:cartesian_target}.
+The Cartesian tracking term penalizes the difference between
+$\boldsymbol{J}(\boldsymbol{q}_k)\boldsymbol{u}$ and the corrected PD
+target $\ddot{\boldsymbol{x}}_k$ in equation~\eqref{eq:cartesian_target}.
+Since the target already subtracts $\dot{\boldsymbol{J}}\dot{\boldsymbol{q}}$
+(equation~\eqref{eq:corrected_pd_target}), this difference equals the
+nominal fingertip acceleration error relative to the PD request.
 
 Since the Jacobian has full row rank, this term is
 insensitive to joint acceleration variations belonging
