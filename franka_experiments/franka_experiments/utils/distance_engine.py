@@ -1,43 +1,19 @@
 """Distance engine: depth frame → per-control-point obstacle distances.
 
-Depth-space approach (Flacco et al., "A Depth Space Approach to Human-Robot
-Collision Avoidance"):
-  Each CP is projected into the image plane.  Obstacle pixels are unprojected
-  directly in camera frame (no base-frame transform per pixel).  Per-CP
-  distances are computed by direct vectorised subtraction — no cKDTree, no
-  cdist self-filter (the search_exclusion_mask handles robot-body exclusion
-  in 2D, which is sufficient given the dilated robot mask).
+Depth-space approach (Flacco et al., "A Depth Space Approach to Human-Robot Collision Avoidance"): each control
+point is projected into the image, obstacle pixels are unprojected in the camera frame, and per-CP distances come
+from a vectorised subtraction (the dilated search_exclusion_mask removes the robot body in 2D).
 
-Dilation-margin compensation:
-  The search_exclusion_mask is dilated in pixel-space (MaskBuilder) to reject
-  depth noise and self-occlusion, which shifts the first observable obstacle
-  pixel artificially beyond the true robot surface.  When ee_source_mask and
-  dilation_margins_px are supplied, compute() converts that pixel margin back to
-  metres at the local pixel depth (per-pixel EE vs body margin) and subtracts it
-  BEFORE the nearest-pixel selection, so an obstacle touching the dilated border
-  reports ≈0 instead of a hidden positive offset.  Omitting either argument
-  restores the legacy output bit-for-bit.
+Dilation-margin compensation: the mask's pixel dilation pushes the first visible obstacle pixel beyond the robot
+surface; with ee_source_mask and dilation_margins_px, compute() converts that margin to metres at each pixel's depth
+(EE vs body margin) and subtracts it BEFORE the nearest-pixel selection, so an obstacle at the dilated border reads
+≈ 0. Without either argument the legacy output.
 
-Low-pass filter:
-  Per-CP EMA across frames.  When a new measurement is CLOSER than the
-  smoothed value, the raw measurement is used immediately (conservative /
-  safe-by-default).  Smoothing only applies to the recovery direction
-  (obstacle moving away), which prevents the CBF from acting on sensor noise
-  spikes while never delaying detection of a newly approaching obstacle.
+Low-pass filter: per-CP EMA where a CLOSER measurement is taken immediately and only the recovery is smoothed.
 
-Approach-spike outlier rejection (rate-limit + 1-frame confirmation):
-  The "closer → raw immediately" rule above is safe against slow noise but
-  blind to a SINGLE-FRAME spike (a depth artefact, or the memoryless argmin
-  jumping to a different surface patch) that implies a physically implausible
-  approach speed.  Such a spike makes d_min collapse for one frame and drives
-  a violent CBF reaction on bad data.  Fix: when a closer measurement implies
-  an approach speed above v_max_approach (computed from the REAL inter-frame
-  dt), the drop is rate-limited to v_max_approach for that one frame and the
-  raw value is held "pending".  On the NEXT frame the persistence decides:
-  if the obstacle stayed close (did not recover toward the pre-spike value)
-  the jump was real → accept the raw value immediately (1-frame delay only);
-  if it recovered to baseline it was an isolated outlier → discard it.  Sub-
-  threshold approaches and the moving-away branch are untouched (bit-for-bit).
+Approach-spike rejection: a closer measurement implying an approach faster than v_max_approach (from the real
+inter-frame dt) is rate-limited for one frame and held pending; next frame, if the obstacle stayed close it is
+accepted (one frame of delay), if it recovered to baseline it was an outlier and is discarded.
 """
 from __future__ import annotations
 
@@ -161,15 +137,13 @@ class DistanceEngine:
 
         self.min_depth  = float(distance_cfg['min_depth_m'])
         self.max_depth  = float(distance_cfg['max_depth_m'])
+        # Floor of the workspace in the base frame [m]: obstacle pixels below it are the
+        # surface the robot stands on (table, mounting plate), not obstacles. None = off.
+        _z = distance_cfg.get('min_obstacle_z_m')
+        self.min_obstacle_z = None if _z is None else float(_z)
         self._lpf_alpha = float(distance_cfg.get('lpf_alpha', 0.5))
-        # The rate-independent form of the same filter. lpf_alpha is a weight
-        # PER FRAME, so its bandwidth is whatever the depth profile happens to
-        # be: 0.5 at 30 Hz is a 48 ms lag and the same 0.5 at 90 Hz is 16 ms —
-        # three times less smoothing on the distance the CBF consumes, for a
-        # change nobody made to this file. With lpf_tau_s set, alpha is
-        # recomputed from the REAL inter-frame interval every frame and the lag
-        # is the number written here. Absent (or 0) keeps the legacy per-frame
-        # alpha bit for bit.
+        # Rate-independent form of the same filter: with lpf_tau_s alpha comes from the real inter-frame interval, so the
+        # lag does not depend on the camera rate. 0 / absent = the legacy per-frame alpha.
         self._lpf_tau_s = float(distance_cfg.get('lpf_tau_s', 0.0) or 0.0)
         # Fallback alpha for the frames that carry no usable dt (the first one,
         # a duplicate stamp, a stall). Zero would not do: alpha <= 0 disables
@@ -184,14 +158,9 @@ class DistanceEngine:
                 f'(rate-independent); legacy lpf_alpha={self._lpf_alpha:.2f} '
                 f'ignored, fallback alpha={self._lpf_alpha_nominal:.2f}')
 
-        # Approach-spike outlier rejection (rate-limit + 1-frame confirmation).
-        # v_max_approach: implied approach speed [m/s] above which a closer
-        #   measurement is treated as a suspicious jump (rate-limited, then
-        #   confirmed/discarded on the next frame) — NOT rejected outright.
-        # outlier_recover_{frac,abs}: on the confirmation frame, a pending CP is
-        #   declared an outlier only if d_raw recovered to within
-        #   max(frac*d_pre, abs) of the pre-spike value; everything else (still
-        #   close, or even closer) is confirmed and accepted (safe-by-default).
+        # Approach-spike rejection: above v_max_approach [m/s] a closer measurement is rate-limited and confirmed or
+        # discarded next frame. A pending CP is an outlier only if d_raw recovered within max(frac*d_pre, abs) of its
+        # pre-spike value; anything else is accepted.
         self._v_max_approach       = float(distance_cfg.get('lpf_v_max_approach', 2.0))
         self._outlier_recover_frac = float(distance_cfg.get('lpf_outlier_recover_frac', 0.10))
         self._outlier_recover_abs  = float(distance_cfg.get('lpf_outlier_recover_abs', 0.03))
@@ -221,22 +190,9 @@ class DistanceEngine:
         # Presence of a key ⇒ that CP is awaiting 1-frame confirmation.
         self._pending: Dict[Tuple[int, int], Tuple[float, float]] = {}
 
-        # ── Bounded hold (roadmap Step 7) ────────────────────────────────
-        # When a control point has no finite measurement the LPF holds its last
-        # smoothed value. That hold used to be UNBOUNDED: a CP whose obstacle
-        # left the depth image, or that fell permanently into a mask hole, kept
-        # reporting a distance from an arbitrarily old frame, and the barrier
-        # kept building a row on it. A stale row is worse than no row — it looks
-        # like knowledge.
-        #
-        # Age is accumulated in SECONDS from the real inter-frame dt; with no
-        # stamp (dt is None) it falls back to counting frames at the configured
-        # rate, so the bound still bites. Past iso_distance_hold_max_s the result
-        # is emitted with direction = None, which build_cp_messages already turns
-        # into valid = False — a path that exists and is tested.
-        #
-        # 0 or negative disables the bound, which is the pre-Step-7 behaviour
-        # exactly.
+        # Bounded hold: a CP without a finite measurement holds its last smoothed value, at most iso_distance_hold_max_s
+        # (seconds from the real dt; frames at the configured rate without a stamp). Past it the entry goes out with
+        # direction = None, i.e. valid = False: a stale row looks like knowledge. <= 0 disables the bound.
         self._hold_max_s = float(distance_cfg.get('iso_distance_hold_max_s', 0.0))
         self._hold_age: Dict[Tuple[int, int], float] = {}
         self._hold_dt_fallback = 1.0 / max(
@@ -280,14 +236,10 @@ class DistanceEngine:
         dilation_margins_px: Optional[Tuple[int, int]] = None,  # (margin_body_px, margin_ee_px)
         frame_stamp: Optional[float] = None,                    # frame time [s] for REAL dt
         robot_depth: Optional[np.ndarray] = None,               # (H, W) float, +inf off-robot
+        halo_factor: Optional[np.ndarray] = None,               # (H, W) [0, 1] share of the margin
     ) -> Tuple[Optional[List[ControlPointResult]], int]:
-        """Depth-space CP distance pipeline with LPF smoothing.
-
-        Returns (results, n_obstacle_pixels) or (None, 0).
-
-        frame_stamp (seconds) feeds the approach-spike rate-limit: the engine
-        derives the REAL inter-frame dt from it.  When omitted (None), the
-        rate-limit is disabled and the output is bit-for-bit the legacy LPF.
+        """Depth-space CP distance pipeline with LPF smoothing. Returns (results, n_obstacle_pixels) or (None, 0).
+        frame_stamp [s] gives the real inter-frame dt for the spike rate-limit (None disables it).
         """
         if depth is None or not control_points:
             return None, 0
@@ -318,82 +270,23 @@ class DistanceEngine:
         if search_exclusion_mask is not None:
             excluded = search_exclusion_mask[vg, ug]
             if robot_depth is not None and self._depth_gate_tol > 0.0:
-                # ── Depth-gated exclusion ───────────────────────────────────
-                # The silhouette says WHERE the robot is on the sensor; it says
-                # nothing about how far away it is, so a 2D mask discards a
-                # hand held in front of the arm exactly as readily as the arm
-                # itself. That is not a corner case: it is the approach
-                # direction the camera exists to cover, and the halo applies at
-                # EVERY depth — a hand a metre in front of the arm is as
-                # invisible as one touching it. (12 px body / 24 px EE at the
-                # shipped radii, about 4 cm / 8 cm at 1.5 m.)
+                # Depth-gated exclusion: the silhouette says WHERE the robot is, not how far, so a 2D mask would discard a
+                # hand held in front of the arm. A pixel is the robot only if it is AT the robot's surface; anything
+                # clearly IN FRONT is kept:
                 #
-                # With the robot's own depth per pixel the two separate
-                # cleanly. A pixel is only the robot if it is AT the robot's
-                # surface; anything clearly IN FRONT of it is an obstacle and
-                # is kept:
+                #     keep if   depth  <  robot_depth − bias − tol
                 #
-                #     keep if   depth  <  robot_depth − tol
-                #
-                # Note the asymmetry. Only what is in front survives; a pixel
-                # at the surface or BEHIND it stays excluded. Behind is
-                # unobservable anyway (the robot is opaque), and treating it as
-                # an obstacle would turn every hole in the sparse depth buffer
-                # into a phantom at the arm's own position — which is the
-                # failure this is meant to remove, not reintroduce.
-                #
-                # tol is sized by the CALIBRATION residual, not by sensor
-                # noise: the extrinsic on this cell measures ~4 cm of
-                # disagreement between the projected model and the depth, and a
-                # tolerance under that would classify the arm as an obstacle
-                # wherever the calibration is worst.
-                # ── The model surface, corrected ────────────────────────────
-                # `robot_depth` is where the MODEL puts the arm, and the model
-                # is biased: the front surface at a pixel is the nearest of
-                # however many mesh samples happened to land on it, which sits
-                # FARTHER than the true surface by an amount that depends on
-                # the sampling density (utils/calibration_check documents the
-                # measured swing: -0.9 cm at 300 samples/link, +6.0 cm at
-                # 20000, on one unchanged extrinsic). Any real extrinsic error
-                # adds to that.
-                #
-                # MEASURED on the rig 2026-09-21: the calibration check read
-                # `measured - model = -6.1 cm (spread 5.0 cm)` for a whole run,
-                # against a gate tolerance of 6.0 cm. So the arm's own pixels
-                # sat exactly ON the threshold and half the distribution
-                # crossed it: `depth < z_rob - tol` was TRUE for the arm's own
-                # surface, the gate un-excluded it, and the arm became its own
-                # obstacle.
-                #
-                # ONLY THE SUM `bias + tol` CHANGES ANY BEHAVIOUR. Splitting it
-                # is not arithmetic, it is bookkeeping, and the bookkeeping is
-                # the point: `tol` is the SPREAD of the residual (sensor noise,
-                # the mask's pose lag) and `bias` is its MEDIAN, which moves
-                # when `sample_points_per_link` moves — several centimetres of
-                # it, with no calibration having changed. Folded into one
-                # number, densifying the mesh silently inflates the blind
-                # shell and nobody can tell which part of it was which.
-                #
-                # The shell that matters is measured from the arm's TRUE
-                # surface, and it is `tol` once the median is corrected. Read
-                # the median off the calibration_check line and put it in
-                # mask.depth_gate_bias_m, positive when the residual is
-                # negative.
+                # Behind the surface stays excluded (unobservable, and holes in the sparse depth buffer would become
+                # phantoms). tol is the SPREAD of the model-vs-depth residual (calibration, not sensor noise); bias its
+                # MEDIAN, which moves with sample_points_per_link (the model's front surface is biased far by the
+                # sampling density). Only the sum matters; read the median off the calibration_check line
+                # (mask.depth_gate_bias_m, positive when the residual is negative).
                 z_rob = robot_depth[vg, ug] - self._depth_gate_bias
                 depth_here = depth[vg, ug].astype(np.float32) * _DEPTH_TO_M
                 in_front = (depth_here > 0) & (depth_here < z_rob - self._depth_gate_tol)
                 excluded = excluded & ~in_front
-                # ── DIAGNOSTIC: self pixels that leaked past the mask ───────
-                # A pixel the mask did NOT exclude, sitting AT the robot's own
-                # surface (within the same tolerance the gate uses), is the
-                # robot being read as an obstacle. The z-buffer is the ground
-                # truth here and it is already in hand, so the count is two
-                # ufuncs on a grid that is decimated by pixel_step.
-                #
-                # It counts what the SILHOUETTE missed, which is the only way
-                # the leak can happen: the gate above can un-exclude a pixel,
-                # never exclude one, so everything outside the mask is kept
-                # whatever its depth.
+                # DIAGNOSTIC: pixels the mask did not exclude that sit AT the robot's own surface (the robot read as an
+                # obstacle). The gate can only un-exclude, so a leak is always the silhouette's.
                 self.last_self_leak_px = int(np.count_nonzero(
                     (~excluded) & np.isfinite(z_rob)
                     & (np.abs(depth_here - z_rob) <= self._depth_gate_tol)))
@@ -403,6 +296,7 @@ class DistanceEngine:
         # Sample the EE-vs-body provenance with the SAME (vg, ug) indices used
         # for Z below, so it stays index-aligned with p_cam through Step 4.
         ee_src = ee_source_mask[vg, ug] if ee_source_mask is not None else None
+        h_fac = halo_factor[vg, ug] if halo_factor is not None else None
 
         # ── Step 3: depth filter ──────────────────────────────────────────
         Z     = depth[vg, ug].astype(np.float32) * _DEPTH_TO_M
@@ -410,6 +304,8 @@ class DistanceEngine:
         ug, vg, Z = ug[valid], vg[valid], Z[valid]
         if ee_src is not None:
             ee_src = ee_src[valid]   # same boolean filter as Z/ug/vg
+        if h_fac is not None:
+            h_fac = h_fac[valid]
 
         if ug.size == 0:
             # No obstacle pixel survived: publish an EMPTY cloud rather than
@@ -428,6 +324,27 @@ class DistanceEngine:
         p_cam[:, 0] = (ug.astype(np.float32) - cx_f32) * (Z * fx_inv_f32)
         p_cam[:, 1] = (vg.astype(np.float32) - cy_f32) * (Z * fy_inv_f32)
         p_cam[:, 2] = Z
+
+        # ── Step 4 (optional): drop the workspace floor ───────────────────
+        # Seen from the camera the table the robot stands on is one big obstacle a few
+        # centimetres under the base, closer to the shoulder than d_safe: without this the
+        # barrier pushes the arm away from it with nothing else in the cell.
+        if self.min_obstacle_z is not None:
+            z_base = p_cam @ R_base_f32[2, :] + t_base_f32[2]
+            above = z_base >= self.min_obstacle_z
+            if not above.all():
+                ug, vg, Z, p_cam = ug[above], vg[above], Z[above], p_cam[above]
+                if ee_src is not None:
+                    ee_src = ee_src[above]
+                if h_fac is not None:
+                    h_fac = h_fac[above]
+                if ug.size == 0:
+                    if self._export_cloud:
+                        self.last_obstacle_cloud = ObstacleCloud(
+                            p_cam=np.empty((0, 3), dtype=np.float32),
+                            u=np.empty(0, dtype=np.int32), v=np.empty(0, dtype=np.int32),
+                            step=int(step), stamp=frame_stamp)
+                    return self._lpf_pass(self._empty_results(control_points), dt), 0
 
         # ── Step 4 (multi-obstacle only): connected-component labels ──────
         # The labelling the tracker clusters with (obstacle_clusters.
@@ -457,15 +374,14 @@ class DistanceEngine:
                 p_cam=p_cam, u=ug, v=vg, step=int(step), stamp=frame_stamp,
                 labels=labels)
 
-        # ── Step 4b: dilation-margin → metres, per obstacle pixel ─────────
-        # Convert the pixel-space exclusion-mask dilation back to metres at the
-        # LOCAL depth of each obstacle pixel so Step 6 can subtract it.  ee_src
-        # picks the EE margin (hand region) vs the body margin per pixel.
-        # Gated on BOTH inputs present — if either is None the correction is
-        # skipped entirely and the output is identical to the legacy path.
+        # Step 4b: the mask's pixel dilation in metres at each obstacle pixel's depth (EE or body margin per pixel),
+        # subtracted in Step 6. Skipped (legacy output) unless both inputs are given.
         if ee_src is not None and dilation_margins_px is not None:
             # margin_px: (N_pix,) — margin_ee_px where ee_src True, else margin_body_px
             margin_px = np.where(ee_src, dilation_margins_px[1], dilation_margins_px[0])
+            if h_fac is not None:
+                # halo_margin_mode 'border': only the pixels next to the halo owe it (MaskBuilder)
+                margin_px = margin_px * h_fac
             # SIMPLIFICATION: use fx_inv only (not the fx/fy average).  fx≈fy for the
             # RealSense cameras used in this project, so the metric error is
             # negligible; revisit if a camera with anisotropic focals is adopted.
@@ -479,13 +395,8 @@ class DistanceEngine:
         R_c2b  = R_base_f32.T                                            # (3, 3)
         cp_cam = (R_c2b @ (cp_positions.T - t_base_f32[:, None])).T     # (N_CP, 3)
 
-        # ── Step 6: per-CP nearest obstacle ───────────────────────────────
-        # Direct vectorised subtraction per CP — no KDTree overhead.
-        # margin_m is either a scalar 0.0 (correction disabled) or a (N_pix,)
-        # array index-aligned with p_cam/dist_3d (same Step-3 `valid` filter),
-        # so the subtraction below broadcasts correctly with no shape mismatch.
-        # Subtracting the margin BEFORE argmin lets it change which pixel wins,
-        # and np.maximum(..., 0.0) stays the LAST op so surface never goes < 0.
+        # Step 6: per-CP nearest obstacle by vectorised subtraction. margin_m is 0.0 or an (N_pix,) array aligned with
+        # p_cam; subtracted BEFORE argmin (it can change which pixel wins), np.maximum(..., 0.0) last.
         results: List[ControlPointResult] = []
         for i, cp in enumerate(control_points):
             diff    = p_cam - cp_cam[i]                          # (N_pix, 3)
@@ -597,13 +508,8 @@ class DistanceEngine:
         results: List[ControlPointResult],
         dt: Optional[float] = None,
     ) -> List[ControlPointResult]:
-        """Conservative EMA: instant response to closer obstacles, smooth recovery.
-
-        Adds approach-spike rejection: a closer measurement whose implied speed
-        exceeds v_max_approach is rate-limited for one frame and held pending,
-        then confirmed or discarded on the next frame (see module docstring).
-        dt is the REAL inter-frame interval [s]; when None/≤0 the rate-limit is
-        skipped and every branch is bit-for-bit the legacy behaviour.
+        """Conservative EMA (closer instantly, recovery smoothed) with approach-spike rejection (see the module
+        docstring). dt is the real inter-frame interval [s]; None/≤0 skips the rate limit.
         """
         dt_valid = dt is not None and dt > 1e-4   # guard div-by-0 / dup stamps
         alpha = self._alpha_for(dt if dt_valid else None)
@@ -701,12 +607,8 @@ class DistanceEngine:
         return smoothed
 
     def _alpha_for(self, dt: Optional[float]) -> float:
-        """The EMA weight on history for this frame.
-
-        With ``lpf_tau_s`` unset this is the legacy constant. With it set the
-        weight comes from the measured interval, so the lag stays put when the
-        depth profile changes; a frame with no usable interval falls back to the
-        weight the nominal rate implies rather than to no smoothing at all.
+        """The EMA weight on history for this frame: the legacy constant without ``lpf_tau_s``, else from the measured
+        interval (or the nominal rate when the interval is unusable).
         """
         if self._lpf_tau_s <= 0.0:
             return self._lpf_alpha
@@ -748,12 +650,7 @@ class DistanceEngine:
             f'obstacle left the image, or this CP fell into a mask hole.')
 
     def _log_jump(self, outcome, r, d_prev, d_raw, dt, d_new, v_impl=None):
-        """Diagnostic for suspicious-approach events (RTDDIAG, analog to CBFDIAG).
-
-        Fires only on the rate-limit / confirm / discard branches (rare), so it
-        is intentionally NOT throttled — every event is a data point for
-        validating the fix on hardware.
-        """
+        """RTDDIAG line for suspicious-approach events (rate-limit / confirm / discard); rare, so not throttled."""
         if self._log is None:
             return
         v_txt = f'{v_impl:.2f}' if v_impl is not None else '   —'

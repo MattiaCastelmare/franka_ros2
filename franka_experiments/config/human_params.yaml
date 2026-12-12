@@ -54,6 +54,24 @@ human_tracker:
   # with the isotropic R, 0..-4 % at 200-300 ms with the pinhole one (same bags)
   smooth_landmarks: true
   inference_hz: 30.0           # Aligned to real source frequency (30 Hz)
+  # Per-stage latency in the tracker's log every 5 s (kuka-thales 3/12/2026): image age at arrival, wait for the
+  # worker, pose model, depth wait, the rest (filters, publishing), stamp -> published. Costs one log line
+  timing_log: true
+  # Pipeline (kuka-thales 3/12/2026): the pose model starts on the colour image as it arrives, the aligned depth of
+  # the same frame (within sync_slop_s) is joined after it on the same worker, waiting up to depth_wait_s. KUKA robot:
+  # the synchronised pair waited for the aligned depth, a whole frame late in some periods; tracker latency 55 -> 33
+  # ms with this and the background below. false = the synchronised pair
+  pipeline: true
+  depth_wait_s: 0.04
+  # Smooth the landmarks with one filter in stamp order (MediaPipe's One Euro filter, utils/human_measurement.py
+  # LandmarkFilter); with MediaPipe its own smooth_landmarks is then off
+  merged_landmark_filter: true
+  landmark_filter:
+    min_cutoff: 0.05           # [Hz] cutoff when still (MediaPipe pose: 0.05)
+    beta: 80.0                 # cutoff growth per object size/s of speed (MediaPipe pose: 80)
+    derivate_cutoff: 1.0       # [Hz] smoothing of the speed estimate (MediaPipe pose: 1)
+    visibility_tau_s: 0.3      # visibility low-pass (MediaPipe: alpha 0.1 per frame at 30 fps)
+    reset_after_s: 0.5         # restart after a gap or a bag loop
   visibility_threshold: 0.40
   depth_patch_radius: 2
   min_depth_m: 0.10
@@ -160,6 +178,7 @@ human_tracker:
       reveal_rate: 0.3                  # per frame, toward a revealed (farther) surface
       absorb_tau_s: 30.0                # [s] an object left in place joins the scene; <= 0 never
       warmup_frames: 15                 # no identity decision before this many frames
+      update_every: 2                   # after the warm-up, fold in every 2nd frame (15 Hz at 30 fps), rates compounded
       protect_px: 60                    # [px] around the tracked keypoints nothing is absorbed
     engage_visibility_threshold: 0.60   # to START tracking; visibility_threshold keeps it
     workspace_min: [-1.7, -1.7, -0.5]   # [m] fr3_link0: FR3 reach + d_safe + arm speed x horizon
@@ -193,7 +212,9 @@ human_visualizer:
   sync_to_landmarks: true      # Draw on the frame MediaPipe processed (aligned, slightly delayed video)
   draw_labels: true
   draw_prediction: true        # red ghosts of the constant-velocity prediction (as in RViz)
-  prediction_steps_2d: 5       # ghosts drawn: up to 5 x prediction_dt = 0.5 s ahead
+  prediction_steps_2d: 5       # ghosts drawn: up to 5 x prediction_dt = 0.5 s ahead (alpha 0.40..0.05: faint after 0.3 s)
+  prediction_steps_3d: 5       # same in RViz (farther ghosts mostly show velocity noise x time)
+  keypoints_from_kalman: true  # measured keypoints at the Kalman estimate, not the pose model's pixel (steadier)
 
   # TCP paths in RViz (human_utils MultiDOFJointTrajectory messages): the task preview in green, the
   # MPC plan in magenta (mpc_commander only), the path the TCP took in white (from TF).
@@ -205,3 +226,8 @@ human_visualizer:
   ee_frame: fr3_hand_tcp
   ee_trail_s: 3.0              # [s] length of the white trail
   ee_path_timeout_s: 0.5       # [s] a preview or plan not refreshed for this long is removed
+  # The same paths on the 2D overlay (/human/arm_overlay), under the arm (kuka-thales 3/12/2026): the trail ends at
+  # the drawn frame's time, i.e. at the TCP seen in the image
+  draw_ee_trail_2d: true       # white: where the TCP went (last ee_trail_s)
+  draw_ee_plan_2d: true        # magenta: the MPC plan, a dot every 3 samples (spacing = speed)
+  draw_ee_reference_2d: true   # green: the task preview

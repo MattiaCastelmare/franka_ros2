@@ -71,7 +71,7 @@ from franka_experiments.utils.distance_utils import (
     load_robot_config,
 )
 from franka_experiments.utils.logging_utils import ThrottledLogger
-from franka_experiments.utils.mask_builder import MaskBuilder
+from franka_experiments.utils.mask_builder import MaskBuilder, load_link_samples
 from franka_experiments.utils.params import declare_bool, declare_int, declare_str
 from franka_experiments.utils.logging_utils import PerfTimer
 from franka_experiments.utils.obstacle_sim import InjectedSphere
@@ -87,7 +87,7 @@ from franka_experiments.utils.obstacle_track_pipeline import ObstacleTrackPipeli
 from franka_experiments.utils.perception_msgs import (
     annotate_track_fields, build_cp_messages)
 from franka_experiments.utils.tf_manager import TFManager
-from franka_experiments.utils.visualization import VisFrame, draw_overlay
+from franka_experiments.utils.visualization import VisFrame, depth_to_color, draw_overlay
 from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
@@ -188,11 +188,8 @@ class RealTimeDistance(Node):
         mesh_base_dir = get_package_share_directory(mesh_pkg)
         sample_pts    = int(self.mesh_cfg.get('sample_points_per_link', 300))
 
-        link_mesh_samples: dict[str, np.ndarray] = {}
-        for link_name, rel_path in self.mesh_cfg['files'].items():
-            full_path = os.path.join(mesh_base_dir, rel_path)
-            link_mesh_samples[link_name] = trimesh.load(
-                full_path, force='mesh').sample(sample_pts)
+        # meshes.mounts places a mesh on its link (the hand: fr3_hand, -45 deg about z from fr3_link8)
+        link_mesh_samples = load_link_samples(self.mesh_cfg, sample_pts)
 
         # ── Sub-systems ──────────────────────────────────────────────────
         self.mask_builder = MaskBuilder(
@@ -477,6 +474,11 @@ class RealTimeDistance(Node):
             overlay_topic = topics_cfg.get(
                 'overlay_image', '/real_time_distance/overlay_image')
             self.overlay_pub = self.create_publisher(Image, overlay_topic, 10)
+            # The same overlay on the depth as a colour map (RViz 'Depth + mask'): the scene,
+            # the arm under its mask and the self-phantoms as the distance engine sees them
+            self.depth_overlay_pub = self.create_publisher(
+                Image, topics_cfg.get('depth_overlay_image',
+                                      '/real_time_distance/depth_overlay'), 1)
             _vis_period = 1.0 / float(self.distance_cfg.get('vis_rate_hz', 10.0))
             self.create_timer(_vis_period, self.visualize)
 
@@ -789,6 +791,7 @@ class RealTimeDistance(Node):
                 # standing before it. None (or a zero tolerance) falls back to
                 # the pure 2D mask exactly.
                 robot_depth=self.mask_builder.robot_depth,
+                halo_factor=self.mask_builder.halo_factor,
             )
         if cp_results is None:
             self._publish_per_link_heartbeat(stamp)
@@ -1082,18 +1085,29 @@ class RealTimeDistance(Node):
             )
 
         self._publish_overlay(depth_vis, frame.stamp)
+        # Independent of publish_overlay_image (false on the real robot): drawn whenever RViz
+        # or anyone else subscribes, never otherwise
+        if self.depth_overlay_pub.get_subscription_count() > 0:
+            with self._perf('vis_depth'):
+                depth_col = draw_overlay(
+                    frame=frame, zones=self.zones, K=self.K, R_base=self.R_base,
+                    t_base=self.t_base, depth_shape=frame.depth.shape,
+                    background=depth_to_color(frame.depth))
+            self._publish_image(depth_col, frame.stamp, self.depth_overlay_pub)
         if self.enable_visualization:
             cv2.imshow('Robot + closest distance', depth_vis)
             cv2.waitKey(1)
 
     def _publish_overlay(self, img: np.ndarray, stamp):
-        if not self.publish_overlay_image:
-            return
+        if self.publish_overlay_image:
+            self._publish_image(img, stamp, self.overlay_pub)
+
+    def _publish_image(self, img: np.ndarray, stamp, pub):
         try:
             msg = self.bridge.cv2_to_imgmsg(img, encoding='bgr8')
             msg.header.stamp    = stamp
             msg.header.frame_id = self._overlay_frame_id
-            self.overlay_pub.publish(msg)
+            pub.publish(msg)
         except Exception as exc:
             self.get_logger().warn(f'overlay publish error: {exc}')
 

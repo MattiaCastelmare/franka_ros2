@@ -2,11 +2,14 @@
 """Lightweight ROS 2 visualizer for human-arm landmarks.
 
 The 2D overlay shows the arm as the tracker uses it, like the 3D markers: only the
-keypoints valid in the arm state, filled where measured in that frame (MediaPipe's
-pixel), hollow where only predicted by the Kalman filter (its estimate projected),
-under the fading red ghosts of the constant-velocity prediction (draw_prediction).
+keypoints valid in the arm state, filled where measured in that frame, hollow where only
+predicted by the Kalman filter, under the fading red ghosts of the constant-velocity
+prediction (draw_prediction). A predicted keypoint is drawn at its estimate projected; a
+measured one at MediaPipe's pixel, or with keypoints_from_kalman at its estimate too.
 In RViz it also draws the robot TCP paths (draw_ee_paths): the task preview, the MPC
-plan and the trail of where the TCP actually went (see utils/human_markers.py).
+plan and the trail of where the TCP actually went (see utils/human_markers.py); the
+2D overlay draws the same paths too (draw_ee_trail_2d, draw_ee_plan_2d, draw_ee_reference_2d),
+the trail cut at the drawn frame's time so it ends at the TCP seen in the image.
 With sync_to_landmarks the overlay is drawn on the newest camera frame the tracker
 has published a state for (constant delay, landmarks aligned with the image).
 Otherwise it renders the newest frame, with landmarks held for short dropouts
@@ -16,6 +19,7 @@ Supports both single arm tracking and dual arm ('both') tracking dynamically.
 
 import os
 import cv2
+import numpy as np
 import rclpy
 from functools import partial
 from collections import deque
@@ -36,13 +40,13 @@ from trajectory_msgs.msg import MultiDOFJointTrajectory
 from visualization_msgs.msg import MarkerArray
 from franka_msgs.msg import HumanArmState, MultiLinkDistance, HumanArmPrediction
 
-from franka_experiments.utils.distance_utils import load_robot_config
+from franka_experiments.utils.config import load_config_file
 from franka_experiments.utils.human_markers import (
     EE_PLAN_COLOR, EE_REFERENCE_COLOR, EE_TRAIL_COLOR, arm_markers, distance_markers, ee_path_markers,
 )
 from franka_experiments.utils.human_overlay import (
     CameraProjector, arm_speeds, draw_info_bar, draw_distance_line, draw_predicted_arm,
-    draw_tracked_arm, landmarks_are_recent, parse_landmarks_msg, predicted_pixels,
+    draw_tcp_path, draw_tracked_arm, landmarks_are_recent, parse_landmarks_msg, predicted_pixels,
     prediction_pixels, tracked_arm_pixels, update_display_points,
 )
 from franka_experiments.utils.human_utils import ee_trajectory_arrays, format_topic, stamp_to_ns
@@ -62,7 +66,7 @@ class HumanArmVisualizer(Node):
             'config',
             'human_params.yaml',
         )
-        full_config = load_robot_config(config_path)
+        full_config = load_config_file(config_path)
         config = full_config['human_visualizer']
 
         color_topic = str(config['color_topic'])
@@ -84,9 +88,15 @@ class HumanArmVisualizer(Node):
         # Red ghosts of the tracker's constant-velocity prediction, as the 3D markers
         self.draw_prediction = bool(config['draw_prediction'])
         self.prediction_dt = float(tracker_config['prediction_dt'])
-        # Only the nearest ghosts on the 2D overlay (the tracker still predicts all its steps)
+        # Only the nearest ghosts, on the 2D overlay and in RViz (the tracker still predicts all
+        # its steps): the farther ones mostly show the velocity noise, amplified by the time
         self.prediction_steps = min(int(tracker_config['prediction_steps']),
                                     int(config['prediction_steps_2d']))
+        self.prediction_steps_3d = min(int(tracker_config['prediction_steps']),
+                                       int(config.get('prediction_steps_3d', 10)))
+        # Measured keypoints at the Kalman estimate (what the controllers use) instead of
+        # MediaPipe's pixel of the frame
+        self.keypoints_from_kalman = bool(config.get('keypoints_from_kalman', False))
         # Draw on the frame the landmarks were detected on, not the newest one
         self.sync_to_landmarks = bool(config.get('sync_to_landmarks', True))
 
@@ -116,6 +126,14 @@ class HumanArmVisualizer(Node):
         self.ee_path_timeout_s = float(config.get('ee_path_timeout_s', 0.5))
         self.ee_paths = {'ee_reference': None, 'ee_plan': None}
         self.ee_trail = TraceBuffer(max_points=2000, min_spacing_m=0.002, jump_reset_m=0.10)
+        # The same paths on the 2D overlay (BGR colours as the RViz ones)
+        self.draw_ee_trail_2d = bool(config.get('draw_ee_trail_2d', True))
+        self.draw_ee_plan_2d = bool(config.get('draw_ee_plan_2d', True))
+        self.draw_ee_reference_2d = bool(config.get('draw_ee_reference_2d', True))
+        self.subscribe_ee_paths = (self.draw_ee_paths or self.draw_ee_plan_2d
+                                   or self.draw_ee_reference_2d)
+        self.sample_ee_trail_needed = self.draw_ee_paths or self.draw_ee_trail_2d
+        self.ee_trail_frame = 'fr3_link0'
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -166,7 +184,7 @@ class HumanArmVisualizer(Node):
                 PointCloud, l2d_topic, partial(self.landmarks_cb, side=side), sensor_qos
             )
 
-        if self.draw_ee_paths:
+        if self.subscribe_ee_paths:
             path_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE)
             self.ee_path_subs = [
                 self.create_subscription(
@@ -274,8 +292,27 @@ class HumanArmVisualizer(Node):
     # 3D Marker Generation
     # -------------------------------------------------------------------------
     def publish_markers_cb(self) -> None:
+        # The TCP trail is sampled here for the overlay as well, with or without RViz
+        if self.sample_ee_trail_needed:
+            self.sample_ee_trail()
         if self.marker_pub.get_subscription_count() > 0:
             self.publish_3d_markers()
+
+    def sample_ee_trail(self) -> None:
+        """Append the TCP position (TF) to the trail, timestamped with the node clock."""
+        base_frame = next(
+            (self.latest_arm_states[side].header.frame_id for side in self.active_sides
+             if self.latest_arm_states[side] is not None), self.projector.base_frame) or 'fr3_link0'
+        now_s = self.get_clock().now().nanoseconds * 1e-9
+        if now_s < self.ee_trail.tip_time or base_frame != self.ee_trail_frame:
+            self.ee_trail.clear()  # time jumped back (bag loop), or another frame
+            self.ee_trail_frame = base_frame
+        try:
+            tcp = self.tf_buffer.lookup_transform(base_frame, self.ee_frame, Time()).transform.translation
+            self.ee_trail.add((tcp.x, tcp.y, tcp.z), now_s)
+        except TransformException:
+            pass  # no robot TF (e.g. a camera-only bag): no trail
+        self.ee_trail.expire(now_s, self.ee_trail_s)
 
     def publish_3d_markers(self) -> None:
         """Arm, prediction and velocity markers of each arm, then the distance markers."""
@@ -289,7 +326,8 @@ class HumanArmVisualizer(Node):
             state = self.latest_arm_states[side]
             if state is not None:
                 marker_array.markers += arm_markers(
-                    state, self.latest_arm_predictions[side], side, base_frame, timestamp)
+                    state, self.latest_arm_predictions[side], side, base_frame, timestamp,
+                    self.prediction_steps_3d)
 
         if self.latest_distances is not None:
             # Distances stopped arriving (e.g. human disengaged): treat them as empty
@@ -316,18 +354,48 @@ class HumanArmVisualizer(Node):
             else:
                 markers += ee_path_markers((), ns, color, base_frame, timestamp)
 
-        now_s = now.nanoseconds * 1e-9
-        if now_s < self.ee_trail.tip_time:
-            self.ee_trail.clear()  # time jumped back (bag loop)
-        try:
-            tcp = self.tf_buffer.lookup_transform(base_frame, self.ee_frame, Time()).transform.translation
-            self.ee_trail.add((tcp.x, tcp.y, tcp.z), now_s)
-        except TransformException:
-            pass  # no robot TF (e.g. a camera-only bag): no trail
-        self.ee_trail.expire(now_s, self.ee_trail_s)
+        # The trail is sampled by publish_markers_cb
         markers += ee_path_markers(self.ee_trail.points, 'ee_trail', EE_TRAIL_COLOR,
-                                   base_frame, timestamp, width=0.005, dot_size=0.0)
+                                   self.ee_trail_frame, timestamp, width=0.005, dot_size=0.0)
         return markers
+
+    def fresh_ee_path(self, ns: str):
+        """(n, 3) positions of the task preview / MPC plan if still refreshed and in the
+        projector's frame, else None."""
+        latest = self.ee_paths[ns]
+        if latest is None:
+            return None
+        msg, received = latest
+        if (self.get_clock().now() - received).nanoseconds * 1e-9 > self.ee_path_timeout_s:
+            return None
+        if msg.header.frame_id and msg.header.frame_id != self.projector.base_frame:
+            return None
+        return ee_trajectory_arrays(msg)[1]
+
+    def draw_ee_paths_2d(self, image, image_stamp_s: float) -> None:
+        """TCP trail (white), MPC plan (magenta) and task preview (green) on the overlay."""
+        paths = []
+        if self.draw_ee_reference_2d:
+            paths.append((self.fresh_ee_path('ee_reference'), (75, 205, 25), 2, 0))
+        if self.draw_ee_plan_2d:
+            paths.append((self.fresh_ee_path('ee_plan'), (230, 50, 230), 2, 3))
+        if self.draw_ee_trail_2d and len(self.ee_trail) >= 2 \
+                and self.ee_trail_frame == self.projector.base_frame:
+            points = self.ee_trail.points
+            times = self.ee_trail.times
+            # The overlay frame lags the TF (tracker latency): end the trail at the frame's
+            # time, where the TCP is in the image. Only when the two clocks agree (a bag
+            # played without sim time would hide the whole trail).
+            if abs(times[-1] - image_stamp_s) < 1.0:
+                count = sum(1 for t in times if t <= image_stamp_s + 0.005)
+                points = points[:count]
+            if len(points) >= 2:
+                paths.append((np.asarray(points), (230, 230, 230), 2, 0))
+        for positions, color, thickness, dot_every in paths:
+            if positions is None or len(positions) < 2:
+                continue
+            draw_tcp_path(image, self.projector.project_many(positions), self.scale, color,
+                          thickness=thickness, dot_every=dot_every)
 
     # -------------------------------------------------------------------------
     # Main Render Loop
@@ -356,6 +424,10 @@ class HumanArmVisualizer(Node):
                 image, dsize=None, fx=self.scale, fy=self.scale, interpolation=cv2.INTER_AREA
             )
 
+        # Robot TCP paths under the arm
+        self.draw_ee_paths_2d(
+            image, image_msg.header.stamp.sec + image_msg.header.stamp.nanosec * 1e-9)
+
         # Draw each arm as the tracker uses it: only its valid keypoints (see tracked_arm_pixels)
         drawn = {}
         for side in self.active_sides:
@@ -381,7 +453,7 @@ class HumanArmVisualizer(Node):
                     self.scale)
             drawn[side] = tracked_arm_pixels(
                 landmark_px, state.measured, state.keypoint_valid,
-                predicted_pixels(state, self.projector.project))
+                predicted_pixels(state, self.projector.project), self.keypoints_from_kalman)
             draw_tracked_arm(image, drawn[side], self.LANDMARK_NAMES, self.scale, self.draw_labels)
 
         # If both arms are active, join the shoulders when both are drawn

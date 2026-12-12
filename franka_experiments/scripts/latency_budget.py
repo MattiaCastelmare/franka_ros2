@@ -242,9 +242,8 @@ def cmd_perception(args):
                        critical_links=robot_cfg.get('critical_links', [ee_link]),
                        cache_max_age_s=None, logger=log)
     mesh_dir = get_package_share_directory(mesh_cfg.get('package', 'franka_description'))
-    samples = {n: trimesh.load(os.path.join(mesh_dir, rel), force='mesh')
-               .sample(int(mesh_cfg.get('sample_points_per_link', 300)))
-               for n, rel in mesh_cfg['files'].items()}
+    from franka_experiments.utils.mask_builder import load_link_samples
+    samples = load_link_samples(mesh_cfg)   # meshes.mounts places the hand on fr3_hand
     mask_builder = MaskBuilder(link_mesh_samples=samples, R_base=R_base, t_base=t_base,
                                ee_link=ee_link, mask_cfg=mask_cfg, logger=log)
     engine = DistanceEngine(distance_cfg=distance_cfg, logger=log)

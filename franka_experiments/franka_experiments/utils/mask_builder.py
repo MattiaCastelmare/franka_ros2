@@ -104,6 +104,9 @@ class MaskBuilder:
         self.contours: Optional[list] = None
         self.ee_source_mask: Optional[np.ndarray] = None
         self.dilation_margins_px: Tuple[int, int] = (0, 0)
+        #: (H, W) float32 in [0, 1], the share of the halo margin a pixel owes (halo_margin_mode
+        #: 'border'); None = the full margin everywhere.
+        self.halo_factor: Optional[np.ndarray] = None
 
     def set_intrinsics(self, K: np.ndarray):
         self._K = K
@@ -188,20 +191,14 @@ class MaskBuilder:
         mask_ee     = _dilate(mask_ee,     ee_dilate_px)
 
         # ── EE-margin compensation data (consumed downstream by DistanceEngine) ──
-        # search_exclusion_mask dilata il bordo del robot in pixel-space per evitare
-        # falsi positivi da rumore di profondità/self-occlusion. Questo sposta
-        # artificialmente il primo pixel-ostacolo osservabile oltre la vera superficie
-        # del robot. DistanceEngine usa ee_source_mask e dilation_margins_px per
-        # sottrarre questo margine in metri dalla distanza calcolata, così che un
-        # ostacolo a contatto col bordo dilatato riporti distanza ≈ 0 invece di un
-        # offset positivo nascosto.
+        # search_exclusion_mask dilates the robot's outline in pixel space against depth noise and
+        # self-occlusion, which pushes the first visible obstacle pixel beyond the true robot surface.
+        # DistanceEngine subtracts that margin (ee_source_mask, dilation_margins_px) in metres, so an obstacle
+        # touching the dilated outline reports ≈ 0 instead of a hidden positive offset.
         #
-        # Provenienza per-pixel del massimo combinato: True dove la dilatazione EE
-        # domina quella body. In caso di parità si attribuisce alla sorgente EE,
-        # perché è il margine più grande/conservativo (sovrastimare il margine EE può
-        # solo accorciare la distanza riportata, mai mascherare una violazione).
-        # Calcolata sulle mask già dilatate, PRIMA del np.maximum, così resta coerente
-        # col pixel che vincerà il massimo.
+        # Per-pixel source of the combined maximum: True where the EE dilation dominates the body one. Ties go
+        # to the EE (the larger, conservative margin: it can only shorten the reported distance). Computed on
+        # the dilated masks BEFORE np.maximum, so it matches the pixel that wins the maximum.
         ee_source_ds = (mask_ee >= mask_normal) & (mask_ee > 0)
 
         combined_u8 = np.maximum(mask_normal, mask_ee)   # (Hds, Wds) uint8
@@ -222,11 +219,9 @@ class MaskBuilder:
         excl_full = cv2.resize(excl_ds, (W, H), interpolation=cv2.INTER_NEAREST)
         self.search_exclusion_mask = excl_full > 0
 
-        # Propaga la provenienza EE nella stessa fascia di dilatazione extra usata
-        # per excl_ds (stesso kernel ellittico / raggio extra_px di _dilate()), poi
-        # threshold > 0. Approssima "il pixel pre-extra-dilation più vicino era EE",
-        # così la banda aggiunta eredita la sorgente corretta. Upsample con NEAREST
-        # esattamente come search_exclusion_mask.
+        # Spread the EE source over the same extra dilation band as excl_ds (same kernel and extra_px), then
+        # threshold > 0: the added band inherits the source of its nearest pre-extra pixel. NEAREST upsampling,
+        # as search_exclusion_mask.
         ee_source_u8 = ee_source_ds.astype(np.uint8) * 255
         if extra_px > 0:
             ee_source_u8 = _dilate(ee_source_u8, extra_px)
@@ -246,21 +241,52 @@ class MaskBuilder:
         # cv2 will not erode float32 with inf, so the filter runs on a finite
         # sentinel and the inf is restored after.
         far = float(self._depth_far_sentinel)
-        z_fin = np.where(np.isfinite(zbuf), zbuf, far).astype(np.float32)
+        z_raw = np.where(np.isfinite(zbuf), zbuf, far).astype(np.float32)
         r_fill = max(dilate_px, ee_dilate_px) + max(extra_px, 0)
-        if r_fill > 0:
-            z_fin = cv2.erode(z_fin, _kernel(r_fill))
+        z_fin = cv2.erode(z_raw, _kernel(r_fill)) if r_fill > 0 else z_raw
+        # Two levels (18/11/2026, mask.depth_fill_px): the wide min-filter gives the HALO a robot depth (so
+        # the background and the mixed edge pixels behind the arm stay excluded), but inside the silhouette
+        # it also replaces each pixel's own surface with the nearest one within ~40 px: on real frames the
+        # gate's model sat 7 cm (MAD 4.5) in front of the true surface while the camera saw the arm within
+        # 1.1 cm of it (experiment_logs/.s18_gate_real.py). Where the samples themselves cover the pixel,
+        # after closing the gaps between them with a small filter, that local depth is used instead.
+        fill_px = int(self._cfg.get('depth_fill_px', 0))
+        if fill_px > 0:
+            r_small = max(1, fill_px // ds)
+            z_small = cv2.erode(z_raw, _kernel(r_small))
+            # only where the silhouette itself is (the undilated samples, closed by the same radius)
+            own = cv2.dilate((z_raw < far - 1e-3).astype(np.uint8), _kernel(r_small)).astype(bool)
+            # never more than depth_fill_clamp_m behind the wide fill: where the link in front has no sample at
+            # this pixel, the small filter can only see a farther link, and the arm would read as its own
+            # obstacle (0.5-0.8 % of the arm's pixels, > 24 cm in front, on real frames without the clamp)
+            clamp = float(self._cfg.get('depth_fill_clamp_m', 0.03))
+            z_loc = np.minimum(z_small, z_fin + clamp)
+            z_fin = np.where(own & (z_small < far - 1e-3), z_loc, z_fin)
         z_fin[z_fin >= far - 1e-3] = np.inf
         self.robot_depth = cv2.resize(z_fin, (W, H),
                                       interpolation=cv2.INTER_NEAREST)
 
-        # Margini totali EFFETTIVI a piena risoluzione: il raggio di dilatazione è
-        # applicato in spazio downsampled, quindi un raggio di N px downsampled vale
-        # N·ds px a piena risoluzione. Sommiamo dilatazione base + extra per sorgente.
+        # EFFECTIVE total margins at full resolution: the dilation radius is applied downsampled, so N px there
+        # is N·ds px at full resolution; base + extra dilation per source.
         self.dilation_margins_px = (
             dilate_px * ds + extra_px * ds,        # margin_body_px
             ee_dilate_px * ds + extra_px * ds,     # margin_ee_px
         )
+
+        # Halo margin only near the border (mask.halo_margin_mode: border, 26/11/2026). The margin
+        # stands for the part of an obstacle hidden INSIDE the halo, so it is owed only by the obstacle
+        # pixels next to it: factor 1 inside the exclusion and up to halo_border_slack_px beyond its
+        # border (the pixel_step sampling and the downsampled distance), then linearly to 0 over
+        # halo_border_taper x margin_body_px. 'all' (None here) = the margin on every pixel.
+        self.halo_factor = None
+        if str(self._cfg.get('halo_margin_mode', 'all')) == 'border':
+            mb = float(self.dilation_margins_px[0])
+            slack = float(self._cfg.get('halo_border_slack_px', 8))
+            span = max(float(self._cfg.get('halo_border_taper', 2.0)) * mb, 1.0)
+            d = cv2.distanceTransform((excl_ds == 0).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+            beyond = np.maximum(np.maximum(d - 1.0, 0.0) * ds - slack, 0.0)
+            f_ds = np.clip(1.0 - beyond / span, 0.0, 1.0).astype(np.float32)
+            self.halo_factor = cv2.resize(f_ds, (W, H), interpolation=cv2.INTER_NEAREST)
 
         self._last_t_vecs = {n: t.copy() for n, (_, t) in transforms.items()}
 
@@ -280,3 +306,43 @@ def _dilate(mask: np.ndarray, r: int) -> np.ndarray:
         return mask
     k = 2 * r + 1
     return cv2.dilate(mask, _kernel(r))
+
+
+def mesh_mounts(mesh_cfg: dict) -> Dict[str, Tuple[np.ndarray, np.ndarray]]:
+    """{link: (R, t)}: the pose of a mesh's own frame in the link it is listed under (meshes.mounts, [x, y, z,
+    roll, pitch, yaw] in m / rad); a link without a mount has its mesh in its own frame."""
+    import pinocchio as pin
+    out = {}
+    for link, m in (mesh_cfg.get('mounts') or {}).items():
+        m = [float(v) for v in m]
+        out[link] = (pin.rpy.rpyToMatrix(*m[3:6]), np.asarray(m[:3], dtype=float))
+    return out
+
+
+def load_link_samples(mesh_cfg: dict, sample_pts: Optional[int] = None, seed: Optional[int] = None,
+                      even: bool = False) -> Dict[str, np.ndarray]:
+    """{link: (n, 3) points in the link's frame}: sample_points_per_link points sampled on each mesh of
+    meshes.files (in meshes.package), moved by its meshes.mounts entry. What the robot mask is drawn from.
+
+    12/12/2026: the hand's mesh is in fr3_hand's frame, -45 deg about z from fr3_link8 where it is listed: drawn
+    unrotated, its corners showed in the depth as an obstacle ~2 cm from the hand (FR3 bag cbf_final). From
+    kuka-thales's load_link_samples (one loader for every user). even: trimesh.sample.sample_surface_even."""
+    import os
+    import trimesh
+    from ament_index_python.packages import get_package_share_directory
+    mesh_base_dir = get_package_share_directory(mesh_cfg.get('package', 'franka_description'))
+    n = int(sample_pts if sample_pts is not None else mesh_cfg.get('sample_points_per_link', 300))
+    mounts = mesh_mounts(mesh_cfg)
+    out: Dict[str, np.ndarray] = {}
+    for link_name, rel_path in mesh_cfg['files'].items():
+        mesh = trimesh.load(os.path.join(mesh_base_dir, rel_path), force='mesh')
+        if even:
+            pts = trimesh.sample.sample_surface_even(mesh, n)[0]
+        else:
+            pts = mesh.sample(n) if seed is None else mesh.sample(n, seed=seed)
+        pts = np.asarray(pts, dtype=float)
+        if link_name in mounts:
+            R, t = mounts[link_name]
+            pts = pts @ R.T + t
+        out[link_name] = pts
+    return out

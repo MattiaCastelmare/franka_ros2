@@ -294,8 +294,10 @@ def build_arm_state_msg(
     fields = ["shoulder", "elbow", "wrist", "hand"]
     for i, field in enumerate(fields):
         if keypoint_valid[i]:
-            setattr(msg, field, to_point(positions[i]))
-            setattr(msg, f"{field}_vel", to_vector(velocities[i]))
+            # into the message's own Point / Vector3 (3/12/2026: no new objects, ~70 a frame in the tracker)
+            point, vel = getattr(msg, field), getattr(msg, f"{field}_vel")
+            point.x, point.y, point.z = np.asarray(positions[i], dtype=float).tolist()
+            vel.x, vel.y, vel.z = np.asarray(velocities[i], dtype=float).tolist()
             if covariances is not None:
                 for values, block in zip(cov_values, covariances):
                     values[i] = block[i]
@@ -360,11 +362,10 @@ def build_prediction_msg(
                 step_dt,
                 num_steps
             )
-            for pos in future_positions:
-                getattr(msg, field).append(to_point(pos))
+            getattr(msg, field).extend(
+                [Point(x=x, y=y, z=z) for x, y, z in np.asarray(future_positions, dtype=float).tolist()])
         else:
-            for _ in range(num_steps):
-                getattr(msg, field).append(Point())
+            getattr(msg, field).extend([Point() for _ in range(num_steps)])
     return msg
 
 
@@ -464,3 +465,31 @@ def braking_qddot(qdot: np.ndarray, gain: float, qddot_max: np.ndarray) -> np.nd
     qddot = -float(gain) * np.asarray(qdot, dtype=float)
     peak = float(np.max(np.abs(qddot) / np.asarray(qddot_max, dtype=float)))
     return qddot / peak if peak > 1.0 else qddot
+
+
+def body_messages(points, header, base_frame):
+    """(PoseArray, Marker) of the person's body points (utils/arm_forecast.py BODY_POINTS: head, L/R hip, L/R knee,
+    L/R ankle; NaN = not seen): the points for the arm forecast and the skeleton for RViz (head-pelvis, hips,
+    thighs, shins)."""
+    from geometry_msgs.msg import Pose, PoseArray
+    from visualization_msgs.msg import Marker
+    msg = PoseArray()
+    msg.header.stamp = header.stamp
+    msg.header.frame_id = base_frame
+    for p in points:
+        pose = Pose(position=Point(x=float(p[0]), y=float(p[1]), z=float(p[2])))
+        pose.orientation.w = 1.0
+        msg.poses.append(pose)
+    marker = Marker(type=Marker.LINE_LIST, action=Marker.ADD, ns="body", id=0)
+    marker.header = msg.header
+    marker.pose.orientation.w = 1.0
+    marker.scale.x = 0.03
+    marker.color.r, marker.color.g, marker.color.b, marker.color.a = 0.9, 0.9, 0.9, 0.9
+    marker.lifetime.nanosec = 300_000_000
+    pelvis = 0.5 * (points[1] + points[2])
+    for a, b in ((points[0], pelvis), (points[1], points[2]), (points[1], points[3]), (points[2], points[4]),
+                 (points[3], points[5]), (points[4], points[6])):
+        if np.isfinite(a).all() and np.isfinite(b).all():
+            marker.points += [Point(x=float(a[0]), y=float(a[1]), z=float(a[2])),
+                              Point(x=float(b[0]), y=float(b[1]), z=float(b[2]))]
+    return msg, marker

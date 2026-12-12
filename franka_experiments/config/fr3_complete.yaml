@@ -107,6 +107,11 @@ meshes:
     fr3_link6: meshes/robot_arms/fr3/collision/link6.stl
     fr3_link7: meshes/robot_arms/fr3/collision/link7.stl
     fr3_link8: meshes/robot_ee/franka_hand_white/collision/hand.stl
+  # Where a mesh's own frame sits on the link it is listed under, [x, y, z, roll, pitch, yaw] (m, rad): the
+  # hand's mesh is in fr3_hand, -45 deg about z from fr3_link8 (franka_description's hand joint). Without it the
+  # hand was drawn rotated and its corners read as an obstacle ~2 cm from the hand (12/12/2026, bag cbf_final)
+  mounts:
+    fr3_link8: [0.0, 0.0, 0.0, 0.0, 0.0, -0.7853981633974483]
 
 # ── Camera geometry: which optical frame camera_extrinsics.yaml really is ──
 # The hand-eye node labels it base -> camera_COLOR_optical_frame, and this node
@@ -349,6 +354,18 @@ mask: # in pixels
   robot_mask_dilate_px: 2
   ee_mask_dilate_px: 18
   search_exclusion_extra_px: 8
+  # Which obstacle pixels pay the halo margin (kuka-thales 26/11/2026). all = every pixel (on the KUKA
+  # ~11 cm body / 15 cm tool at the 1.65 m of the cell, also on a hand half a metre away and on the table);
+  # border = only the pixels next to the halo, the ones whose hidden part can sit inside it: full margin
+  # inside the mask and up to halo_border_slack_px beyond its border (>= distance.pixel_step), then
+  # linearly to 0 over halo_border_taper x the body margin. Default all (as before), border not tried on the FR3
+  halo_margin_mode: all
+  halo_border_slack_px: 8
+  halo_border_taper: 2.0
+  # Two-level fill of the gate's model depth (MaskBuilder, kuka-thales 18/11/2026: the wide min-filter put
+  # the model ~7 cm in front of the arm's surface; with the fill the KUKA ran the gate at 0.06). 0 = off
+  depth_fill_px: 0
+  depth_fill_clamp_m: 0.03
   # Downsample factor for dilation (runs on H/ds × W/ds image, then upsampled).
   # 4 reduces mask rebuild from ~70 ms to < 2 ms with negligible quality loss.
   mask_downsample: 4

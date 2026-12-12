@@ -45,8 +45,12 @@ def delete_all(namespaces, frame_id, stamp):
     return [_marker(frame_id, stamp, ns, action=Marker.DELETEALL) for ns in namespaces]
 
 
-def arm_markers(state, prediction, side, frame_id, stamp):
-    """Markers of one arm; all of its markers deleted when no keypoint is valid."""
+def arm_markers(state, prediction, side, frame_id, stamp, prediction_steps=10):
+    """Markers of one arm; all of its markers deleted when no keypoint is valid.
+
+    prediction_steps: ghosts drawn from the prediction (the farther ones mostly show
+    the velocity noise, amplified by the prediction time).
+    """
     valid = state.keypoint_valid
     if not any(valid):
         return delete_all([f"human_arm_{side}", f"human_prediction_lines_{side}",
@@ -63,7 +67,7 @@ def arm_markers(state, prediction, side, frame_id, stamp):
     markers = [arm]
 
     if prediction is not None:
-        markers += prediction_markers(prediction, side, frame_id, stamp)
+        markers += prediction_markers(prediction, side, frame_id, stamp, prediction_steps)
 
     for i, (pt, v) in enumerate(zip(keypoints, velocities)):
         if not valid[i]:

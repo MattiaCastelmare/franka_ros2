@@ -636,8 +636,8 @@ def bag_replay(P, bag, *, max_frames=900, inject=True):
     tf_mgr = TFManager(tf_buffer=tf_buf, base_frame=robot_cfg['base_frame'],
                        critical_links=['fr3_link8'], cache_max_age_s=None, logger=log)
     mesh_dir = get_package_share_directory(mesh_cfg.get('package', 'franka_description'))
-    samples = {n: trimesh.load(os.path.join(mesh_dir, rel), force='mesh').sample(300)
-               for n, rel in mesh_cfg['files'].items()}
+    from franka_experiments.utils.mask_builder import load_link_samples
+    samples = load_link_samples(mesh_cfg, 300)   # meshes.mounts places the hand on fr3_hand
     mb = MaskBuilder(link_mesh_samples=samples, R_base=R_base, t_base=t_base,
                      ee_link='fr3_link8', mask_cfg=mask_cfg, logger=log)
     eng = DistanceEngine(dcfg, logger=log)

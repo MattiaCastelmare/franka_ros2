@@ -2,16 +2,17 @@
 
 MediaPipe Pose (creation, re-detection) and its landmarks in pixels, then the aligned
 depth: own depth of each keypoint, borrowed depth when it has none, deprojection into the
-robot base frame. The FR3 link polyline from TF is here too, as the robot geometry the
-validator measures the keypoints against.
-"""
+robot base frame. The robot polyline from TF is here too, as the robot geometry the
+validator measures the keypoints against (or from recorded joint states, JointStateRobot)."""
 
 import mediapipe as mp
 import numpy as np
 import rclpy
+import math
 
 from franka_experiments.utils.human_utils import quaternion_to_rotation
 from franka_experiments.utils.logging_utils import quiet_stderr
+
 
 TORSO_NAMES = ("left_shoulder", "right_shoulder", "left_hip", "right_hip")
 
@@ -139,20 +140,94 @@ def depth_std(depth_m, floor_m, quad_per_m):
 
 
 def robot_polyline(tf_buffer, base_frame, links, tip_offset_m, logger):
-    """FR3 link origins in base_frame (latest TF) plus the hand tip, (K+1, 3); None if unknown."""
+    """The robot as a polyline in base_frame (latest TF), (K, 3); None if a TF is unknown.
+
+    ``links`` is either a list of link names (the FR3 layout: their origins, plus the tip
+    ``tip_offset_m`` along the last one's z) or the capsule list of iisy_complete.yaml
+    (``robot.segments``, kuka-thales): then the polyline runs along every capsule axis in turn, p0 -> p1
+    of each, because the iisy's link origins all lie in one plane while its housings are
+    offset sideways by up to 0.17 m (see that file). The bridges between consecutive
+    capsules run through the joints, inside the arm.
+    """
     nodes = []
-    for link in links:
-        try:
-            tf_msg = tf_buffer.lookup_transform(base_frame, link, rclpy.time.Time())
-        except Exception as exc:
-            logger.warn(f"Robot check skipped, no TF for {link}: {exc}", throttle_duration_sec=5.0)
-            return None
-        t = tf_msg.transform.translation
-        nodes.append(np.array([t.x, t.y, t.z], dtype=float))
-    q = tf_msg.transform.rotation
-    z_axis = quaternion_to_rotation(q.x, q.y, q.z, q.w)[:, 2]
-    nodes.append(nodes[-1] + tip_offset_m * z_axis)
+    poses = {}
+    for item in links:
+        link = item['link'] if isinstance(item, dict) else item
+        if link not in poses:
+            try:
+                tf_msg = tf_buffer.lookup_transform(base_frame, link, rclpy.time.Time())
+            except Exception as exc:
+                logger.warn(f"Robot check skipped, no TF for {link}: {exc}", throttle_duration_sec=5.0)
+                return None
+            t, q = tf_msg.transform.translation, tf_msg.transform.rotation
+            poses[link] = (quaternion_to_rotation(q.x, q.y, q.z, q.w),
+                           np.array([t.x, t.y, t.z], dtype=float))
+        R, t = poses[link]
+        if isinstance(item, dict):
+            nodes.append(t + R @ np.asarray(item['p0'], dtype=float))
+            nodes.append(t + R @ np.asarray(item['p1'], dtype=float))
+        else:
+            nodes.append(t)
+    if tip_offset_m:
+        R, _ = poses[links[-1]['link'] if isinstance(links[-1], dict) else links[-1]]
+        nodes.append(nodes[-1] + tip_offset_m * R[:, 2])
     return np.asarray(nodes)
+
+
+class JointStateRobot:
+    """The polyline of robot_polyline from joint states (forward kinematics), not TF.
+
+    For a bag replayed in simulation: the robot in the images is the recorded one, at the
+    joint angles the bag recorded, while TF holds the simulated robot. Checked against the
+    simulated robot, a skeleton MediaPipe puts on the recorded one passed as a person
+    (24/11/2026, end of cbf_kuka: shoulder 3-6 cm from the recorded robot's axes, 18-45 cm
+    from the simulated one). The bag's stamps go back at each loop, which a TF buffer
+    would reject, so the angles are kept here as received.
+    """
+
+    def __init__(self, links, tip_offset_m, max_age_s=0.5):
+        import pinocchio as pin
+        from franka_experiments.utils.kinematics import (
+            generate_urdf_from_xacro, load_pinocchio_model)
+        self.pin = pin
+        self.model, self.data = load_pinocchio_model(generate_urdf_from_xacro())
+        self.links = links
+        self.tip_offset_m = float(tip_offset_m)
+        self.max_age_s = float(max_age_s)
+        self.q = pin.neutral(self.model)
+        self.received_s = None
+
+    def update(self, names, positions, now_s):
+        """Store the angles of a JointState (joints unknown to the model are ignored)."""
+        q = self.q.copy()   # swapped whole: the worker thread may be reading the old one
+        for name, value in zip(names, positions):
+            if self.model.existJointName(name):
+                q[self.model.joints[self.model.getJointId(name)].idx_q] = value
+        self.q = q
+        self.received_s = now_s
+
+    def polyline(self, now_s, logger):
+        """(K, 3) as robot_polyline, or None without joint states received in max_age_s."""
+        if self.received_s is None or now_s - self.received_s > self.max_age_s:
+            logger.warn("Robot check skipped: no recent recorded joint states",
+                        throttle_duration_sec=5.0)
+            return None
+        pin = self.pin
+        pin.forwardKinematics(self.model, self.data, self.q)
+        pin.updateFramePlacements(self.model, self.data)
+        nodes, last_R = [], None
+        for item in self.links:
+            link = item['link'] if isinstance(item, dict) else item
+            M = self.data.oMf[self.model.getFrameId(link)]
+            last_R = M.rotation
+            if isinstance(item, dict):
+                nodes.append(M.translation + M.rotation @ np.asarray(item['p0'], dtype=float))
+                nodes.append(M.translation + M.rotation @ np.asarray(item['p1'], dtype=float))
+            else:
+                nodes.append(M.translation.copy())
+        if self.tip_offset_m:
+            nodes.append(nodes[-1] + self.tip_offset_m * last_R[:, 2])
+        return np.asarray(nodes)
 
 
 def create_pose(model_complexity, min_detection_confidence, min_tracking_confidence,
@@ -341,6 +416,23 @@ class ArmMeasurer:
                 )
         return positions, depths, measurement_covs, borrowed_depth
 
+    def body_points(self, body, depth, camera_tf, min_score=0.3):
+        """The forecast's BODY_POINTS (7, 3) in the base frame, NaN where not seen: body = (COCO pixels (17, 2),
+        RTMW scores (17,)) of the tracked person (utils/rtmw_pose.py)."""
+        from franka_experiments.utils.arm_forecast import body_points_from_keypoints
+        keypoints, scores = body
+        points = np.full((len(keypoints), 3), np.nan)
+        if camera_tf is not None and self.intrinsics is not None:
+            rotation, translation = camera_tf
+            for i, (u, v) in enumerate(keypoints):
+                if i in range(3, 11) or scores[i] < min_score:  # ears, shoulders, arms: not body points
+                    continue
+                u, v = int(round(u)), int(round(v))
+                depth_m = depth_patch_median(depth, u, v, self.patch_radius, self.min_depth_m, self.max_depth_m)
+                if depth_m is not None:
+                    points[i] = rotation @ deproject(u, v, depth_m, *self.intrinsics) + translation
+        return body_points_from_keypoints(points[None], np.asarray(scores)[None], min_score)[0]
+
     def torso_points(self, pose_landmarks, depth, image_shape, camera_tf):
         """Shoulders (2, 3) and hips (2, 3) in the base frame, NaN where not measured."""
         points = np.full((len(TORSO_NAMES), 3), np.nan)
@@ -354,3 +446,149 @@ class ArmMeasurer:
                 if depth_m is not None:
                     points[i] = rotation @ deproject(u, v, depth_m, *self.intrinsics) + translation
         return points[:2], points[2:]
+
+
+class PoseGroup:
+    """The pose model instances of the workers, seen by PoseRedetector as one pose.
+
+    reset() resets every instance (each under its own lock, so never while a worker runs
+    it); process() seeds the detector on the first one.
+    """
+
+    def __init__(self, poses, locks):
+        self.poses, self.locks = poses, locks
+
+    def reset(self):
+        for pose, lock in zip(self.poses, self.locks):
+            with lock:
+                pose.reset()
+
+    def process(self, image):
+        with self.locks[0]:
+            return self.poses[0].process(image)
+
+
+class TimingWindow:
+    """timing_log (3/12/2026): per frame, the image's age when the pair arrived, the wait for the worker, the pose
+    model, the rest (depth, filters, publishing); done() returns the medians / p95 line every 5 s."""
+
+    NAMES = ('image age at arrival', 'wait', 'pose model', 'depth wait', 'rest', 'stamp -> published')
+
+    def __init__(self, t0):
+        self.arrival, self.rows, self.t = {}, [], t0
+
+    def arrived(self, stamp_ns, t_perf, ros_ns):
+        self.arrival[stamp_ns] = (t_perf, ros_ns)
+
+    def done(self, stamp_ns, t_start, t_infer, t_depth, t_done, now):
+        arrival = self.arrival.pop(stamp_ns, None)
+        for k in [k for k in self.arrival if k < stamp_ns]:
+            del self.arrival[k]
+        if arrival is None:
+            return None
+        t_arr, ros_arr = arrival
+        self.rows.append(((ros_arr - stamp_ns) * 1e-6, (t_start - t_arr) * 1e3, (t_infer - t_start) * 1e3,
+                          (t_depth - t_infer) * 1e3, (t_done - t_depth) * 1e3,
+                          (ros_arr - stamp_ns) * 1e-6 + (t_done - t_arr) * 1e3))
+        if now - self.t >= 5.0 and self.rows:
+            a = np.array(self.rows)
+            line = 'timing [ms] ' + ' | '.join(
+                f'{n} {np.median(a[:, i]):.1f}/{np.percentile(a[:, i], 95):.1f}' for i, n in enumerate(self.NAMES)) \
+                + f' (p50/p95, {len(a)} frames)'
+            self.rows, self.t = [], now
+            return line
+        return None
+
+
+# ── Landmark filter (One Euro, in stamp order) ───────────────────────────────────────────────────────────────
+class OneEuroFilter:
+    """Vectorised One Euro filter (Casiez et al. 2012) as MediaPipe implements it.
+
+    The cutoff grows with the filtered speed: min_cutoff [Hz] when still (strong smoothing),
+    + beta per unit of speed (value_scale units per second), so fast motion passes with
+    little lag. derivate_cutoff [Hz] smooths the speed estimate.
+    """
+
+    def __init__(self, min_cutoff, beta, derivate_cutoff):
+        self.min_cutoff = float(min_cutoff)
+        self.beta = float(beta)
+        self.derivate_cutoff = float(derivate_cutoff)
+        self.reset()
+
+    def reset(self):
+        self.last_raw = None
+        self.filtered = None
+        self.speed = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        tau = 1.0 / (2.0 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def apply(self, value, dt, value_scale=1.0):
+        """Filtered value; dt [s] since the previous call (ignored on the first one)."""
+        value = np.asarray(value, dtype=float)
+        if self.filtered is None or dt <= 0.0:
+            if self.filtered is None:
+                self.filtered = value.copy()
+                self.speed = np.zeros_like(value)
+            self.last_raw = value.copy()
+            return self.filtered.copy()
+        raw_speed = (value - self.last_raw) * value_scale / dt
+        self.speed = self.speed + self._alpha(self.derivate_cutoff, dt) * (raw_speed - self.speed)
+        cutoff = self.min_cutoff + self.beta * np.abs(self.speed)
+        tau = 1.0 / (2.0 * math.pi * cutoff)
+        alpha = 1.0 / (1.0 + tau / dt)
+        self.filtered = self.filtered + alpha * (value - self.filtered)
+        self.last_raw = value.copy()
+        return self.filtered.copy()
+
+
+class LandmarkFilter:
+    """MediaPipe's landmark smoothing on the merged stream of the workers.
+
+    apply() filters a MediaPipe NormalizedLandmarkList in place (x, y, visibility), given
+    the image size and the frame time. It restarts on a missing pose, a gap longer than
+    reset_after_s or time going back (bag loop), and on reset() (new person detected).
+    """
+
+    def __init__(self, min_cutoff=0.05, beta=80.0, derivate_cutoff=1.0,
+                 visibility_tau_s=0.3, reset_after_s=0.5):
+        self.xy = OneEuroFilter(min_cutoff, beta, derivate_cutoff)
+        self.visibility_tau_s = float(visibility_tau_s)
+        self.reset_after_s = float(reset_after_s)
+        self.reset()
+
+    def reset(self):
+        self.xy.reset()
+        self.visibility = None
+        self.last_time = None
+
+    def apply(self, pose_landmarks, image_shape, time_s):
+        if pose_landmarks is None:
+            self.reset()
+            return pose_landmarks
+        landmarks = pose_landmarks.landmark
+        height, width = image_shape[:2]
+        xy = np.array([[lm.x * width, lm.y * height] for lm in landmarks])
+        visibility = np.array([lm.visibility for lm in landmarks])
+
+        dt = 0.0 if self.last_time is None else time_s - self.last_time
+        if self.last_time is not None and not 0.0 < dt <= self.reset_after_s:
+            self.reset()
+            dt = 0.0
+        self.last_time = time_s
+
+        size = 0.5 * (np.ptp(xy[:, 0]) + np.ptp(xy[:, 1]))
+        filtered = self.xy.apply(xy, dt, 1.0 / max(size, 1e-6))
+        if self.visibility is None or dt <= 0.0:
+            self.visibility = visibility
+        else:
+            a = 1.0 - math.exp(-dt / self.visibility_tau_s)
+            self.visibility = self.visibility + a * (visibility - self.visibility)
+
+        for lm, (u, v), vis in zip(landmarks, filtered, self.visibility):
+            lm.x = float(u / width)
+            lm.y = float(v / height)
+            lm.visibility = float(vis)
+        return pose_landmarks

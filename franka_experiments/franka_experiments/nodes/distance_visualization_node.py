@@ -55,7 +55,7 @@ from franka_experiments.utils.distance_utils import (
     load_extrinsics,
     load_robot_config,
 )
-from franka_experiments.utils.mask_builder import MaskBuilder
+from franka_experiments.utils.mask_builder import MaskBuilder, load_link_samples
 from franka_experiments.utils.tf_manager import TFManager
 from franka_experiments.utils.visualization import VisFrame, draw_overlay
 
@@ -139,11 +139,8 @@ class DistanceVisualization(Node):
         mesh_base_dir = get_package_share_directory(mesh_pkg)
         sample_pts    = int(self.mesh_cfg.get('sample_points_per_link', 300))
 
-        link_mesh_samples: Dict[str, np.ndarray] = {}
-        for link_name, rel_path in self.mesh_cfg['files'].items():
-            full_path = os.path.join(mesh_base_dir, rel_path)
-            link_mesh_samples[link_name] = trimesh.load(
-                full_path, force='mesh').sample(sample_pts)
+        # meshes.mounts places a mesh on its link (the hand: fr3_hand, -45 deg about z from fr3_link8)
+        link_mesh_samples: Dict[str, np.ndarray] = load_link_samples(self.mesh_cfg, sample_pts)
 
         # ── MaskBuilder — separate instance, never shared with compute node ─
         self.mask_builder = MaskBuilder(

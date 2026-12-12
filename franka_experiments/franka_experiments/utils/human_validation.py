@@ -20,7 +20,6 @@ from collections import Counter
 from itertools import combinations
 
 import numpy as np
-from franka_experiments.utils.capsule_geometry import point_to_segment_distance
 
 SEGMENTS = (("upper_arm", 0, 1), ("forearm", 1, 2), ("hand", 2, 3))
 SHOULDER, ELBOW, WRIST, INDEX = 0, 1, 2, 3
@@ -70,8 +69,20 @@ def torso_plausible(shoulders, hips, width_band, length_band):
 
 
 def robot_distance(point, nodes):
-    """Distance from a point to the robot's kinematic polyline (link origins, base to tip)."""
-    return min(point_to_segment_distance(point, a, b)[0] for a, b in zip(nodes[:-1], nodes[1:]))
+    """Distance from a point to the robot's kinematic polyline (link origins, base to tip).
+
+    Every segment at once (3/12/2026: the per-segment point_to_segment_distance calls were ~80 a frame in the
+    tracker), the same arithmetic per segment: alpha = clip((p − a)·ab / |ab|², 0, 1), |p − (a + alpha·ab)|."""
+    point = np.asarray(point, dtype=float)
+    nodes = np.asarray(nodes, dtype=float)
+    if point.shape != (3,) or not np.all(np.isfinite(point)) or not np.all(np.isfinite(nodes)):
+        raise ValueError("point and nodes must be finite 3-vectors")
+    start, axis = nodes[:-1], nodes[1:] - nodes[:-1]
+    length2 = np.einsum('ij,ij->i', axis, axis)
+    degenerate = length2 < 1.0e-12
+    alpha = np.clip(np.einsum('ij,ij->i', point - start, axis) / np.where(degenerate, 1.0, length2), 0.0, 1.0)
+    alpha[degenerate] = 0.0
+    return float(np.min(np.linalg.norm(point - (start + alpha[:, None] * axis), axis=1)))
 
 
 def anchor_keypoint(positions, direct):
@@ -122,12 +133,17 @@ class DepthBackground:
         self.reveal_rate = float(cfg["reveal_rate"])
         self.absorb_tau = float(cfg["absorb_tau_s"])
         self.warmup = int(cfg["warmup_frames"])
+        # update_every (3/12/2026): after the warm-up the map is folded in every n-th frame only (the per-cell median
+        # of the whole depth image was ~2 ms of the tracker's ~9 ms per frame), the per-frame rates compounded so
+        # that the map follows the scene at the same speed: r_n = 1 - (1 - r)^n. absorb counts time already
+        self.update_every = max(1, int(cfg.get("update_every", 1)))
         self.min_depth, self.max_depth = float(min_depth_m), float(cfg["max_depth_m"])
         self.reset()
 
     def reset(self):
         self.bg = None
         self.frames = 0
+        self._calls = 0
         self._last_t = None
         self._unseen_s = None
 
@@ -147,6 +163,12 @@ class DepthBackground:
 
     def update(self, depth, t, protect=()):
         """Fold one depth frame in. protect: (u, v, radius_px) circles kept from absorption."""
+        self._calls += 1
+        n = self.update_every
+        if n > 1 and self.frames >= self.warmup and self._calls % n:
+            return                     # update_every: this frame is skipped
+        if self.frames < self.warmup:
+            n = 1
         d = self.cells(depth)
         dt = 0.0 if self._last_t is None else float(np.clip(t - self._last_t, 0.0, 0.2))
         self._last_t = t
@@ -173,9 +195,9 @@ class DepthBackground:
         known = valid & np.isfinite(self.bg)
         diff = np.where(known, d - self.bg, 0.0)
         far = diff > self.reveal_tol                       # something in front has left
-        self.bg[far] += self.reveal_rate * diff[far]
+        self.bg[far] += (1.0 - (1.0 - self.reveal_rate) ** n) * diff[far]
         same = known & (np.abs(diff) <= self.reveal_tol) & ~keep   # noise on the same surface
-        self.bg[same] += 0.2 * diff[same]
+        self.bg[same] += (1.0 - 0.8 ** n) * diff[same]
         if self.absorb_tau <= 0.0:
             return
         near = (diff < -self.reveal_tol) & ~keep           # a new object, absorbed slowly

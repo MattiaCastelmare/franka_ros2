@@ -60,6 +60,17 @@ class CameraProjector:
             return None
         return project_to_pixel(point_base, R, t, *self.intrinsics)
 
+    def project_many(self, points_base):
+        """Pixels (n, 2) of (n, 3) base-frame points, NaN where not projectable; None if the
+        projector is not ready. Vectorised: a 3 s TCP trail is a few hundred points per frame."""
+        if self.intrinsics is None or not self.camera_frame:
+            return None
+        try:
+            R, t = self.lookup_base_to_camera()
+        except Exception:
+            return None
+        return project_points_to_pixels(points_base, R, t, *self.intrinsics)
+
 
 def parse_landmarks_msg(msg, count):
     """MediaPipe pixels (count, 2) and visibilities (count,) of a 2D landmarks message.
@@ -169,13 +180,14 @@ def project_to_pixel(point_base, rotation, translation, fx, fy, cx, cy):
     )
 
 
-def tracked_arm_pixels(landmark_px, measured, valid, predicted_px):
+def tracked_arm_pixels(landmark_px, measured, valid, predicted_px, from_kalman=False):
     """Where to draw each keypoint of an arm as the tracker uses it, None where not drawn.
 
-    Only the keypoints valid in the arm state (what reaches the CBF) are drawn: one measured
-    in this frame at its MediaPipe pixel, one only predicted by the Kalman filter at the
-    projection of its estimate (MediaPipe's pixel for it is a guess). Returns, per keypoint,
-    None or ((u, v), measured).
+    Only the keypoints valid in the arm state (what reaches the CBF) are drawn: one only
+    predicted by the Kalman filter at the projection of its estimate (MediaPipe's pixel for
+    it is a guess); one measured in this frame at its MediaPipe pixel, or with from_kalman
+    at the projection of its estimate too (the filtered position the controllers use,
+    steadier than MediaPipe's pixel). Returns, per keypoint, None or ((u, v), measured).
 
     landmark_px: (4, 2) MediaPipe pixels or None; measured, valid: from HumanArmState;
     predicted_px: per keypoint the projected estimate or None.
@@ -183,7 +195,10 @@ def tracked_arm_pixels(landmark_px, measured, valid, predicted_px):
     keypoints = []
     for i, is_valid in enumerate(valid):
         pixel = None
-        if is_valid and measured[i] and landmark_px is not None and np.all(np.isfinite(landmark_px[i])):
+        if from_kalman:
+            if is_valid:
+                pixel = predicted_px[i]
+        elif is_valid and measured[i] and landmark_px is not None and np.all(np.isfinite(landmark_px[i])):
             pixel = (float(landmark_px[i][0]), float(landmark_px[i][1]))
         elif is_valid:
             pixel = predicted_px[i]
@@ -290,3 +305,45 @@ def draw_info_bar(image, time_s, min_distance, speeds_by_side):
         text = (f"Speeds [{label}m/s]: sh {speeds[0]:.2f} | el {speeds[1]:.2f} | "
                 f"wr {speeds[2]:.2f} | ha {speeds[3]:.2f}")
         cv2.putText(image, text, (10, 38 + 20 * row), font, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def project_points_to_pixels(points_base, rotation, translation, fx, fy, cx, cy):
+    """project_to_pixel for (n, 3) points: (n, 2) pixels, NaN rows where not finite or behind
+    the camera."""
+    points = np.asarray(points_base, dtype=float).reshape(-1, 3)
+    camera = points @ np.asarray(rotation, dtype=float).T + np.asarray(translation, dtype=float)
+    pixels = np.full((len(points), 2), np.nan)
+    ok = np.all(np.isfinite(camera), axis=1) & (camera[:, 2] > 0.01)
+    pixels[ok, 0] = camera[ok, 0] / camera[ok, 2] * fx + cx
+    pixels[ok, 1] = camera[ok, 1] / camera[ok, 2] * fy + cy
+    return pixels
+
+
+def draw_tcp_path(image, pixels, scale, color, thickness=2, dot_every=0, dot_radius=3):
+    """A TCP path on the overlay: polyline through the (n, 2) pixels, broken at NaN rows.
+
+    dot_every > 0 also draws a dot every that many samples (the MPC plan's samples are equally
+    spaced in time, so their spacing shows the planned speed, as the dots in RViz).
+    """
+    if pixels is None or len(pixels) < 2:
+        return
+    scaled = np.asarray(pixels, dtype=float) * scale
+    finite = np.all(np.isfinite(scaled), axis=1)
+    # Pixels far outside the image would overflow cv2's int coordinates: treat them as breaks
+    height, width = image.shape[:2]
+    finite &= np.all(np.abs(scaled) < 4 * max(height, width), axis=1)
+    start = None
+    for i in range(len(scaled) + 1):
+        if i < len(scaled) and finite[i]:
+            if start is None:
+                start = i
+            continue
+        if start is not None and i - start >= 2:
+            run = np.round(scaled[start:i]).astype(np.int32).reshape(-1, 1, 2)
+            cv2.polylines(image, [run], False, color, thickness, cv2.LINE_AA)
+        start = None
+    if dot_every > 0:
+        for i in range(0, len(scaled), dot_every):
+            if finite[i]:
+                cv2.circle(image, (int(round(scaled[i, 0])), int(round(scaled[i, 1]))),
+                           dot_radius, color, -1, cv2.LINE_AA)

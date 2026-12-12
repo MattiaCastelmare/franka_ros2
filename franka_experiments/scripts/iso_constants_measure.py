@@ -452,9 +452,8 @@ def cmd_uncertainty(args):
     R_base, t_base = load_extrinsics(args.extrinsics)
 
     mesh_dir = get_package_share_directory(mesh_cfg.get('package', 'franka_description'))
-    samples = {k: trimesh.load(os.path.join(mesh_dir, v), force='mesh').sample(
-        int(mesh_cfg.get('sample_points_per_link', 300)))
-        for k, v in mesh_cfg['files'].items()}
+    from franka_experiments.utils.mask_builder import load_link_samples
+    samples = load_link_samples(mesh_cfg)   # meshes.mounts places the hand on fr3_hand
 
     class _Probe(Node):
         def __init__(self):

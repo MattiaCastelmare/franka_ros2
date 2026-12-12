@@ -5,8 +5,9 @@ RGB-D -> RTMW (GPU) or MediaPipe Pose (pose_model) -> 3D keypoints in fr3_link0 
 -> current arm state and constant-velocity prediction.
 
 Distances, controllers and visualization are intentionally kept outside this
-node. The only robot geometry here is the FR3 link polyline from TF, used by the
-validator to reject MediaPipe "people" detected on the robot itself.
+node. The only robot geometry here is the FR3 link polyline from TF (or, for a bag replayed in the twin,
+from the bag's joint states), used by the validator to reject "people" detected on the robot itself.
+Pipeline, merged landmark filter, timing and body keypoints from kuka-thales (3/12/2026).
 """
 
 import os
@@ -19,28 +20,30 @@ from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
 from message_filters import ApproximateTimeSynchronizer, Subscriber
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import CameraInfo, Image, PointCloud
+from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud
 from tf2_ros import Buffer, TransformListener
-from geometry_msgs.msg import Vector3
+from geometry_msgs.msg import PoseArray, Vector3
+from visualization_msgs.msg import Marker
 
 from franka_msgs.msg import HumanArmPrediction, HumanArmState, KalmanDiagnostics
 from franka_experiments.utils.arm_kf import ArmKalmanFilter
-from franka_experiments.utils.distance_utils import load_robot_config
+from franka_experiments.utils.config import load_config_file
+from franka_experiments.utils.human_measurement import LandmarkFilter
 from franka_experiments.utils.human_measurement import (
-    ArmMeasurer, PoseRedetector, create_pose, extract_arm_landmarks, robot_polyline,
+    ArmMeasurer, JointStateRobot, PoseGroup, PoseRedetector, TimingWindow, create_pose, extract_arm_landmarks,
+    robot_polyline,
 )
+from franka_experiments.utils.node_runtime import spin_quietly, teardown
 from franka_experiments.utils.human_utils import (
     measurement_age, filter_step_dt, quaternion_to_rotation, build_arm_state_msg,
     build_disengaged_state_msg, build_prediction_msg, build_2d_landmarks_msg, format_topic,
-    check_engagement_start, check_engagement_loss, stamp_to_ns,
+    check_engagement_start, check_engagement_loss, stamp_to_ns, body_messages,
 )
 from franka_experiments.utils.human_validation import (
     DepthBackground, HumanValidator, landmark_regions,
 )
-from franka_experiments.utils.node_runtime import spin_quietly, teardown
 
 
 class HumanTracker(Node):
@@ -55,7 +58,7 @@ class HumanTracker(Node):
             "config",
             "human_params.yaml",
         )
-        config = load_robot_config(config_path)["human_tracker"]
+        config = load_config_file(config_path)["human_tracker"]
         self.base_frame = str(config["base_frame"])
         self.pose_side = str(config["pose_side"]).lower()
         if self.pose_side not in ("left", "right", "both"):
@@ -69,6 +72,10 @@ class HumanTracker(Node):
         self.engage_stability_s = float(config["engage_stability_s"])
         self.loss_stability_s = float(config["loss_stability_s"])
         self.inference_hz = max(1.0, float(config["inference_hz"]))
+        # timing_log (3/12/2026): per-stage latency of the frames in the log every 5 s (TimingWindow)
+        self.declare_parameter('timing_log', bool(config.get('timing_log', False)))
+        self.timing_log = bool(self.get_parameter('timing_log').value)
+        self.timing = TimingWindow(time.perf_counter())
         self.visibility_threshold = float(config["visibility_threshold"])
         self.max_state_age_s = float(config["max_state_age_s"])
         self.reset_after_s = max(
@@ -84,10 +91,21 @@ class HumanTracker(Node):
             config["validation"]["background"], float(config["min_depth_m"]))
         self.protect_px = float(config["validation"]["background"]["protect_px"])
         # FR3 links whose origins make the polyline of the robot check (fr3_link0 ... fr3_link8)
-        robot_cfg = load_robot_config(os.path.join(
+        robot_cfg = load_config_file(os.path.join(
             get_package_share_directory("franka_experiments"), "config", "fr3_complete.yaml"))
         self.robot_links = list(robot_cfg["robot"]["segment_links"])
         self.robot_tip_offset_m = float(config["validation"]["robot_tip_offset_m"])
+        # Bag replayed in simulation (easy_torque human_source:=bag): the robot check runs on the
+        # recorded robot, the one in the images, from the bag's joint states (JointStateRobot)
+        recorded_js = str(self.declare_parameter("robot_check_joint_states", "").value)
+        self.recorded_robot = None
+        if recorded_js:
+            self.recorded_robot = JointStateRobot(self.robot_links, self.robot_tip_offset_m)
+            self.create_subscription(
+                JointState, recorded_js,
+                lambda msg: self.recorded_robot.update(
+                    msg.name, msg.position, time.monotonic()), 50)
+            self.get_logger().info(f"Robot check on the recorded robot of {recorded_js}")
         self.measurement_std = float(config["kf_measurement_std"])
         # RGB-D measurement of the keypoints (intrinsics from camera_info_cb)
         self.measurer = ArmMeasurer(
@@ -118,13 +136,17 @@ class HumanTracker(Node):
         self.current_image_time = None
         self.last_update_time = None
 
-        # MediaPipe runs in a separate worker so old camera frames never accumulate
-        self.frame_lock = threading.Lock()
+        # The pose model runs in its own worker thread, on the newest frame, so old camera frames never
+        # accumulate. What comes after it (depth, validation, filters, publications) runs one frame at a time,
+        # in stamp order, under state_lock.
+        self.frame_cond = threading.Condition()
         self.pending_rgbd = None
-        self.frame_ready = threading.Event()
-        # Per-stage timing (log_timing)
-        self.frames_in, self.stage_times, self.model_ms, self.timing_t0 = 0, [], 0.0, time.monotonic()
         self.stop_event = threading.Event()
+        self.state_lock = threading.Lock()
+        self._last_taken_ns = None
+        self._last_applied_ns = None
+        self.frames_out_of_order = 0
+        self.frames_without_depth = 0
 
         # Static camera -> robot-base transform, cached after the first lookup
         self.tf_buffer = Buffer()
@@ -132,6 +154,9 @@ class HumanTracker(Node):
         self.R_camera_to_base = None
         self.t_camera_to_base = None
 
+        # merged_landmark_filter: the landmarks smoothed by one filter (utils/human_measurement.LandmarkFilter)
+        self.landmark_filter = (LandmarkFilter(**config.get("landmark_filter", {}))
+                                if bool(config.get("merged_landmark_filter", False)) else None)
         # Pose model: RTMW whole-body on the GPU (utils/rtmw_pose.py, the image's /opt/rtmw; its index
         # is the fingertip) or MediaPipe Pose (CPU, index on the knuckles); the pose_model ROS parameter
         # overrides the yaml. Either is made to detect again when it tracks something not a person
@@ -145,7 +170,7 @@ class HumanTracker(Node):
             index_gap_m = float(rtmw.pop("index_gap_m", 0.25))
             try:
                 from franka_experiments.utils.rtmw_pose import RtmwPose
-                self.pose = RtmwPose(**rtmw)
+                self.poses = [RtmwPose(**rtmw)]
             except Exception as exc:   # not in the image, no CUDA, no models
                 # MediaPipe rather than no tracker: without it the person is invisible to the robot
                 self.get_logger().error(f"RTMW unavailable ({exc}): falling back to MediaPipe Pose.")
@@ -153,14 +178,19 @@ class HumanTracker(Node):
             else:
                 # The fingertip's depth patch reads the scene between the fingers (ArmMeasurer.index_gap_m)
                 self.measurer.index_gap_m = index_gap_m
-                model_info = (f"pose_model=rtmw ({self.pose.provider}), "
+                model_info = (f"pose_model=rtmw ({self.poses[0].provider}), "
                               f"index_gap_m={self.measurer.index_gap_m:.2f}")
         if self.pose_model == "mediapipe":
-            self.pose = create_pose(model_complexity, config["min_detection_confidence"],
-                                    config["min_tracking_confidence"],
-                                    smooth_landmarks=bool(config["smooth_landmarks"]))
+            # the merged filter replaces MediaPipe's own smoothing
+            smooth = bool(config["smooth_landmarks"]) and self.landmark_filter is None
+            self.poses = [create_pose(model_complexity, config["min_detection_confidence"],
+                                      config["min_tracking_confidence"], smooth_landmarks=smooth)]
             model_info = f"pose_model=mediapipe, model_complexity={model_complexity}"
-        self.redetector = PoseRedetector(self.pose, config["validation"]["redetect_after_s"],
+        self.n_workers = 1
+        self.pose_locks = [threading.Lock() for _ in self.poses]
+        self.pose = self.poses[0]
+        self.redetector = PoseRedetector(PoseGroup(self.poses, self.pose_locks),
+                                         config["validation"]["redetect_after_s"],
                                          config["validation"]["redetect_cooldown_s"])
 
         # Kalman filter for 3D keypoints; a gated measurement still updates its bearing
@@ -194,20 +224,29 @@ class HumanTracker(Node):
         depth_topic = str(config["depth_topic"])
         camera_info_topic = str(config["camera_info_topic"])
 
-        # Subscribers and Synchronizer
+        # Subscribers. pipeline (3/12/2026): the pose model starts on the colour image as it arrives and the aligned
+        # depth of the same frame is joined after it, on the same worker (_matching_depth): on the robot the
+        # synchronised pair waited for the aligned depth, a whole frame late in some periods (image age at arrival
+        # 21 or 36 ms). The wait now overlaps the model. (A second thread for the part after the model was slower:
+        # the two shared the GIL, model 7-9 -> 14 ms.) false = the synchronised pair as before.
         rgbd_qos = QoSProfile(depth=2, reliability=ReliabilityPolicy.RELIABLE)
-        self.color_sub = Subscriber(
-            self, Image, color_topic, qos_profile=rgbd_qos
-        )
-        self.depth_sub = Subscriber(
-            self, Image, depth_topic, qos_profile=rgbd_qos
-        )
-        self.rgbd_sync = ApproximateTimeSynchronizer(
-            [self.color_sub, self.depth_sub],
-            queue_size=max(1, int(config["sync_queue_size"])),
-            slop=max(0.0, float(config["sync_slop_s"])),
-        )
-        self.rgbd_sync.registerCallback(self.rgbd_cb)
+        self.sync_slop_ns = int(max(0.0, float(config["sync_slop_s"])) * 1e9)
+        self.depth_wait_s = float(config.get("depth_wait_s", 0.04))
+        self.pipeline = bool(self.declare_parameter("pipeline", bool(config.get("pipeline", True))).value)
+        self.depth_cond = threading.Condition()
+        self._depths = {}                  # stamp ns -> aligned depth message, the last few
+        if self.pipeline:
+            self.color_sub = self.create_subscription(Image, color_topic, self.color_cb, rgbd_qos)
+            self.depth_sub = self.create_subscription(Image, depth_topic, self.depth_cb, rgbd_qos)
+        else:
+            self.color_sub = Subscriber(self, Image, color_topic, qos_profile=rgbd_qos)
+            self.depth_sub = Subscriber(self, Image, depth_topic, qos_profile=rgbd_qos)
+            self.rgbd_sync = ApproximateTimeSynchronizer(
+                [self.color_sub, self.depth_sub],
+                queue_size=max(1, int(config["sync_queue_size"])),
+                slop=max(0.0, float(config["sync_slop_s"])),
+            )
+            self.rgbd_sync.registerCallback(self.rgbd_cb)
 
         self.camera_info_sub = self.create_subscription(
             CameraInfo,
@@ -240,17 +279,23 @@ class HumanTracker(Node):
             self.landmarks_2d_pubs[side] = self.create_publisher(PointCloud, l2d_topic, qos_profile_sensor_data)
             self.kf_diag_pubs[side] = self.create_publisher(KalmanDiagnostics, diag_topic, latest_qos)
 
-        self.worker_thread = threading.Thread(
-            target=self.processing_loop,
-            name="human_tracker_worker",
-            daemon=True,
-        )
-        self.worker_thread.start()
+        # The rest of the person for the arm forecast (6/12/2026, RTMW only): head, hips, knees, ankles
+        # (utils/arm_forecast.py BODY_POINTS) in the base frame, NaN where not seen, before the arm states of a frame
+        self.body_pub = self.create_publisher(
+            PoseArray, str(config.get("body_topic", "/human/body_keypoints")), QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE))
+        self.body_marker_pub = self.create_publisher(Marker, "/human/body_marker", 5)   # RViz: the skeleton
+
+        self.worker_threads = [threading.Thread(
+            target=self.processing_loop, args=(k,), name=f"human_tracker_worker_{k}", daemon=True)
+            for k in range(self.n_workers)]
+        for thread in self.worker_threads:
+            thread.start()
 
         self.get_logger().info(
             f"HumanTracker ready: side={self.pose_side}, "
             f"base_frame={self.base_frame}, {model_info}, "
-            f"inference_hz={self.inference_hz:.1f}"
+            f"inference_hz={self.inference_hz:.1f}, "
+            f"landmark smoothing={'merged filter' if self.landmark_filter else 'off'}"
         )
 
     # ------------------------------------------------------------------
@@ -273,42 +318,73 @@ class HumanTracker(Node):
 
     def rgbd_cb(self, color_msg, depth_msg):
         """Store only the newest synchronized RGB-D pair and wake the worker."""
-        with self.frame_lock:
+        if self.timing_log:
+            self.timing.arrived(stamp_to_ns(color_msg), time.perf_counter(), self.get_clock().now().nanoseconds)
+        with self.frame_cond:
             self.pending_rgbd = (color_msg, depth_msg)
-            self.frames_in += 1
-        self.frame_ready.set()
+            self.frame_cond.notify()
 
-    def processing_loop(self):
+    def color_cb(self, color_msg):
+        """pipeline: the newest colour image for the pose model (its depth is joined after the model)."""
+        self.rgbd_cb(color_msg, None)
+
+    def depth_cb(self, depth_msg):
+        """pipeline: keep the last aligned depth images by stamp (_matching_depth)."""
+        stamp = stamp_to_ns(depth_msg)
+        with self.depth_cond:
+            # Time went back (a looped bag): the old images match nothing any more. The oldest ARRIVAL is dropped,
+            # not the smallest stamp: after a loop every new image had the smallest stamp, was dropped at once and
+            # no frame found its depth again (12/12/2026, the voice in simulation lost the person after 151 s).
+            if self._depths and stamp < max(self._depths) - 10 * self.sync_slop_ns - 1_000_000_000:
+                self._depths.clear()
+            self._depths[stamp] = depth_msg
+            while len(self._depths) > 8:
+                del self._depths[next(iter(self._depths))]
+            self.depth_cond.notify_all()
+
+    def _matching_depth(self, stamp_ns):
+        """The aligned depth of the frame stamped stamp_ns (within sync_slop_s), waiting up to depth_wait_s for it;
+        None if it does not come (the frame is dropped)."""
+        deadline = time.monotonic() + self.depth_wait_s
+
+        def find():
+            best = min(self._depths, key=lambda k: abs(k - stamp_ns), default=None)
+            return best if best is not None and abs(best - stamp_ns) <= self.sync_slop_ns else None
+        with self.depth_cond:
+            while True:
+                key = find()
+                if key is not None:
+                    return self._depths[key]
+                left = deadline - time.monotonic()
+                if left <= 0.0 or self.stop_event.is_set():
+                    return None
+                self.depth_cond.wait(timeout=left)
+
+    def processing_loop(self, worker=0):
         """Process each new pair as soon as it arrives, at most inference_hz.
 
         The cap works on the image stamps: a frame closer than ~one period to
-        the last processed one is skipped, never delayed, so it adds no latency.
+        the last one taken is skipped, never delayed, so it adds no latency.
+        Each worker takes the newest pending pair when it is free.
         """
         min_spacing_ns = int(0.9e9 / self.inference_hz)  # 10% tolerance on stamp jitter
-        last_stamp_ns = None
 
         while not self.stop_event.is_set():
-            # The timeout only lets a shutdown be noticed while no frame arrives
-            if not self.frame_ready.wait(timeout=0.1):
-                continue
-
-            with self.frame_lock:
+            with self.frame_cond:
+                # The timeout only lets a shutdown be noticed while no frame arrives
+                if not self.frame_cond.wait_for(lambda: self.pending_rgbd is not None,
+                                                timeout=0.1):
+                    continue
                 rgbd = self.pending_rgbd
                 self.pending_rgbd = None
-                self.frame_ready.clear()
-            if rgbd is None:
-                continue
-
-            stamp_ns = stamp_to_ns(rgbd[0])
-            if last_stamp_ns is not None and 0 <= stamp_ns - last_stamp_ns < min_spacing_ns:
-                continue
-            last_stamp_ns = stamp_ns
+                stamp_ns = stamp_to_ns(rgbd[0])
+                if (self._last_taken_ns is not None
+                        and 0 <= stamp_ns - self._last_taken_ns < min_spacing_ns):
+                    continue
+                self._last_taken_ns = stamp_ns
 
             try:
-                started = time.perf_counter()
-                self.process_rgbd(*rgbd)
-                self.stage_times.append((self.model_ms, 1e3 * (time.perf_counter() - started)))
-                self.log_timing()
+                self.process_rgbd(*rgbd, worker=worker)
             except Exception:
                 if not rclpy.ok():
                     break
@@ -318,34 +394,72 @@ class HumanTracker(Node):
                     throttle_duration_sec=2.0,
                 )
 
-    def process_rgbd(self, color_msg, depth_msg):
-        """Convert and process one synchronized RGB-D pair."""
+    def process_rgbd(self, color_msg, depth_msg, worker=0):
+        """Convert and process one synchronized RGB-D pair (MediaPipe on the worker's instance).
+
+        A pair that finishes after a newer one was applied is dropped (time going back by more
+        than reset_after_s is a bag loop and is applied: the filters restart on it).
+        """
         try:
             # MediaPipe wants RGB, which is also the RealSense encoding: no conversion
-            self.last_image = self.bridge.imgmsg_to_cv2(
-                color_msg, desired_encoding="rgb8")
-            self.last_depth = self.bridge.imgmsg_to_cv2(
-                depth_msg, desired_encoding="passthrough")
+            image = self.bridge.imgmsg_to_cv2(color_msg, desired_encoding="rgb8")
+            depth = (None if depth_msg is None
+                     else self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding="passthrough"))
         except Exception as exc:
             self.get_logger().warn(
                 f"Image conversion failed: {exc}", throttle_duration_sec=2.0)
             return
 
         # Aligned depth must have exactly the same image size as RGB
-        if self.last_image.shape[:2] != self.last_depth.shape[:2]:
+        if depth is not None and image.shape[:2] != depth.shape[:2]:
             self.get_logger().error(
                 f"RGB and aligned depth have different resolutions: "
-                f"RGB={self.last_image.shape[1]}x{self.last_image.shape[0]}, "
-                f"depth={self.last_depth.shape[1]}x{self.last_depth.shape[0]}",
+                f"RGB={image.shape[1]}x{image.shape[0]}, "
+                f"depth={depth.shape[1]}x{depth.shape[0]}",
                 throttle_duration_sec=2.0,
             )
             return
+        if self.measurer.intrinsics is None:
+            return
 
-        self.image_header = color_msg.header
-        self.current_image_time = rclpy.time.Time.from_msg(
-            color_msg.header.stamp
-        )
-        self.update_state()
+        t_start = time.perf_counter()
+        with self.pose_locks[worker]:
+            result = self.poses[worker].process(image)
+        t_infer = time.perf_counter()
+        t_depth = t_infer
+        if depth is None:            # pipeline: the frame's aligned depth, now that the model is done
+            depth_msg = self._matching_depth(stamp_to_ns(color_msg))
+            t_depth = time.perf_counter()
+            if depth_msg is None:
+                self.frames_without_depth += 1
+                return
+            depth = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding="passthrough")
+            if image.shape[:2] != depth.shape[:2]:
+                self.get_logger().error(
+                    f"RGB and aligned depth have different resolutions: RGB={image.shape[1]}x{image.shape[0]}, "
+                    f"depth={depth.shape[1]}x{depth.shape[0]}", throttle_duration_sec=2.0)
+                return
+        self.apply_frame(color_msg, image, depth, result, t_start, t_infer, t_depth)
+
+    def apply_frame(self, color_msg, image, depth, result, t_start, t_infer, t_depth):
+        """Depth, validation, filters and publications of one frame, in stamp order."""
+        stamp_ns = stamp_to_ns(color_msg)
+        with self.state_lock:
+            back_ns = (self._last_applied_ns - stamp_ns
+                       if self._last_applied_ns is not None else -1)
+            if 0 <= back_ns < int(self.reset_after_s * 1e9):
+                self.frames_out_of_order += 1
+                return
+            self._last_applied_ns = stamp_ns
+            self.last_image = image
+            self.last_depth = depth
+            self.image_header = color_msg.header
+            self.current_image_time = rclpy.time.Time.from_msg(color_msg.header.stamp)
+            self.update_state(result)
+        if self.timing_log:
+            line = self.timing.done(stamp_ns, t_start, t_infer, t_depth, time.perf_counter(), time.perf_counter())
+            if line:
+                self.get_logger().info(line)
 
     # ------------------------------------------------------------------
     # Static TF
@@ -400,17 +514,19 @@ class HumanTracker(Node):
     # ------------------------------------------------------------------
     # Kalman update and publications
     # ------------------------------------------------------------------
-    def update_state(self):
+    def update_state(self, result=None):
         if self.measurer.intrinsics is None:
             return
 
-        # Run the pose model on the latest RGB image and extract 2D keypoints
-        started = time.perf_counter()
-        result = self.pose.process(self.last_image)
-        self.model_ms = 1e3 * (time.perf_counter() - started)
+        # MediaPipe pose estimation on the latest RGB image (done by the worker), 2D keypoints
+        if result is None:
+            with self.pose_locks[0]:
+                result = self.pose.process(self.last_image)
 
         # Compute current time for dt and engage logic
         current_time = self.current_image_time.nanoseconds * 1e-9
+        if self.landmark_filter is not None:
+            self.landmark_filter.apply(result.pose_landmarks, self.last_image.shape, current_time)
 
         # Landmarks and Visibility
         current_visibilities = {}
@@ -436,15 +552,23 @@ class HumanTracker(Node):
         # 3D measurement and validation run on every frame: tracking starts only on an arm
         # that is already measured in 3D and passes the identity checks (human_validation)
         camera_tf = self.get_camera_to_base_transform()
+        if getattr(result, "body", None) is not None and camera_tf is not None:
+            body, skeleton = body_messages(self.measurer.body_points(result.body, self.last_depth, camera_tf),
+                                           self.image_header, self.base_frame)
+            self.body_pub.publish(body)
+            self.body_marker_pub.publish(skeleton)
         if self.validator.check_background:
             # The tracked person is never absorbed into the static scene
             protect = (landmark_regions(extracted_landmarks.values(), self.protect_px)
                        if self.is_engaged else ())
             self.background.update(self.last_depth, current_time, protect)
-        robot_nodes = (
-            robot_polyline(self.tf_buffer, self.base_frame, self.robot_links,
-                           self.robot_tip_offset_m, self.get_logger())
-            if self.validator.check_robot else None)
+        if not self.validator.check_robot:
+            robot_nodes = None
+        elif self.recorded_robot is not None:
+            robot_nodes = self.recorded_robot.polyline(time.monotonic(), self.get_logger())
+        else:
+            robot_nodes = robot_polyline(self.tf_buffer, self.base_frame, self.robot_links,
+                                         self.robot_tip_offset_m, self.get_logger())
         measurements = {}
         for side in self.active_sides:
             pixels, own_depths = self.measurer.keypoint_depths(
@@ -480,8 +604,10 @@ class HumanTracker(Node):
                 f"(since start: {self.validator.summary()})")
         reason = self.validator.not_a_person(self.active_sides)
         if self.redetector.update(reason is not None, current_time, self.last_image):
+            if self.landmark_filter is not None:
+                self.landmark_filter.reset()
             self.get_logger().info(
-                f"Pose re-detection ({self.pose_model}): the tracked pose is not a person ({reason})",
+                f"Pose re-detection (rtmw): the tracked pose is not a person ({reason})",
                 throttle_duration_sec=5.0)
 
         # Engage Logic: on one arm, higher visibility, shoulder and elbow measured in 3D and
@@ -645,26 +771,15 @@ class HumanTracker(Node):
             else:
                 self.first_lost_time = None
 
-    def log_timing(self):
-        """Every 5 s: frames in / processed (the worker skips to the newest pair), pose model and whole frame
-        [ms] median and p95. Shows where a slow tracker spends its time (7/12/2026)."""
-        now = time.monotonic()
-        if now - self.timing_t0 < 5.0:
-            return
-        with self.frame_lock:
-            frames_in, self.frames_in = self.frames_in, 0
-        if self.stage_times:
-            t = np.array(self.stage_times)
-            self.get_logger().info(
-                f"Timing ({self.pose_model}, {now - self.timing_t0:.1f} s): frames in {frames_in}, processed {len(t)} | "
-                f"model {np.median(t[:, 0]):.1f} / {np.percentile(t[:, 0], 95):.1f} ms, "
-                f"frame {np.median(t[:, 1]):.1f} / {np.percentile(t[:, 1], 95):.1f} ms (median / p95)")
-        self.stage_times, self.timing_t0 = [], now
-
     def stop_worker(self):
         self.stop_event.set()
-        # The worker notices the stop within 0.1 s, or after the frame it is processing
-        self.worker_thread.join(timeout=1.0)
+        with self.frame_cond:
+            self.frame_cond.notify_all()
+        with self.depth_cond:
+            self.depth_cond.notify_all()
+        # The worker notices the stop within 0.1 s, or after the frame it is processing (bounded at shutdown)
+        for thread in self.worker_threads:
+            thread.join(timeout=1.0)
 
 
 def main(args=None):
@@ -673,7 +788,8 @@ def main(args=None):
     try:
         spin_quietly(node)
     finally:
-        teardown(node, before=lambda: (node.stop_worker(), node.pose.close()))
+        teardown(node, before=lambda: (node.stop_worker(), [pose.close() for pose in node.poses]))
+
 
 if __name__ == "__main__":
     main()

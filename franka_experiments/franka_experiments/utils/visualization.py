@@ -53,14 +53,21 @@ def draw_overlay(
     R_base: np.ndarray,
     t_base: np.ndarray,
     depth_shape: Tuple[int, int],
+    background: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Render a BGR overlay image from a VisFrame snapshot.
 
+    background: a BGR image on the depth's pixel grid (the colour image, with the depth
+    aligned to it) to draw on instead of the depth itself; the mask is then shaded, not
+    blacked out, so the arm stays visible under it.
+
     Pure function — no shared state, no side effects.
     """
-    depth_vis = cv2.normalize(frame.depth, None, 0, 255, cv2.NORM_MINMAX)
-    depth_vis = depth_vis.astype(np.uint8)
-    depth_vis = cv2.cvtColor(depth_vis, cv2.COLOR_GRAY2BGR)
+    on_color = background is not None and background.shape[:2] == frame.depth.shape[:2]
+    if on_color:
+        depth_vis = background.copy()
+    else:
+        depth_vis = cv2.cvtColor(_depth_to_gray(frame.depth), cv2.COLOR_GRAY2BGR)
 
     if frame.visual_ROI and frame.roi_bounds is not None:
         x0, y0, x1, y1 = frame.roi_bounds
@@ -71,7 +78,10 @@ def draw_overlay(
 
     # Robot mask (blackout + contour outline)
     if frame.robot_mask is not None and frame.visual_exclusion_mask:
-        depth_vis[frame.robot_mask] = (0, 0, 0)
+        if on_color:
+            depth_vis[frame.robot_mask] = (depth_vis[frame.robot_mask] * 0.4).astype(np.uint8)
+        else:
+            depth_vis[frame.robot_mask] = (0, 0, 0)
         if frame.contours:
             cv2.drawContours(depth_vis, frame.contours, -1, (255, 255, 255), 3)
 
@@ -126,6 +136,34 @@ def draw_overlay(
             (u + 10, v), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
 
     return depth_vis
+
+
+def _depth_to_gray(depth: np.ndarray, near_m: float = 0.3, far_m: float = 3.0) -> np.ndarray:
+    """Depth (uint16 mm, or float m) as 8-bit grey over a FIXED range: near = bright,
+    no reading = black. A min-max stretch left the whole image black as soon as a few
+    pixels read far away or saturated."""
+    d = depth.astype(np.float32)
+    if not np.issubdtype(depth.dtype, np.integer):
+        d = d * 1000.0
+    gray = np.zeros(d.shape, dtype=np.uint8)
+    valid = d > 0
+    scaled = (d[valid] - near_m * 1000.0) / ((far_m - near_m) * 1000.0)
+    gray[valid] = (55 + 200 * (1.0 - np.clip(scaled, 0.0, 1.0))).astype(np.uint8)
+    return gray
+
+
+def depth_to_color(depth: np.ndarray, near_m: float = 0.3, far_m: float = 2.5) -> np.ndarray:
+    """Depth (uint16 mm, or float m) as a BGR colour map over a FIXED range: near = red,
+    far = blue, no reading = black. Grey depth left the arm and the wall behind it in two
+    close greys; on a colour scale 20 cm of depth is a visible change of hue."""
+    d = depth.astype(np.float32)
+    if not np.issubdtype(depth.dtype, np.integer):
+        d = d * 1000.0
+    scaled = np.clip((d - near_m * 1000.0) / ((far_m - near_m) * 1000.0), 0.0, 1.0)
+    # 25..235 of TURBO: both ends of the map are near-black and read as 'no depth'
+    vis = cv2.applyColorMap((25 + 210 * (1.0 - scaled)).astype(np.uint8), cv2.COLORMAP_TURBO)
+    vis[~(d > 0)] = 0
+    return vis
 
 
 def _project(

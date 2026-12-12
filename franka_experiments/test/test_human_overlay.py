@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from franka_experiments.utils.human_overlay import (
-    draw_predicted_arm, draw_tracked_arm, project_to_pixel, tracked_arm_pixels,
+    draw_predicted_arm, draw_tcp_path, draw_tracked_arm, project_points_to_pixels, project_to_pixel,
+    tracked_arm_pixels,
 )
 
 LANDMARKS = np.array([[100.0, 50.0], [110.0, 80.0], [120.0, 110.0], [125.0, 120.0]])
@@ -33,6 +34,15 @@ def test_only_valid_keypoints_are_drawn_measured_at_mediapipe_predicted_at_estim
 def test_predicted_keypoint_without_projection_is_not_drawn():
     keypoints = tracked_arm_pixels(None, [False] * 4, [True, False, False, True], PREDICTED)
     assert keypoints == [((101.0, 51.0), False), None, None, None]
+
+
+def test_from_kalman_draws_every_valid_keypoint_at_its_estimate():
+    measured = [True, True, False, False]
+    valid = [True, True, True, True]
+    keypoints = tracked_arm_pixels(LANDMARKS, measured, valid, PREDICTED, from_kalman=True)
+    assert keypoints[0] == ((101.0, 51.0), True)          # measured, drawn at the estimate
+    assert keypoints[2] == ((130.0, 115.0), False)
+    assert keypoints[3] is None                           # no projection: not drawn
 
 
 def test_draw_tracked_arm_skips_segments_to_missing_keypoints():
@@ -66,3 +76,28 @@ def test_prediction_ghosts_fade_with_the_horizon_and_skip_invalid_keypoints():
     assert near[2] > far[2] > 0                       # red, fading
     assert near[0] == near[1] == 0                    # pure red over black
     assert image[160:, :].sum() == 0 and image[:, 100:].sum() == 0
+
+
+def test_project_points_matches_project_to_pixel_with_nan_where_not_projectable():
+    rotation = np.array([[0.0, -1.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]])
+    translation = np.array([0.1, 0.2, 0.3])
+    points = np.array([[1.0, 0.1, 0.2], [2.0, -0.3, 0.5], [-1.0, 0.0, 0.0], [np.nan, 0.0, 1.0]])
+    pixels = project_points_to_pixels(points, rotation, translation, 600.0, 610.0, 320.0, 240.0)
+    for point, pixel in zip(points, pixels):
+        single = project_to_pixel(point, rotation, translation, 600.0, 610.0, 320.0, 240.0)
+        if single is None:
+            assert np.all(np.isnan(pixel))
+        else:
+            assert pixel == pytest.approx(single)
+
+
+def test_tcp_path_is_broken_at_missing_pixels_and_skips_far_ones():
+    image = np.zeros((100, 100, 3), dtype=np.uint8)
+    pixels = np.array([[10.0, 10.0], [30.0, 10.0], [np.nan, np.nan], [60.0, 60.0], [80.0, 60.0],
+                       [1e9, 1e9]])
+    draw_tcp_path(image, pixels, 1.0, (255, 255, 255), thickness=1)
+    assert image[10, 20].any()          # first run drawn
+    assert image[60, 70].any()          # second run drawn
+    assert not image[35, 45].any()      # no segment across the gap
+    draw_tcp_path(image, pixels[:1], 1.0, (255, 255, 255))   # one point: nothing, no error
+    draw_tcp_path(image, None, 1.0, (255, 255, 255))
