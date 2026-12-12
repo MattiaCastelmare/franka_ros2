@@ -1,8 +1,8 @@
 """Shared helpers of the a-posteriori analyses of the experiment logs (human_logging CSVs).
 
-Used by kf_compare.py (Kalman velocity against a Savitzky-Golay reference),
-whiteness_test.py (innovation whiteness and NIS consistency) and mpc_analysis.py (MPC
-prediction residuals, executed acceleration, plan consistency, cost and multipliers).
+Used by kf_compare (Kalman velocity against a Savitzky-Golay reference), whiteness_test
+(innovation whiteness and NIS consistency) and mpc_analysis (MPC prediction residuals,
+executed acceleration, plan consistency, cost and multipliers). Extended in kuka-thales for builds faster than dt.
 What real logs throw at an analysis is handled here, once:
 - a bag replayed in loop: the stamps jump back and the log holds several passes over the
   same data (only one pass is analysed, the same one in every file of the run);
@@ -11,8 +11,9 @@ What real logs throw at an analysis is handled here, once:
 - empty or truncated files, single-arm runs (experiment_<suffix>.csv) and dual-arm ones
   (experiment_<side>_<suffix>.csv), logs written before the nis / gated columns existed.
 
-The default folders work on the host (~/Desktop/Thesis) and in the container, which mounts
-them on /ros2_ws/experiment_logs and /ros2_ws/graphs_thesis (docker-compose.yml).
+Runs are read from experiment_logs/<controller>/<run> (human_logging): ~/Desktop/Thesis/experiment_logs on the
+host, /ros2_ws/experiment_logs in the container. The plots and summary CSVs go into graphs_thesis next to them
+(GRAPH_DIR, <out-dir>/<controller>/<run>/<tool>; docker-compose.yml mounts both), or the run folder with --out-dir ''.
 """
 
 from __future__ import annotations
@@ -74,6 +75,18 @@ def resolve_run(log_dir: str, run_name: str | None, controllers: tuple[str, ...]
         fail(f"no run folder (YYYYMMDD_HHMMSS) in '{base}' or {where}.")
     print(f"No run name given: using the latest run, {runs[-1].relative_to(base).as_posix()}")
     return runs[-1]
+
+
+def output_dir(log_dir: str, run: Path, tool: str, out_dir: str | None = None) -> Path:
+    """Where a tool writes: <run>/analysis/<tool>, or <out_dir>/<controller>/<run>/<tool> if given."""
+    if out_dir:
+        base = Path(log_dir).expanduser()
+        name = run.relative_to(base) if run.is_relative_to(base) else Path(run.name)
+        path = Path(out_dir).expanduser() / name / tool
+    else:
+        path = run / "analysis" / tool
+    path.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def find_arms(run: Path, side: str, suffixes: tuple[str, ...]) -> list[tuple[str, dict]]:
@@ -361,6 +374,12 @@ def fr3_tcp_positions(q: np.ndarray) -> np.ndarray:
         Ti[:, 3, 3] = 1.0
         T = T @ Ti
     return T[:, :3, 3] + FR3_TCP_FROM_LINK7 * T[:, :3, 2]
+
+
+def tcp_positions(q: np.ndarray) -> np.ndarray:
+    """TCP positions (N, 3) in fr3_link0 of the joint configurations q (N, 7) (fr3_tcp_positions); NaN rows stay NaN.
+    mpc_analysis checks it on every run against the plan's first point, which the MPC computed with Pinocchio."""
+    return fr3_tcp_positions(q)
 
 
 def read_log(run: Path, suffix: str, text_columns: tuple[str, ...] = ()) -> pd.DataFrame | None:

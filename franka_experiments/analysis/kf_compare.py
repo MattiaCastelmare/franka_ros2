@@ -15,13 +15,13 @@ By default the reference is built only from the raw samples the filter accepted
 (--reference measured): an outlier the gate rejected would otherwise make the reference
 itself spike. Both curves share one time origin, the first frame logged in either file.
 
-Outputs, in <out-dir>/<run>/savitzky_golay/:
+Outputs, in <run>/analysis/savitzky_golay/ (or <out-dir>/<controller>/<run>/savitzky_golay/):
   kf_validation_<side>_<keypoint>_<axis>.png   both velocities on one time axis
   summary_<side>.csv                           per keypoint and axis: n, rms, bias, corr, delay
 
-Usage:
+Usage (RUN: a run folder name or <controller>/<run>, the latest run if omitted):
   python3 kf_compare.py [RUN] [--side left|right|both] [--window-s 0.5]
-                        [--reference measured|all] [--log-dir DIR] [--out-dir DIR]
+                                              [--reference measured|all] [--log-dir DIR] [--out-dir DIR]
 """
 
 from __future__ import annotations
@@ -36,8 +36,8 @@ import numpy as np
 import pandas as pd
 
 from analysis_utils import (
-    AXES, GAP_FACTOR, GRAPH_DIR, KEYPOINTS, LOG_DIR, MATCH_FACTOR, fail, find_arms,
-    frame_period, interp_within, load_arm, local_poly_derivative, match, raw_arrays,
+    GRAPH_DIR, AXES, GAP_FACTOR, KEYPOINTS, LOG_DIR, MATCH_FACTOR, fail, find_arms,
+    frame_period, interp_within, load_arm, local_poly_derivative, match, output_dir, raw_arrays,
     resolve_run, state_arrays, warn,
 )
 
@@ -142,26 +142,26 @@ def plot_axis(label, kp, axis, t_ref, v_ref, t_kf, v_kf, stats, window_s, out_di
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Validate Kalman filter velocities against Savitzky-Golay.")
     parser.add_argument("run_name", nargs="?", default=None,
-                        help="experiment folder name; the latest run if omitted")
+                        help="run folder name or <controller>/<run>; the latest run if omitted")
     parser.add_argument("--side", choices=["left", "right", "both"], default="both",
                         help="which arm to analyse (default: both)")
     parser.add_argument("--window-s", type=float, default=0.5,
-                        help="Savitzky-Golay window [s] (default 0.5: 15 frames at 30 Hz)")
+                        help="Savitzky-Golay window [s] (default 0.5: ~30 frames at 60 fps)")
     parser.add_argument("--reference", choices=["measured", "all"], default="measured",
                         help="raw samples of the reference (default: those the filter accepted)")
     parser.add_argument("--log-dir", default=LOG_DIR)
-    parser.add_argument("--out-dir", default=GRAPH_DIR)
+    parser.add_argument("--out-dir", default=GRAPH_DIR,
+                        help="default: the run folder, <run>/analysis/%s" % "savitzky_golay")
     args = parser.parse_args(argv)
     if args.window_s <= 0.0:
         fail("--window-s must be positive.")
 
     run = resolve_run(args.log_dir, args.run_name)
-    print(f"Analysing run: {run.name}")
+    print(f"Analysing run: {run.relative_to(Path(args.log_dir).expanduser()).as_posix()}")
     arms = find_arms(run, args.side, FILES)
     if not arms:
         fail(f"no {' + '.join(FILES)} pair for side '{args.side}' in '{run}'.")
-    out_dir = Path(args.out_dir).expanduser() / run.name / "savitzky_golay"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = output_dir(args.log_dir, run, "savitzky_golay", args.out_dir)
 
     plots = 0
     for label, paths in arms:

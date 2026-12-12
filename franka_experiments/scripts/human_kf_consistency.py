@@ -138,9 +138,10 @@ def replay(args):
     config = _human_config()
     overrides = json.loads(args.set) if args.set else {}
     if args.raw_landmarks:
+        overrides["merged_landmark_filter"] = False
         overrides["smooth_landmarks"] = False
     config.update(overrides)
-    load_config = ht.load_robot_config
+    load_config = ht.load_config_file
 
     def load(path):
         cfg = load_config(path)
@@ -150,7 +151,7 @@ def replay(args):
 
     # Config of this checkout, with the overrides
     ht.get_package_share_directory = lambda _name: PKG
-    ht.load_robot_config = load
+    ht.load_config_file = load
 
     rclpy.init()
     node = ht.HumanTracker()
@@ -321,7 +322,7 @@ def replay(args):
         intrinsics=np.asarray(node.measurer.intrinsics, dtype=float),
         segment_max=np.asarray(node.segment_max_m if node.segment_max_m else [], dtype=float),
         config=json.dumps(config),
-        raw_landmarks=not bool(config["smooth_landmarks"]),
+        raw_landmarks=not bool(config.get("merged_landmark_filter", config["smooth_landmarks"])),
         bag=os.path.abspath(args.bag),
         failed_t=np.array([f[0] for f in failures]),
         joints_t=np.array([j[0] for j in joints]),
@@ -368,7 +369,7 @@ class Run:
 
     @property
     def label(self):
-        return f"{self.name} (MediaPipe smoothing {'OFF' if self.raw_landmarks else 'ON'})"
+        return f"{self.name} (landmark smoothing {'OFF' if self.raw_landmarks else 'ON'})"
 
     def own(self, side):
         """(N, 4): an accepted measurement with the keypoint's own depth, filter running."""
@@ -825,7 +826,7 @@ def main(argv=None):
     p.add_argument("bag")
     p.add_argument("--out", required=True)
     p.add_argument("--raw-landmarks", action="store_true",
-                   help="MediaPipe with smooth_landmarks=False")
+                   help="the landmarks without smoothing (merged filter and MediaPipe's own off)")
     p.add_argument("--set", default="",
                    help='JSON overrides of human_tracker parameters, e.g. \'{"pose_side": "right"}\'')
     p.add_argument("--start-s", type=float, default=0.0)

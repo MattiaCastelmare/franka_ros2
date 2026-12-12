@@ -225,12 +225,13 @@ def fit(net, data, steps, lr, batch_size, modes, anchors='profiles'):
     net.eval()
 
 
-def save_model(net, path, modes, bags, kin=False, anchors='profiles', body=False):
-    """The file ArmForecastModel reads (body: trained with body_features appended to the input)."""
+def save_model(net, path, modes, bags, kin=False, anchors='profiles', body=False, robot=False):
+    """The file ArmForecastModel reads (body / robot: trained with body_features / robot_features appended)."""
     from torch import nn
     layers = [layer for layer in net if isinstance(layer, nn.Linear)]
     arrays = dict(tau_grid=TAU_GRID, lags=np.array(HISTORY_LAGS), n_modes=modes, n_layers=len(layers), profiles=mode_profiles(modes),
-                  bags=np.array(sorted(bags)), kin=bool(kin), anchors=str(anchors), body=bool(body))
+                  bags=np.array(sorted(bags)), kin=bool(kin), anchors=str(anchors), body=bool(body),
+                  robot=bool(robot))
     for i, layer in enumerate(layers):
         arrays[f'weight{i}'] = layer.weight.detach().cpu().numpy()
         arrays[f'bias{i}'] = layer.bias.detach().cpu().numpy()

@@ -29,7 +29,7 @@ import mpc_analysis  # noqa: E402
 DT, N, H = 0.05, 10, 0.001       # MPC step, horizon, robot_state period
 T0 = 12.0
 Q_HOME = np.array([0.0, -0.785, 0.0, -2.356, 0.0, 1.578, 0.785])
-RHO = SIGMA = 1000.0
+RHO, SIGMA = 10000.0, 1000.0     # mpc_analysis --rho / --sigma defaults (config/mpc.yaml slack_linear / slack_quadratic)
 
 
 # ── Synthetic run ────────────────────────────────────────────────────────────

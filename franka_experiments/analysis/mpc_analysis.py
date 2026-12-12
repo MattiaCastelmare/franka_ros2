@@ -8,9 +8,10 @@ held against what happened:
 1. Prediction residuals, the MPC's innovations. q_des holds the plan's next state, so
    e = x(t0 + dt) − x̂(t0 + dt | t_k) is the model's one-step error, per joint and at the
    TCP; t0 = t_k + input_delay is where the plan starts (logged per solve; 0 in older logs,
-   whose MPC planned from the measured state as if u_k acted at once). With a delay the
-   predictions overlap by it, so an exact model still leaves an MA(1) residual: whiteness is
-   then tested from lag 2. If the model holds, e is zero-mean, white (ACF + Box-Pierce, as whiteness_test.py)
+   whose MPC planned from the measured state as if u_k acted at once). Consecutive predictions
+   span delay + dt and start one solve period apart: when they overlap (a delay, or solves
+   faster than dt, mpc_build_hz) an exact model still leaves an MA(q) residual, q the solves
+   one prediction overlaps, so whiteness is then tested from lag q + 1. If the model holds, e is zero-mean, white (ACF + Box-Pierce, as whiteness_test.py)
    and uncorrelated with the inputs that produced it: Ljung's cross-correlation test, after
    prewhitening u with an AR model of it (closed-loop inputs are far from white). The error
    is split in three parts that add up to it, each computed from the logs:
@@ -18,39 +19,46 @@ held against what happened:
               against its own (state read, delay, q̈ in force it assumed);
      command  what the q̈ in force over [t_k, t0 + dt] (the shield's output, or u_k only once
               it arrives) moves the joint, against the model's (q̈ in force until t0, u_k after);
-     plant    the rest: the torque loop not carrying out the q̈ it was sent.
+     plant    the rest: the controller not carrying out the q̈ it was sent (qddot_to_torque and
+              rt_torque_controller's torque loop).
    Along the horizon, e_j = p_TCP(t_k + j·dt) − p̂_j|k mixes model error and replanning.
 2. Executed acceleration, the Savitzky-Golay check. q̈ from the measured q̇ (Savitzky-Golay
-   derivative) against the q̈ sent to the torque controller (qddot_safe behind a shield,
-   else qddot_nom), passed through the same filter, with the delay and gain that best align
+   derivative; robot_measured's dq_meas when logged, control:=velocity) against the q̈ sent
+   to the controller (qddot_safe behind a shield, else qddot_nom), passed through the same filter, with the delay and gain that best align
    them. A negative delay means the logged command stamps lag what the controller got.
-3. Plan consistency. plan_{k+1}[j] against plan_k[j+1]: how much each solve changes the path
-   the previous one planned (churn), with and without human rows. Oscillations: the index of
+3. Plan consistency. plan_{k+1} against plan_k at the same times (plan_k[j+1] when solves are
+   dt apart, else interpolated along it): how much each solve changes the path the previous
+   one planned (churn), with and without human rows. Oscillations: the index of
    Thornhill, Huang & Zhang (2003) (regularity of the ACF zero crossings) on u, on the
    measured q̇ and on the shield's correction, with their spectra. Clear: r ≥ 2 at ≥ 1.25 Hz
    (high-passed coloured noise alone reaches r > 1 below that); one with the period of a
    regular oscillation of the task reference's own acceleration is the task's, not the loop's.
 4. Achieved vs design cost (Patwardhan & Shah 2002; Schäfer & Cinar 2004). What the MPC
    expected to pay over its horizon, V_k minus the terminal term, against what the closed
-   loop paid over the same N cycles, Σ ℓ_{k+j}: η = (V_k − T_k) / Σ ℓ_{k+j} ≈ 1 when the
+   loop paid over the same N steps of dt, Σ ℓ(t_k + j·dt) (the solves nearest those times): η = (V_k − T_k) / Σ ℓ_{k+j} ≈ 1 when the
    plans come true; η < 1 is an optimistic MPC (model error, a person it did not foresee).
 5. Multipliers: how often each row family binds and how hard (cost per unit of bound), and
    λ_human against ρ: the slack penalty is exact only below it, and a row on its slack
    must have λ = ρ + σ·s (KKT).
 6. Real time: solve time and loop latency against dt, statuses, fallbacks, missed cycles.
 7. Decrease of V (Grüne & Pannek, a-posteriori suboptimality estimate):
-   α_k = (V_k − V_{k+1}) / ℓ_k. α_k ≥ α > 0 on every cycle bounds the closed-loop cost by
+   α_k = (V_k − V_{k+1}) / (ℓ_k · h/dt), h the solve period (one step of dt per solve: h = dt).
+   α_k ≥ α > 0 on every cycle bounds the closed-loop cost by
    V/α for a regulation MPC. It is checked where the problem is one: cycles whose task
    reference stays fixed over the whole horizon, with no human rows; there α < 0 (V went
    up) is the model or the shield. With a moving reference, or a person, V may go up by
    design, and those cycles are reported apart. One QP per cycle: a diagnostic, not a proof.
-Points 4, 5 and 7 need the cost and multiplier columns of MpcDiagnostics (from 2026-10-24).
+Points 4, 5 and 7 need the cost and multiplier columns of MpcDiagnostics.
 
-The MPC's TCP is recomputed from q with analysis_utils.fr3_tcp_positions, checked on every
-run against the plan's first point (the TCP of q_des, computed by the MPC with Pinocchio).
+The MPC's TCP is recomputed from q with analysis_utils.tcp_positions (FR3 DH), checked on
+every run against the plan's first point (the TCP of q_des, computed by the MPC with Pinocchio).
 Plan point j (0-based) is the state at t0 + (j + 1)·dt.
 
-Outputs, in <out-dir>/<controller>/<run>/mpc_analysis/:
+Back from kuka-thales, where it was extended to builds faster than dt (mpc_build_hz, the FR3 default since
+7/12/2026): the solve period h, overlapping predictions (MA(q) residual, whiteness from lag q + 1 with Bartlett's
+band), the command integrated on substeps finer than the fast loop.
+
+Outputs, in <run>/analysis/mpc_analysis/ (or <out-dir>/<controller>/<run>/mpc_analysis/):
   mpc_residual_joint_<j>.png      one-step residual: time | distribution | ACF | xcorr with u
   mpc_residual_tcp_<axis>.png     the same at the TCP (no xcorr)
   mpc_residual_horizon.png        rms and p95 of ‖e_j‖ along the horizon
@@ -60,8 +68,8 @@ Outputs, in <out-dir>/<controller>/<run>/mpc_analysis/:
   summary_residuals.csv, summary_acceleration.csv, summary_oscillation.csv, summary_mpc.csv
 
 Usage:
-  python3 mpc_analysis.py [RUN] [--max-lag 20] [--window-s 0.05] [--rho 1000] [--sigma 1000]
-                          [--log-dir DIR] [--out-dir DIR]
+  python3 mpc_analysis.py [RUN] [--max-lag 20] [--window-s 0.05] [--rho 10000]
+                                                [--sigma 1000] [--log-dir DIR] [--out-dir DIR]
 RUN: a run folder name or <controller>/<run>; the latest mpc or mpc_cbf run if omitted.
 """
 
@@ -80,16 +88,17 @@ from scipy.signal import savgol_filter, welch
 from scipy.stats import chi2, norm
 
 from analysis_utils import (
-    AXES, GRAPH_DIR, LOG_DIR, acf_gapped, cross_correlation_test, effective_size, fail,
-    fr3_tcp_positions, high_pass, interp_within, local_poly_derivative, match, on_grid,
-    oscillation_index, portmanteau, read_log, resolve_run, warn, zoh,
+    GRAPH_DIR, AXES, LOG_DIR, acf_gapped, cross_correlation_test, effective_size, fail, high_pass,
+    interp_within, local_poly_derivative, match, on_grid, oscillation_index, output_dir,
+    portmanteau, read_log, resolve_run, tcp_positions, warn, zoh,
 )
 
 JOINTS = 7
 CONTROLLERS = ("mpc", "mpc_cbf")
 MIN_SOLVES = 50
-STATE_MAX_GAP_S = 0.01      # robot_state is ~1 kHz: interpolate across a few dropped samples at most
-SUBSTEPS = 20               # samples of the command within one MPC step (residual split)
+STATE_MAX_GAP_S = 0.01      # robot_state is 250 Hz-1 kHz: interpolate across a few dropped samples at most
+SUBSTEPS = 200              # samples of the command over one prediction (residual split): < 0.5 ms, finer
+                            # than the 250 Hz fast-loop commands, or their steps leak into the plant part
 ACCEL_GRID_S = 0.005        # executed q̈ evaluated every 5 ms
 COMMAND_GRID_S = 0.001      # the commanded q̈ held and filtered on a 1 kHz grid
 # Candidate delays of the executed q̈; below 0: the logged command stamps lag the controller
@@ -101,10 +110,13 @@ TASK_PERIOD_TOL = 0.2       # an oscillation within 20% of a period of the task 
 # met by coloured noise too once high-passed (it becomes a band around the filter's corner,
 # 0.6–1.5 Hz here; r up to ~1.6 for u and ~4 for q̇ in the self-test and on Gazebo runs)
 OSC_CLEAR_R, OSC_MIN_HZ = 2.0, 1.25
+# ... and below this share of the signal's Nyquist frequency: two command streams at close rates (qddot_safe
+# ~290 Hz, qddot_nom 250 Hz) beat into a "regular" near-Nyquist pattern of their difference on the 100 Hz grid
+OSC_MAX_NYQUIST = 0.8
 LAMBDA_TOL = 1e-3           # a multiplier above this: its family binds
 ETA_BAND = (0.8, 1.25)
 REF_FIXED_M = 1e-4          # [m] the task reference counts as fixed below this displacement
-FK_TOL_M = 1e-6
+FK_TOL_M = 1e-5
 COLORS = plt.get_cmap("tab10").colors
 
 
@@ -120,7 +132,7 @@ def load_run(run: Path) -> dict:
     if diag is None or len(diag) < MIN_SOLVES:
         fail(f"fewer than {MIN_SOLVES} MPC solves logged in '{run}' (not an MPC run, or a very short one).")
     d = dict(diag=diag, t=diag["timestamp"].to_numpy(dtype=float), plan=None, q_des=None,
-             state=None, nom=None, safe=None, task=None, phases=[])
+             state=None, measured=None, nom=None, safe=None, task=None, phases=[])
     plan = read_log(run, "mpc_plan")
     if plan is not None and "x0" in plan.columns:
         n_points = sum(1 for c in plan.columns if c[:1] == "x" and c[1:].isdigit())
@@ -129,6 +141,8 @@ def load_run(run: Path) -> dict:
         d["dt"] = float(np.nanmedian(plan["step_s"]))
     else:
         d["dt"] = float(np.median(np.diff(d["t"])))
+    # Solve period h: dt with one build per step, 1/mpc_build_hz when the builds are faster
+    d["period"] = min(float(np.median(np.diff(d["t"]))), d["dt"])
     q_des = read_log(run, "q_des")
     if q_des is not None:
         d["q_des"] = dict(t=q_des["timestamp"].to_numpy(dtype=float), recv=q_des["recv_time"].to_numpy(dtype=float),
@@ -138,6 +152,10 @@ def load_run(run: Path) -> dict:
     if state is not None:
         d["state"] = dict(t=state["timestamp"].to_numpy(dtype=float), q=joint_columns(state, "q_{}"),
                           dq=joint_columns(state, "dq_{}"))
+    measured = read_log(run, "robot_measured")
+    if measured is not None and len(measured) > 1:
+        d["measured"] = dict(t=measured["timestamp"].to_numpy(dtype=float), q=joint_columns(measured, "q_{}"),
+                             dq=joint_columns(measured, "dq_meas_{}"))
     for key, name in (("nom", "qddot_nom"), ("safe", "qddot_safe")):
         df = read_log(run, name)
         if df is not None and len(df) > 1:
@@ -154,7 +172,7 @@ def load_run(run: Path) -> dict:
 
 def diag_at(d: dict, t: np.ndarray, column: str) -> np.ndarray:
     """A diagnostics column at the solves stamped t (NaN where no solve matches)."""
-    k = match(d["t"], t, 0.25 * d["dt"])
+    k = match(d["t"], t, 0.25 * d["period"])
     values = d["diag"][column].to_numpy(dtype=float) if column in d["diag"] else np.full(len(d["t"]), np.nan)
     return np.where(k >= 0, values[np.maximum(k, 0)], np.nan)
 
@@ -187,20 +205,31 @@ def p_text(p, short=False):
 
 # ── 1. Prediction residuals ─────────────────────────────────────────────────
 
+def overlap_lags(delay, dt, period):
+    """Solves one prediction overlaps: it spans delay + dt and the next starts a period later."""
+    return max(int(np.ceil((float(np.median(delay)) + dt) / period - 1e-6)) - 1, 0)
+
+
+def bartlett_factor(rho, first_lag):
+    """1 + 2 Σ_{i<first_lag} ρ_i²: the variance of an MA(first_lag − 1) ACF past its order, × n."""
+    return 1.0 + 2.0 * float(np.nansum(np.asarray(rho[:first_lag - 1]) ** 2))
+
+
 def residual_stats(t, y, period, max_lag, first_lag=1):
     """Mean, spread, bias in units of its standard error and whiteness of one residual series.
 
-    first_lag 2: with an input delay τ consecutive predictions (τ + dt long) overlap by τ, so
-    even an exact model leaves the disturbance of the overlap in two residuals (MA(1)). The
-    Box-Pierce test then starts at lag 2, each lag's variance (1 + 2ρ₁²)/n (Bartlett) instead
-    of 1/n: Q is divided by 1 + 2ρ₁².
+    first_lag q + 1: consecutive predictions (delay + dt long, a solve period apart) overlap
+    on q solves, so even an exact model leaves the disturbance of the overlap in q + 1
+    residuals (MA(q)). The Box-Pierce test then starts at lag q + 1, each lag's variance
+    (1 + 2 Σ_{i≤q} ρ_i²)/n (Bartlett) instead of 1/n: Q is divided by that factor.
     """
     ok = np.isfinite(y)
     t, y = t[ok], y[ok]
+    max_lag = max(max_lag, first_lag)
     rho, pairs = acf_gapped(t, y, max_lag, period)
     q, p, dof = portmanteau(rho[first_lag - 1:], pairs[first_lag - 1:])
-    if first_lag == 2 and np.isfinite(q):
-        q /= 1.0 + 2.0 * rho[0] ** 2
+    if first_lag > 1 and np.isfinite(q):
+        q /= bartlett_factor(rho, first_lag)
         p = float(chi2.sf(q, dof))
     n_eff = effective_size(len(y), rho)
     std = float(np.std(y, ddof=1))
@@ -211,7 +240,7 @@ def residual_stats(t, y, period, max_lag, first_lag=1):
 
 
 def command_in_force(d, t):
-    """The q̈ the torque controller had last received at the times t (the shield's output behind
+    """The q̈ the controller had last received at the times t (the shield's output behind
     a CBF, else the MPC's), NaN where none; None without a command log."""
     cmd = d["safe"] or d["nom"]
     return None if cmd is None else zoh(cmd["t"], cmd["u"], t, 3.0 * d["dt"])
@@ -234,7 +263,7 @@ def command_effect(d, t, u, delay, a_prev):
 
 def analyse_residuals(d, args, out_dir, t0):
     """Point 1. Returns (rows of summary_residuals.csv, scalar metrics)."""
-    qd, st, dt = d["q_des"], d["state"], d["dt"]
+    qd, st, dt, h = d["q_des"], d["state"], d["dt"], d["period"]
     if qd is None or st is None:
         warn("no q_des or robot_state log: prediction residuals skipped.")
         return [], {}
@@ -244,7 +273,7 @@ def analyse_residuals(d, args, out_dir, t0):
     e = q_meas - qd["q"]
     # The three parts. state: the MPC's prediction redone from the logged state at t and the
     # logged q̈ in force (until t0), against its own; command: the q̈ in force against the
-    # model's; plant: the rest, the torque loop
+    # model's; plant: the rest, the controller
     q0 = interp_within(st["t"], st["q"], t, STATE_MAX_GAP_S)
     dq0 = interp_within(st["t"], st["dq"], t, STATE_MAX_GAP_S)
     a_prev = command_in_force(d, t)
@@ -254,22 +283,26 @@ def analyse_residuals(d, args, out_dir, t0):
     e_state = (q_t0 + dt * dq_t0 + 0.5 * dt ** 2 * u) - qd["q"]
     e_command = command_effect(d, t, u, delay, a_prev)
     e_plant = e - e_state - e_command
-    first_lag = 2 if np.median(delay) > 0 else 1     # see residual_stats
-    _, E = on_grid(t, e, dt)
-    k, U = on_grid(t, u, dt)
-    _, P = on_grid(t, e_plant, dt)
+    first_lag = overlap_lags(delay, dt, h) + 1     # see residual_stats
+    _, E = on_grid(t, e, h)
+    k, U = on_grid(t, u, h)
+    _, P = on_grid(t, e_plant, h)
 
     cmd_name = "qddot_safe" if d["safe"] else "qddot_nom"
     print(f"\n1. Prediction residuals: e = q(t0 + dt) − q̂(t0 + dt | t), t0 = t + input delay "
           f"({1e3 * np.median(delay):.0f} ms), {int(np.isfinite(e).all(axis=1).sum())} solves; parts: state, "
-          f"command ({cmd_name} in force), plant (torque loop)")
-    if first_lag == 2:
-        print("  (with an input delay the predictions overlap: whiteness tested from lag 2)")
+          f"command ({cmd_name} in force), plant (controller)")
+    if first_lag > 1:
+        print(f"  (predictions of {1e3 * (np.median(delay) + dt):.0f} ms every {1e3 * h:.0f} ms overlap: "
+              f"whiteness tested from lag {first_lag})")
+    if h < 0.75 * dt:
+        print("  (solves faster than dt: the next solves' u act within each prediction, so the residual and its "
+              "command part depend on u by design; the model's own check is the plant part)")
     print(f"  {'joint':5s} {'rms':>6s} {'bias z':>6s} {'ACF1':>5s} {'white? p':>8s} {'xcorr u p':>9s} | "
           f"{'state':>6s} {'command':>7s} {'plant':>6s} [mrad]  {'plant xcorr u p':>15s}")
     rows = []
     for j in range(JOINTS):
-        s, rho, pairs = residual_stats(t, e[:, j], dt, args.max_lag, first_lag)
+        s, rho, pairs = residual_stats(t, e[:, j], h, args.max_lag, first_lag)
         if s["n"] < MIN_SOLVES:
             continue
         r, xpairs, S, p_x = cross_correlation_test(E[:, j], U[:, j], args.max_lag)
@@ -289,17 +322,17 @@ def analyse_residuals(d, args, out_dir, t0):
     metrics = {}
     plan = d["plan"]
     if plan is not None:
-        kp = match(plan["t"], t, 0.25 * dt)
+        kp = match(plan["t"], t, 0.25 * h)
         p_hat = np.where((kp >= 0)[:, None], plan["p"][np.maximum(kp, 0), 0], np.nan)
-        fk_err = np.linalg.norm(fr3_tcp_positions(qd["q"]) - p_hat, axis=1)
+        fk_err = np.linalg.norm(tcp_positions(qd["q"]) - p_hat, axis=1)
         metrics["fk_check_max_m"] = float(np.nanmax(fk_err)) if np.isfinite(fk_err).any() else np.nan
         if not metrics["fk_check_max_m"] <= FK_TOL_M:
             warn(f"the TCP of q_des differs from the plan's first point by up to {metrics['fk_check_max_m']:.2e} m: "
-                 "is the MPC's ee_frame fr3_hand_tcp? TCP residuals are off by that much.")
-        e_p = fr3_tcp_positions(q_meas) - p_hat
+                 "is the MPC's ee_frame fr3_hand_tcp's tcp_frame? TCP residuals are off by that much.")
+        e_p = tcp_positions(q_meas) - p_hat
         line = []
         for a, axis in enumerate(AXES):
-            s, rho, pairs = residual_stats(t, e_p[:, a], dt, args.max_lag, first_lag)
+            s, rho, pairs = residual_stats(t, e_p[:, a], h, args.max_lag, first_lag)
             if s["n"] < MIN_SOLVES:
                 continue
             s.update(signal=f"TCP {axis}", unit="m")
@@ -321,7 +354,7 @@ def analyse_horizon(d, out_dir):
     err = np.full((len(plan["t"]), n_pts), np.nan)
     for j in range(n_pts):
         q = interp_within(st["t"], st["q"], plan["t"] + delay + (j + 1) * dt, STATE_MAX_GAP_S)
-        err[:, j] = np.linalg.norm(fr3_tcp_positions(q) - plan["p"][:, j], axis=1)
+        err[:, j] = np.linalg.norm(tcp_positions(q) - plan["p"][:, j], axis=1)
     human = diag_at(d, plan["t"], "human_rows") > 0
     horizon_ms = 1e3 * dt * np.arange(1, n_pts + 1)
     fig, ax = plt.subplots(figsize=(9, 5))
@@ -383,10 +416,11 @@ def plot_residual(name, t, y, scale, unit, rho, pairs, s, r, xpairs, path):
     ax = axes[2]
     lags = np.arange(1, len(rho) + 1)
     band = np.where(pairs > 0, 1.96 / np.sqrt(np.maximum(pairs, 1)), np.nan)
-    if s["first_lag"] == 2:     # MA(1) allowed: Bartlett's band from lag 2
-        band[1:] *= np.sqrt(1.0 + 2.0 * rho[0] ** 2)
+    fl = s["first_lag"]
+    if fl > 1:     # MA(fl − 1) allowed: Bartlett's band from lag fl
+        band[fl - 1:] *= np.sqrt(bartlett_factor(rho, fl))
     ax.fill_between(lags, -band, band, color="gray", alpha=0.3,
-                    label="95% band, white noise" if s["first_lag"] == 1 else "95% band, MA(1)")
+                    label="95% band, white noise" if fl == 1 else f"95% band, MA({fl - 1})")
     ax.vlines(lags, 0, rho, color="purple", linewidth=2)
     ax.plot(lags, rho, "o", color="purple", markersize=4)
     ax.axhline(0, color="black", linewidth=1)
@@ -462,7 +496,7 @@ def align(t_g, a_meas, t_f, c_f):
 
 def analyse_acceleration(d, args, out_dir, t0):
     """Point 2. Returns (rows of summary_acceleration.csv, scalar metrics)."""
-    st = d["state"]
+    st = d["measured"] or d["state"]       # robot_measured's q̇ when logged (KUKA velocity mode), else robot_state
     cmd = d["safe"] or d["nom"]
     if st is None or cmd is None:
         warn("no robot_state or commanded q̈ log: executed acceleration skipped.")
@@ -478,7 +512,8 @@ def analyse_acceleration(d, args, out_dir, t0):
     nominal = None
     if d["safe"] and d["nom"]:
         nominal = align(t_g, a_meas, t_f, filtered_command(d["nom"], t_f, args.window_s, max_age))
-    print(f"\n2. Executed acceleration: Savitzky-Golay q̈ from the measured q̇ (window {1e3 * args.window_s:.0f} ms) "
+    source = "robot_measured dq_meas" if d["measured"] else "robot_state dq"
+    print(f"\n2. Executed acceleration: Savitzky-Golay q̈ from the measured q̇ ({source}, window {1e3 * args.window_s:.0f} ms) "
           f"vs {cmd_name} through the same filter; best delay over all joints {delay:.0f} ms (rms {rms_all:.3f} rad/s²)")
     if nominal:
         print(f"   vs the MPC's own qddot_nom: best delay {nominal[0]:.0f} ms (rms {nominal[1]:.3f} rad/s²)")
@@ -531,14 +566,40 @@ def plot_acceleration(j, t, a, cmd, filtered, s, delay_ms, max_age, window_s, cm
 
 # ── 3. Plan consistency and oscillations ────────────────────────────────────
 
+def shifted_plan_change(P, t, delay, dt, nxt):
+    """‖plan_{k+1}[j] − plan_k at the same time‖ for the consecutive solves k in nxt, (pairs, N − 1).
+
+    Point j of a plan is the state at t + delay + (j + 1)·dt. The next plan's points are
+    compared with the previous plan linearly interpolated at their times: plan_k[j + 1] when
+    the solves are dt apart, a fraction of a step along it when they are faster. Points of
+    the next plan past the end of the previous one are left out (columns N − 1 − shift on).
+    """
+    start = t + delay
+    shift = (start[nxt + 1] - start[nxt]) / dt                      # steps between the two plans
+    n = P.shape[1]
+    out = np.full((len(nxt), n - 1), np.nan)
+    for j in range(n - 1):
+        x = j + shift                                                # index along plan_k
+        i0 = np.clip(np.floor(x).astype(int), 0, n - 1)
+        i1 = np.clip(i0 + 1, 0, n - 1)
+        w = (x - i0)[:, None]
+        prev = (1.0 - w) * P[nxt, i0] + w * P[nxt, i1]
+        inside = (x >= 0) & (x <= n - 1 + 1e-9)
+        out[inside, j] = np.linalg.norm(P[nxt + 1, j][inside] - prev[inside], axis=1)
+    keep = np.isfinite(out).mean(axis=0) > 0.99                    # the columns every pair has
+    return out[:, keep]
+
+
 def analyse_churn(d, out_dir, t0):
     plan, dt = d["plan"], d["dt"]
     if plan is None or len(plan["t"]) < MIN_SOLVES:
         warn("no MPC plan logged: plan consistency skipped.")
         return {}
-    t, P = plan["t"], plan["p"]
-    nxt = np.flatnonzero(np.abs(np.diff(t) - dt) < 0.25 * dt)     # consecutive solves
-    churn = np.linalg.norm(P[nxt + 1, :-1] - P[nxt, 1:], axis=2)    # (pairs, N − 1)
+    t, P, h = plan["t"], plan["p"], d["period"]
+    nxt = np.flatnonzero(np.abs(np.diff(t) - h) < 0.25 * h)       # consecutive solves
+    churn = shifted_plan_change(P, t, np.nan_to_num(diag_at(d, t, "input_delay")), dt, nxt)
+    ok = np.isfinite(churn).all(axis=1)
+    nxt, churn = nxt[ok], churn[ok]
     head, worst = churn[:, 0], churn.max(axis=1)
     human = diag_at(d, t[nxt + 1], "human_rows") > 0
     binding = diag_at(d, t[nxt + 1], "human_binding") > 0
@@ -549,8 +610,8 @@ def analyse_churn(d, out_dir, t0):
         if mask.sum() >= 10:
             m[f"churn_head_p95_{label.replace(' ', '_')}_mm"] = 1e3 * np.percentile(head[mask], 95)
             parts.append(f"{label} p95 {1e3 * np.percentile(head[mask], 95):.2f} mm ({mask.sum()} solves)")
-    print(f"\n3. Plan consistency: ‖plan_k+1[j] − plan_k[j+1]‖ over {len(nxt)} consecutive solves")
-    print(f"  first shared point (t_k + 2dt): median {m['churn_head_median_mm']:.2f} mm, p95 "
+    print(f"\n3. Plan consistency: ‖plan_k+1 − plan_k‖ at the same times over {len(nxt)} consecutive solves")
+    print(f"  first point of the new plan: median {m['churn_head_median_mm']:.2f} mm, p95 "
           f"{m['churn_head_p95_mm']:.2f} mm; whole path: p95 {m['churn_max_p95_mm']:.2f} mm, "
           f"max {m['churn_max_mm']:.1f} mm")
     if parts:
@@ -561,7 +622,7 @@ def analyse_churn(d, out_dir, t0):
     shade(ax1, ts, human, "orange", "human rows in use")
     shade(ax1, ts, binding, "red", "a human row binding")
     ax1.plot(ts, 1e3 * worst, color="gray", linewidth=0.8, label="largest along the path")
-    ax1.plot(ts, 1e3 * head, color="purple", linewidth=1.0, label="first shared point (t + 2dt)")
+    ax1.plot(ts, 1e3 * head, color="purple", linewidth=1.0, label="first point of the new plan")
     phase_lines(ax1, d, t0)
     ax1.set_yscale("symlog", linthresh=0.1)
     ax1.set_ylim(bottom=0.0)
@@ -570,13 +631,13 @@ def analyse_churn(d, out_dir, t0):
     ax1.set_ylabel("[mm]", fontsize=12)
     ax1.legend(fontsize=9, loc="upper right")
     ax1.grid(True, linestyle="--", alpha=0.5)
-    steps = 1e3 * dt * np.arange(2, churn.shape[1] + 2)
+    steps = 1e3 * dt * np.arange(1, churn.shape[1] + 1)
     for label, mask, color in (("no human rows", ~human, "tab:blue"), ("human rows", human, "tab:orange")):
         if mask.sum() >= 10:
             ax2.plot(steps, 1e3 * np.median(churn[mask], axis=0), "o-", color=color, label=f"median, {label}")
             ax2.plot(steps, 1e3 * np.percentile(churn[mask], 95, axis=0), "--", color=color, label=f"p95, {label}")
     ax2.set_title("Along the path", fontsize=12)
-    ax2.set_xlabel("Time ahead of t_k [ms]", fontsize=12)
+    ax2.set_xlabel("Time ahead of the new plan's start [ms]", fontsize=12)
     ax2.set_ylabel("[mm]", fontsize=12)
     ax2.legend(fontsize=8)
     ax2.grid(True, linestyle="--", alpha=0.5)
@@ -600,8 +661,8 @@ def analyse_oscillations(d, out_dir):
                         savgol_filter(p, 11, 3, deriv=2, delta=SIGNAL_GRID_S, axis=0)))
     labels = [f"joint {j + 1}" for j in range(JOINTS)]
     if d["q_des"] is not None:
-        _, U = on_grid(d["q_des"]["t"], d["q_des"]["u"], dt)
-        signals.append(("u (MPC q̈)", "rad/s²", dt, labels, U))
+        _, U = on_grid(d["q_des"]["t"], d["q_des"]["u"], d["period"])
+        signals.append(("u (MPC q̈)", "rad/s²", d["period"], labels, U))
     if d["state"] is not None:
         signals.append(("measured q̇", "rad/s", SIGNAL_GRID_S, labels,
                         interp_within(d["state"]["t"], d["state"]["dq"], t_g, STATE_MAX_GAP_S)))
@@ -619,7 +680,7 @@ def analyse_oscillations(d, out_dir):
             if name.startswith("task") and regular:
                 task_periods.append(T)
             in_task = regular and any(abs(T - Tt) <= TASK_PERIOD_TOL * Tt for Tt in task_periods)
-            clear = regular and r >= OSC_CLEAR_R and 1.0 / T >= OSC_MIN_HZ
+            clear = (regular and r >= OSC_CLEAR_R and OSC_MIN_HZ <= 1.0 / T <= OSC_MAX_NYQUIST * 0.5 / period)
             rows.append(dict(signal=name, joint=j + 1, label=label, period_s=T, regularity=r,
                              rms_high_passed=rms, unit=unit, regular=regular, clear=clear,
                              in_task_reference=in_task))
@@ -639,7 +700,7 @@ def analyse_oscillations(d, out_dir):
     loop = [describe(r) for r in rows if r["clear"] and own(r)]
     weak = sum(r["regular"] and not r["clear"] and own(r) for r in rows)
     task = [describe(r) for r in rows if r["regular"] and r["in_task_reference"] and not r["signal"].startswith("task")]
-    print(f"  clear oscillations (r ≥ {OSC_CLEAR_R:g}, ≥ {OSC_MIN_HZ:g} Hz), not the task's: "
+    print(f"  clear oscillations (r ≥ {OSC_CLEAR_R:g}, {OSC_MIN_HZ:g} Hz to {OSC_MAX_NYQUIST:g}·Nyquist), not the task's: "
           f"{'; '.join(loop) if loop else 'none'} [{weak} weaker with r > 1 in summary_oscillation.csv]")
     if task_periods:
         print(f"  with the period of the task's own motion ({', '.join(f'{T:.2f}' for T in task_periods)} s): "
@@ -655,18 +716,21 @@ def cost_series(d):
     cols = ["cost_full", "stage_cost", "terminal_cost"]
     if not all(c in diag for c in cols) or not np.isfinite(diag["cost_full"]).any():
         return None
-    k, G = on_grid(d["t"], diag[cols].to_numpy(dtype=float), d["dt"])
-    t_grid = d["t"][0] + d["dt"] * np.arange(len(G))
-    _, H = on_grid(d["t"], diag[["human_rows", "human_binding"]].to_numpy(dtype=float), d["dt"])
+    k, G = on_grid(d["t"], diag[cols].to_numpy(dtype=float), d["period"])
+    t_grid = d["t"][0] + d["period"] * np.arange(len(G))
+    _, H = on_grid(d["t"], diag[["human_rows", "human_binding"]].to_numpy(dtype=float), d["period"])
     return dict(t=t_grid, V=G[:, 0], l=G[:, 1], T=G[:, 2], human=H[:, 0] > 0, binding=H[:, 1] > 0,
                 human_rows=H[:, 0])
 
 
 def analyse_cost_ratio(d, c, n_steps, out_dir, t0):
-    """Point 4: η_k = (V_k − T_k) / Σ_{j<N} ℓ_{k+j}."""
+    """Point 4: η_k = (V_k − T_k) / Σ_{j<N} ℓ(t_k + j·dt), ℓ at the solve nearest each time."""
+    # The solve nearest t_k + j·dt (ties up: a period of 0.0199999… must not flip 2.5 steps down)
+    offsets = np.floor(np.arange(n_steps) * d["dt"] / d["period"] + 0.5 + 1e-6).astype(int)
+    span = int(offsets[-1]) + 1
     J = np.full(len(c["l"]), np.nan)
-    if len(c["l"]) >= n_steps:
-        J[:len(c["l"]) - n_steps + 1] = sliding_window_view(c["l"], n_steps).sum(axis=1)
+    if len(c["l"]) >= span:
+        J[:len(c["l"]) - span + 1] = sliding_window_view(c["l"], span)[:, offsets].sum(axis=1)
     eta = (c["V"] - c["T"]) / J
     ok = np.isfinite(eta) & (J > 0)
     if ok.sum() < MIN_SOLVES:
@@ -681,7 +745,7 @@ def analyse_cost_ratio(d, c, n_steps, out_dir, t0):
         if mask.sum() >= 10:
             m[f"eta_median_{label.replace(' ', '_')}"] = float(np.median(eta[mask]))
             parts.append(f"{label} {np.median(eta[mask]):.2f}")
-    print(f"\n4. Achieved vs design cost: η = (V_k − terminal) / Σ ℓ over the next {n_steps} solves, "
+    print(f"\n4. Achieved vs design cost: η = (V_k − terminal) / Σ ℓ over the next {n_steps} steps of dt, "
           f"{ok.sum()} windows")
     print(f"  η median {m['eta_median']:.2f} (IQR {m['eta_p25']:.2f}–{m['eta_p75']:.2f}), "
           f"in [{ETA_BAND[0]}, {ETA_BAND[1]}] {100 * inside:.0f}%" + (f"; median {', '.join(parts)}" if parts else ""))
@@ -689,7 +753,7 @@ def analyse_cost_ratio(d, c, n_steps, out_dir, t0):
     fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8), sharex=True)
     ts = c["t"] - t0
     ax1.semilogy(ts, c["V"] - c["T"], color="blue", linewidth=1, label="Design: $V_k$ − terminal")
-    ax1.semilogy(ts, J, color="red", linewidth=1, label=f"Achieved: Σ ℓ over the next {n_steps} solves")
+    ax1.semilogy(ts, J, color="red", linewidth=1, label=f"Achieved: Σ ℓ over the next {n_steps} steps")
     shade(ax1, ts, c["human"], "orange", "human rows in use")
     phase_lines(ax1, d, t0)
     ax1.set_ylabel("Cost", fontsize=12)
@@ -776,7 +840,10 @@ def reference_fixed(d, t, span):
 
 
 def analyse_decrease(d, c, n_steps, out_dir, t0):
-    """Point 7: α_k = (V_k − V_{k+1}) / ℓ_k on consecutive solves, in three classes of cycle.
+    """Point 7: α_k = (V_k − V_{k+1}) / (ℓ_k · h/dt) on consecutive solves, in three classes of cycle.
+
+    A solve h after the previous one has advanced h/dt of a step, so the decrease expected
+    of a regulation MPC is that share of ℓ_k (h = dt: the textbook α).
 
     The certificate is for regulation: with the reference fixed over the whole horizon and no
     human rows, V should not go up (α ≥ 0). A moving reference raises V whenever it pulls
@@ -784,7 +851,7 @@ def analyse_decrease(d, c, n_steps, out_dir, t0):
     """
     V, l = c["V"], c["l"]
     alpha = np.full(len(V), np.nan)
-    alpha[:-1] = (V[:-1] - V[1:]) / l[:-1]
+    alpha[:-1] = (V[:-1] - V[1:]) / (l[:-1] * d["period"] / d["dt"])
     ok = np.isfinite(alpha) & (l > 0)
     ok[-1] = False
     if ok.sum() < MIN_SOLVES:
@@ -798,7 +865,7 @@ def analyse_decrease(d, c, n_steps, out_dir, t0):
                ("human", "human rows", ok & human))
     m = dict(alpha_median=float(np.median(a)), alpha_p5=float(np.percentile(a, 5)),
              alpha_nonneg_share=float(np.mean(a >= 0)))
-    print(f"\n7. Decrease of V: α = (V_k − V_k+1) / ℓ_k over {ok.sum()} consecutive solves: α ≥ 0 in "
+    print(f"\n7. Decrease of V: α = (V_k − V_k+1) / (ℓ_k·h/dt) over {ok.sum()} consecutive solves: α ≥ 0 in "
           f"{100 * m['alpha_nonneg_share']:.1f}%, median {m['alpha_median']:.2f}, p5 {m['alpha_p5']:.2f}")
     for key, name, mask in classes:
         m[f"alpha_{key}_cycles"] = int(mask.sum())
@@ -821,7 +888,7 @@ def analyse_decrease(d, c, n_steps, out_dir, t0):
              label="V up with the reference fixed and no human rows")
     ax1.axhline(0, color="black", linewidth=1)
     phase_lines(ax1, d, t0)
-    ax1.set_title("Decrease of the optimal cost: α = (V_k − V_{k+1}) / ℓ_k  (grey lines: task phases)", fontsize=13)
+    ax1.set_title("Decrease of the optimal cost: α = (V_k − V_{k+1}) / (ℓ_k·h/dt)  (grey lines: task phases)", fontsize=13)
     ax1.set_xlabel("Elapsed Time [s]", fontsize=12)
     ax1.set_ylabel("α", fontsize=12)
     ax1.legend(fontsize=8, loc="lower right")
@@ -843,7 +910,7 @@ def analyse_decrease(d, c, n_steps, out_dir, t0):
 # ── 6. Real time ────────────────────────────────────────────────────────────
 
 def analyse_realtime(d, out_dir, t0):
-    diag, dt = d["diag"], d["dt"]
+    diag, dt, h = d["diag"], d["dt"], d["period"]
     solve = diag["solve_time_ms"].to_numpy(dtype=float)
     iters = diag["iterations"].to_numpy(dtype=float)
     gaps = np.diff(d["t"])
@@ -851,21 +918,21 @@ def analyse_realtime(d, out_dir, t0):
              fallbacks=int(np.nansum(diag["fallback"])), solve_ms_p50=float(np.nanmedian(solve)),
              solve_ms_p95=float(np.nanpercentile(solve, 95)), solve_ms_p99=float(np.nanpercentile(solve, 99)),
              solve_ms_max=float(np.nanmax(solve)), iterations_max=float(np.nanmax(iters)),
-             missed_cycles=int(np.sum(gaps > 1.5 * dt)), cycle_gap_max_ms=1e3 * float(np.max(gaps)))
+             missed_cycles=int(np.sum(gaps > 1.5 * h)), cycle_gap_max_ms=1e3 * float(np.max(gaps)))
     latency = None
     if d["q_des"] is not None:
         latency = 1e3 * (d["q_des"]["recv"] - d["q_des"]["t"])
         m.update(loop_ms_p50=float(np.nanmedian(latency)), loop_ms_p95=float(np.nanpercentile(latency, 95)),
-                 loop_ms_max=float(np.nanmax(latency)), loop_over_dt=int(np.sum(latency > 1e3 * dt)))
+                 loop_ms_max=float(np.nanmax(latency)), loop_over_period=int(np.sum(latency > 1e3 * h)))
     statuses = diag["status"].value_counts().to_dict() if "status" in diag else {}
-    print(f"\n6. Real time over {m['solves']} cycles (dt {1e3 * dt:.0f} ms)")
+    print(f"\n6. Real time over {m['solves']} cycles (every {1e3 * h:.0f} ms, dt {1e3 * dt:.0f} ms)")
     print(f"  solve {m['solve_ms_p50']:.2f} ms median, p95 {m['solve_ms_p95']:.2f}, p99 {m['solve_ms_p99']:.2f}, "
           f"max {m['solve_ms_max']:.2f}; iterations max {m['iterations_max']:.0f}; "
           f"statuses {', '.join(f'{k} {v}' for k, v in statuses.items())}; fallbacks {m['fallbacks']}")
     line = f"  missed cycles {m['missed_cycles']} (largest gap {m['cycle_gap_max_ms']:.0f} ms)"
     if latency is not None:
         line += (f"; loop latency (stamp → q_des received) {m['loop_ms_p50']:.1f} ms median, p95 "
-                 f"{m['loop_ms_p95']:.1f}, max {m['loop_ms_max']:.1f}, over dt {m['loop_over_dt']}")
+                 f"{m['loop_ms_p95']:.1f}, max {m['loop_ms_max']:.1f}, over the period {m['loop_over_period']}")
     print(line)
 
     fig, axes = plt.subplots(1, 3, figsize=(18, 5), gridspec_kw={"width_ratios": [3, 1, 1]})
@@ -875,7 +942,7 @@ def analyse_realtime(d, out_dir, t0):
     ax.semilogy(ts, solve, ".", markersize=2, color="purple", label="QP solve")
     if latency is not None:
         ax.semilogy(d["q_des"]["t"] - t0, latency, ".", markersize=2, color="teal", label="loop latency")
-    ax.axhline(1e3 * dt, color="red", linestyle="--", label=f"dt = {1e3 * dt:.0f} ms")
+    ax.axhline(1e3 * h, color="red", linestyle="--", label=f"solve period {1e3 * h:.0f} ms")
     ax.set_title("MPC timing per cycle", fontsize=13)
     ax.set_xlabel("Elapsed Time [s]", fontsize=12)
     ax.set_ylabel("[ms]", fontsize=12)
@@ -906,10 +973,10 @@ def main(argv=None):
     parser.add_argument("--max-lag", type=int, default=20, help="autocorrelation lags [solves]")
     parser.add_argument("--window-s", type=float, default=0.05,
                         help="Savitzky-Golay window for the executed q̈ [s] (default 0.05: one MPC step)")
-    parser.add_argument("--rho", type=float, default=1000.0, help="slack_linear of the run (config/mpc.yaml)")
+    parser.add_argument("--rho", type=float, default=10000.0, help="slack_linear of the run (config/mpc.yaml)")
     parser.add_argument("--sigma", type=float, default=1000.0, help="slack_quadratic of the run (config/mpc.yaml)")
     parser.add_argument("--log-dir", default=LOG_DIR)
-    parser.add_argument("--out-dir", default=GRAPH_DIR)
+    parser.add_argument("--out-dir", default=GRAPH_DIR, help="default: graphs_thesis next to the logs; '' = the run folder, <run>/analysis/mpc_analysis")
     args = parser.parse_args(argv)
     if args.max_lag < 1 or args.window_s <= 0.0:
         fail("--max-lag must be at least 1 and --window-s positive.")
@@ -918,12 +985,12 @@ def main(argv=None):
     name = run.relative_to(Path(args.log_dir).expanduser()).as_posix()
     print(f"Analysing run: {name}")
     d = load_run(run)
-    out_dir = Path(args.out_dir).expanduser() / name / "mpc_analysis"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = output_dir(args.log_dir, run, "mpc_analysis", args.out_dir)
     t0 = d["t"][0]
     n_steps = d["plan"]["p"].shape[1] if d["plan"] is not None else 10
-    print(f"  {len(d['t'])} solves over {d['t'][-1] - t0:.1f} s, dt {1e3 * d['dt']:.0f} ms, N {n_steps}; "
-          f"q̈ to the torque controller: {'qddot_safe (shielded)' if d['safe'] else 'qddot_nom'}")
+    print(f"  {len(d['t'])} solves over {d['t'][-1] - t0:.1f} s, every {1e3 * d['period']:.0f} ms, dt "
+          f"{1e3 * d['dt']:.0f} ms, N {n_steps}; q̈ to the controller: "
+          f"{'qddot_safe (shielded)' if d['safe'] else 'qddot_nom'}")
 
     metrics = dict(run=name)
     rows_res, m = analyse_residuals(d, args, out_dir, t0)
@@ -935,7 +1002,7 @@ def main(argv=None):
     metrics.update(m)
     c = cost_series(d)
     if c is None:
-        print("\n4, 5, 7: no cost and multiplier columns in this run's diagnostics (logged from 2026-10-24 on).")
+        print("\n4, 5, 7: no cost and multiplier columns in this run's diagnostics.")
     else:
         metrics.update(analyse_cost_ratio(d, c, n_steps, out_dir, t0))
         metrics.update(analyse_multipliers(d, args, out_dir, t0))

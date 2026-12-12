@@ -18,15 +18,15 @@ innovation squared NIS = y^T S^-1 y is chi^2 with 3 degrees of freedom. On a run
 Only frames with an accepted update enter the innovation statistics: a frame with no
 update logs a zero innovation, a gated one the innovation it rejected (drawn apart).
 
-Outputs, in <out-dir>/<run>/whiteness_test/:
+Outputs, in <run>/analysis/whiteness_test/ (or <out-dir>/<controller>/<run>/whiteness_test/):
   kf_covariance_trace_<side>_<keypoint>.png
   kf_whiteness_<side>_<keypoint>_<axis>.png   innovations | distribution | autocorrelation
   kf_nis_<side>_<keypoint>.png                 (logs with NIS only)
   summary_<side>.csv
 
-Usage:
+Usage (RUN: a run folder name or <controller>/<run>, the latest run if omitted):
   python3 whiteness_test.py [RUN] [--side left|right|both] [--max-lag 20] [--gate 11.34]
-                            [--log-dir DIR] [--out-dir DIR]
+                                                  [--log-dir DIR] [--out-dir DIR]
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ import pandas as pd
 from scipy.stats import chi2, kurtosis, norm
 
 from analysis_utils import (
-    AXES, GRAPH_DIR, KEYPOINTS, LOG_DIR, MATCH_FACTOR, acf_gapped, diag_arrays, effective_size,
-    fail, find_arms, frame_period, load_arm, match, nis_interval, portmanteau, resolve_run,
+    GRAPH_DIR, AXES, KEYPOINTS, LOG_DIR, MATCH_FACTOR, acf_gapped, diag_arrays, effective_size,
+    fail, find_arms, frame_period, load_arm, match, nis_interval, output_dir, portmanteau, resolve_run,
     state_arrays, warn,
 )
 
@@ -260,26 +260,26 @@ def plot_nis(label, kp, t, nis, acc, rej, s, gate, period, out_dir):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Whiteness and consistency tests of the Kalman filter innovations.")
     parser.add_argument("run_name", nargs="?", default=None,
-                        help="experiment folder name; the latest run if omitted")
+                        help="run folder name or <controller>/<run>; the latest run if omitted")
     parser.add_argument("--side", choices=["left", "right", "both"], default="both",
                         help="which arm to analyse (default: both)")
     parser.add_argument("--max-lag", type=int, default=20, help="autocorrelation lags [frames]")
     parser.add_argument("--gate", type=float, default=11.34,
                         help="the filter's Mahalanobis gate (kf_mahalanobis_threshold)")
     parser.add_argument("--log-dir", default=LOG_DIR)
-    parser.add_argument("--out-dir", default=GRAPH_DIR)
+    parser.add_argument("--out-dir", default=GRAPH_DIR,
+                        help="default: the run folder, <run>/analysis/%s" % "whiteness_test")
     args = parser.parse_args(argv)
     if args.max_lag < 1:
         fail("--max-lag must be at least 1.")
 
     run = resolve_run(args.log_dir, args.run_name)
-    print(f"Analysing run: {run.name}")
+    print(f"Analysing run: {run.relative_to(Path(args.log_dir).expanduser()).as_posix()}")
     arms = find_arms(run, args.side, ("kf_diagnostics.csv",))
     if not arms:
         fail(f"no kf_diagnostics.csv for side '{args.side}' in '{run}' "
              f"(runs before the filter diagnostics were logged have none).")
-    out_dir = Path(args.out_dir).expanduser() / run.name / "whiteness_test"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = output_dir(args.log_dir, run, "whiteness_test", args.out_dir)
 
     total = 0
     for label, paths in arms:
