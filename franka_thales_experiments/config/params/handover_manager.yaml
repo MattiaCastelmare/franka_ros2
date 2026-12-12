@@ -426,6 +426,8 @@ hand_settle_s: 0.2               # fingers still this long = the closing (or ope
 hand_grip_s: 1.5                 # 10/12: GRIP waits the fingers still up to this (8 cm at 0.1 m/s = 0.4 s + settle); grip_s 0.5 is the KUKA latch's
 hand_lift_after_s: 0.4          # 10/12 (the user, a cup by its handle): closed on the object, this long still before the lift: the person lets go
 hand_touch_high_m: 0.015          # 10/12: a touch on the way down more than this over the grasp point (a finger on a rim, on the hand): no closing, again
+hand_touch_close_m: 0.0          # 12/12 night: > 0: at a touch on the way down, close only this near the grasp point (else up and again); 0 = hand_touch_high_m
+hand_touch_in_lift: true         # 12/12 night: false = a touch while lifting does not back the arm off (the object is in the gripper)
 hand_block_close_m: 0.0          # 12/12: > 0: stopped short (contact) this near the grasp point, the miss across the fingers within hand_block_side_m and along the approach within the pads: close there (the user: "if it had closed it would have taken it")
 hand_block_side_m: 0.010         # 12/12: the miss across the closing direction (along the pads' width) allowed by hand_block_close_m
 hand_lateral_tol_m: 0.0           # 10/12 17:20 lean FR3 brain; was 0.008         # 10/12 (val11b: mouse, box closed 2-3 cm sideways): the last descend_wait_m of the descent only with the real TCP within this sideways of the grasp point (1.5 s at most); 0 = off
@@ -453,7 +455,7 @@ hand_present_open_s: 0.8         # give: the person's hand at the object, still,
 gripper_active: true             # the grasp cycle of an active gripper: DESCEND -> GRIP (close) -> LIFT, no PUSH
 hand_close_tol_m: 0.006          # close when the real TCP is within 6 mm of the grasp point (the FR3 executor's TIGHT approach_tol)
 hand_close_dwell_s: 0.1          # ... for 0.1 s (10/12: 0.4, the executor's close_dwell_s, with the min-jerk descent the TCP arrives with the target)
-hand_wrench_topic: /franka_robot_state_broadcaster/external_wrench_in_base_frame   # 10/12: the FR3 external force estimate (O_F_ext_hat_K, base frame)
+hand_wrench_topic: /NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame   # 10/12: the FR3 external force estimate (O_F_ext_hat_K, base frame)
 hand_descend_force_n: 0.0         # 10/12 17:20 lean FR3 brain (v23: 73 % held, 2 % re-offers, score 34 vs 23 with the rules): no touch stop / close-at-touch; was 10.0        # 10/12: external force (FR3 estimate) over this in the descent: stop and close there (KUKA push_force_limit_n 10 N); 0 = off
 grasp_early_yaw: true            # 10/12 (the user): the last joint starts turning to the grasp's heading while following, not at the commit
 grasp_early_yaw_tau_s: 0.6       # ... low-passed (a grasp switch is not a jerk)

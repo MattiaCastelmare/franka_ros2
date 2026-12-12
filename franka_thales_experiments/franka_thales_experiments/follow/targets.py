@@ -529,7 +529,7 @@ class TargetMixin:
         give stops the arm there and backs it up 2 cm (the FR3's collision behaviour; the twin: 300 N on the person's fingers in
         CONFIRM, the KUKA's contacts in the lab at most 12 N): for hand_touch_hold_s, then the phase goes on."""
         if getattr(self, 'gripper_active', False) and hasattr(self, 'touching') and self.q is not None \
-                and self.phase in ('CONFIRM', 'FOLLOW', 'RETURN', 'HOME', 'OFFER', 'INSPECT', 'GESTURE', 'LIFT'):
+                and self.phase in ('CONFIRM', 'FOLLOW', 'RETURN', 'HOME', 'OFFER', 'INSPECT', 'GESTURE') + (('LIFT',) if getattr(self, 'touch_in_lift', True) else ()):
             if self.touching(now) and now - getattr(self, '_touch_t', -1e9) > 0.3:
                 T = self.fk(self.q)
                 # 10/12/2026 (twin 12:23, the robot pressed on the person's body and hand 300-570 N in CONFIRM / RETURN, backing up

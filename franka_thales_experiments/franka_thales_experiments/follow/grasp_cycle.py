@@ -360,7 +360,7 @@ class GraspCycleMixin:
                 # 10/12/2026 13:40 (left-hand cup offers: a finger on the rim 5-7 cm over the grasp point, closed there on the rim's
                 # edge, the cup dropped): touching more than hand_touch_high_m over the grasp point = on something else (the rim, the
                 # hand): no closing there, back up and try again
-                if rem > getattr(self, 'touch_high', 1e9):
+                if rem > (getattr(self, 'touch_close', 0.0) or getattr(self, 'touch_high', 1e9)):
                     # 10/12/2026 16:00 (diag A: the can 0/2 and the box 1/2, a finger on the rim, up and down at the same spot until the
                     # 25 s were over): the contact's side from the force (it pushes the robot away from what it hit): the next descents
                     # 1 cm further that way, at most 2 cm (touch_shift, reset at HOME)

@@ -275,6 +275,9 @@ class RLPoseNode(HP.PriorPoseNode):
             # 12/12 night (twin RU + RY: the right hand's failed closes 12 deg from the giver's fingers, the held ones 30-57 deg):
             # rules_fingers_w > 0 = grasp_rules' 'along' weight, closing near the finger axis (D405 skeleton wrist -> middle knuckle) costs more
             self.rules_fingers_w = float(par('rules_fingers_w', 0.0))
+            # rules_fingers_min_deg > 0: the candidates closing within this angle of the giver's fingers are dropped when others remain
+            # (the evaluator chooses among the rules' picks: a cost alone did not change the choice, twin F5)
+            self.rules_fingers_min = float(par('rules_fingers_min_deg', 0.0))
         # 12/12 (the user: "the twin's hand mask, as the real KUKA"): rules_hands_mask: object_in_hand's D405 hands mask (the
         # hand-object net, /handover/d405_hands_mask, half size) takes the hand's pixels off the object (dilated rules_hands_dil_px)
         # and gives the hand's seen skin to the rules, beside the skeleton
@@ -662,7 +665,7 @@ class RLPoseNode(HP.PriorPoseNode):
                     obj = np.vstack([obj, Q])
             obj = self._main_piece(obj)
             C = self.GR.candidates(obj, H, r, reach=True, preopen=False)
-            if self.rules_fingers_w > 0.0:
+            if self.rules_fingers_w > 0.0 or self.rules_fingers_min > 0.0:
                 kp_ = getattr(self, '_kp_now', None)
                 f_ = (kp_[9] - kp_[0]) if kp_ is not None else np.full(3, np.nan)   # wrist -> middle knuckle (D405 skeleton)
                 f_ = f_ - (f_ @ _n) * _n                                          # in the palm's plane
@@ -670,6 +673,9 @@ class RLPoseNode(HP.PriorPoseNode):
                     f_ = f_ / np.linalg.norm(f_)
                     for c in C:
                         c['along'] = float(abs(c['R'][:, 1] @ f_))
+                    if self.rules_fingers_min > 0.0:
+                        keep = [c for c in C if c['along'] < np.cos(np.radians(self.rules_fingers_min))]
+                        C = keep if keep else C
                 C = self.GR.ranked(C, dict(self.GR.W, along=self.rules_fingers_w))
             else:
                 C = self.GR.ranked(C)

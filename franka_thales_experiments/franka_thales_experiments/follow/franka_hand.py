@@ -33,6 +33,11 @@ class FrankaHandMixin:
         self.home_real_m, self.home_real_deg = float(par('home_real_m')), float(par('home_real_deg'))   # 10/12: HOME = the measured TCP home           # 10/12: false = back home before any new look (targets RETURN)
         self.hand_lift_after_s = float(par('hand_lift_after_s'))
         self.touch_high = float(par('hand_touch_high_m'))
+        # 12/12 night (twin VT, the touch stop finally active: mouse and ball closed 0.9-1.2 cm short by a touch and dropped; a touch in
+        # LIFT backed the held object off): hand_touch_close_m > 0 = close at a touch only this near the grasp point (else up and
+        # again), 0 = hand_touch_high_m as before; hand_touch_in_lift false = no touch back-off while lifting
+        self.touch_close = float(par('hand_touch_close_m'))
+        self.touch_in_lift = bool(par('hand_touch_in_lift'))
         self.block_close, self.block_side = float(par('hand_block_close_m')), float(par('hand_block_side_m'))   # 12/12
         self.lateral_tol = float(par('hand_lateral_tol_m'))
         self.descend_refine = bool(par('grasp_descend_refine'))
@@ -65,7 +70,7 @@ class FrankaHandMixin:
         self.descend_force = float(par('hand_descend_force_n'))
         if self.descend_force > 0.0:
             self.create_subscription(WrenchStamped, str(par('hand_wrench_topic')),
-                                     self.on_wrench, qos_profile_sensor_data)
+                                     self.on_hand_wrench, qos_profile_sensor_data)
         self.descend_time = float(par('hand_descend_time_s'))
         self.early_yaw_on = bool(par('grasp_early_yaw'))            # 10/12: the wrist turns towards the grasp while following (targets.early_yaw)
         self.early_yaw_tau = float(par('grasp_early_yaw_tau_s'))
@@ -89,7 +94,8 @@ class FrankaHandMixin:
             self.hand_moving_t, self.hand_ref_w = now, w
         self.hand_width, self.hand_width_t = w, now
 
-    def on_wrench(self, msg):
+    def on_hand_wrench(self, msg):
+        """The FR3's external force estimate (own name: GiveForceMixin.on_wrench would shadow it)."""
         f = msg.wrench.force
         self.f_ext, self.f_ext_t = np.array([f.x, f.y, f.z], float), self.now()
 

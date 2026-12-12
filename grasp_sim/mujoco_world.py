@@ -444,7 +444,7 @@ class World(Node):
         # contact force on the robot (hand, fingers, links) in the base frame, as O_F_ext_hat_K of the real robot
         # (franka_robot_state_broadcaster external_wrench_in_base_frame): the executor's contact check
         self.wrench_pub = self.create_publisher(
-            WrenchStamped, '/franka_robot_state_broadcaster/external_wrench_in_base_frame', 10)
+            WrenchStamped, '/NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame', 10)
 
     # ------------------------------------------------------------ inputs (ROS thread)
     def on_qddot(self, msg):

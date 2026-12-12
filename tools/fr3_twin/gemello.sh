@@ -14,5 +14,6 @@ export VIEWER=false GIUNTI=1 TIMEOUT_S=3000 DISPLAY=$DISPLAY \
   GRASP_SIM_MODE_FOR=watch:onfingers,bottle:onfingers \
   GRASP_SIM_GIVE_TIMEOUT_S=15 GRASP_SIM_FORCE_HOME_S=1 GRASP_SIM_VIDEO=/ros2_ws/src/risultati/video/$LABEL.mp4
 source ../../franka_thales_experiments/config/grasp_fr3_finale.sh
+export BRAIN_ARGS="$BRAIN_ARGS $BRAIN_PLUS"   # BRAIN_PLUS: brain settings on top (A/B)
 export POSE_EXTRA="$POSE_ARGS -p rules_dump_dir:=/ros2_ws/src/risultati/regole_dump_nodo/$LABEL $POSE_PLUS"   # POSE_PLUS: grasp-node settings on top (A/B)
 exec python3 simula.py "$LABEL" 2 "${2:-0}"
