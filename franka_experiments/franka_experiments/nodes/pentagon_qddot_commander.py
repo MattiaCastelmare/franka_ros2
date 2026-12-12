@@ -1,40 +1,25 @@
 #!/usr/bin/env python3
-"""Pentagon trajectory for cbf_torque_controller — no CBF filter.
+"""Pentagon / circle / Lissajous task (easy_torque task:=circular).
 
-Unified phase-variable design
-─────────────────────────────
-There is no APPROACH/TRACK state machine.  A single dimensionless phase
-``s`` drives one continuous geometric path:
+Back from kuka-thales (its port of branch humble-mattia 2636e31, kept line by line where the robot does not matter),
+with what it added there and is not about the iisy:
+  * every stop (warm-up, stale joint state, ISO stop, shutdown) brakes with q̈ = -brake_gain·q̇ (q̈ = 0 holds the
+    velocity: the arm coasts);
+  * reference_only (commander:=mpc): publishes the task like pick_place_qddot_commander (/task/phase, /task/cycle,
+    /task/reference, /task/clock, preview /task/trajectory) and commands nothing;
+  * rot_err_max clamps the orientation error; orientation_mode min_tilt: the least tool tilt that keeps every joint
+    orientation_margin_deg inside the CBF's ranges (utils/orientation_profile.py), smoothed; z_offset.
 
-    s, s_dot, s_ddot = timing.step(dt)      # how fast       (TimingLaw)
-    p_d = path.position(s)                   # where          (GeometricPath)
-    v_d = path.velocity(s, s_dot)            # = P'(s)·s_dot
-    a_d = path.acceleration(s, s_dot, s_ddot)# = P''(s)·s_dot² + P'(s)·s_ddot
+Unified phase variable: a single dimensionless phase s drives one continuous path,
 
-The path is a :class:`CompositePath`:
+    s, s_dot, s_ddot = timing.step(dt)       # TimingLaw (C² soft start)
+    p_d = path.position(s)                    # GeometricPath
+    v_d = P'(s)·s_dot,  a_d = P''(s)·s_dot² + P'(s)·s_ddot
 
-  * phase ``s ∈ [0, S_a)`` — straight-line approach lead-in whose ``P(0)`` is the
-    *current EE position* captured at start-up (no position jump, no impulsive
-    command), running into
-  * phase ``s ≥ S_a``       — the cyclic :class:`PentagonPath` (C¹ Bézier corner
-    blending), one loop per ``Δs = 1``.
-
-Initial smoothing lives in the timing law (a C² soft-start ramps ``s_dot`` from
-0), not in a separate state.  A constant phase rate ``1/cycle_time`` after the
-ramp reproduces the original constant-speed pentagon exactly.
-
-The feedback controller is task-space PD + adaptive damped-LS pseudo-inverse
-with a continuous regularisation floor, augmented by a projected null-space
-posture task (``N = I − J⁺J``) that damps redundant internal motion.
-
-The ``qddot → dq_d → q_d`` reference is produced by a *bounded* integrator: the
-double integration is coupled to the measured joint state (``k_sync_pos`` /
-``k_sync_vel``) and hard-limited (``q_des_max_error`` / ``dq_des_max``) so the
-reference can never drift away from the robot, plus a two-level anti-windup
-(soft blend / hard snap) on the Cartesian error.
-
-Safety: qddot output is clamped to ±qddot_max per joint at every tick; per-joint
-saturation ratios are logged for offline actuator-limit analysis.
+a CompositePath: a straight lead-in from the EE position at start-up (s ∈ [0, S_a)), then the cyclic curve, one loop
+per Δs = 1. The controller is task-space PD + adaptive damped-LS pseudo-inverse with a null-space posture task; the
+q̈ → q̇_d → q_d reference is a bounded integrator coupled to the measured state (k_sync_pos / k_sync_vel, limits
+q_des_max_error / dq_des_max) with a two-level anti-windup on the Cartesian error. q̈ is clamped to ±qddot_max.
 """
 
 from __future__ import annotations
@@ -50,9 +35,11 @@ from typing import List, Optional
 import numpy as np
 import pinocchio as pin
 from rclpy.node import Node
-from geometry_msgs.msg import PointStamped
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+from geometry_msgs.msg import PointStamped, PoseStamped
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray
+from std_msgs.msg import Bool, Float64MultiArray, String, UInt32
+from trajectory_msgs.msg import MultiDOFJointTrajectory
 
 from franka_experiments.utils.constants import FR3_JOINT_NAMES, NUM_JOINTS, AUTO_SENTINEL
 from franka_experiments.utils.config import load_package_yaml, resolve_log_dir
@@ -61,6 +48,9 @@ from franka_experiments.utils.node_runtime import (
     run_node_main,
 )
 from franka_experiments.utils.cbf_utils import load_robot_config
+from franka_experiments.utils.config import load_franka_joint_limits
+from franka_experiments.utils.cbf_hard_limits import FR3_VEL_Q_REF_LOWER, FR3_VEL_Q_REF_UPPER
+from franka_experiments.utils.human_utils import fill_ee_trajectory_msg, make_ee_trajectory_msg
 from franka_experiments.utils.kinematics import (
     classical_jdot,
     generate_urdf_from_xacro,
@@ -80,6 +70,7 @@ from franka_experiments.utils.timing_law import (
 )
 from franka_experiments.utils.logging_utils import ThrottledLogger, vec_to_str
 from franka_experiments.utils.singularity_recovery import SingularityRecovery
+from franka_experiments.utils.orientation_profile import min_tilt_profile
 
 
 class PentagonQddotCommander(Node):
@@ -99,26 +90,12 @@ class PentagonQddotCommander(Node):
         _limits = _cfg['joint_limits']
         _jnames = [f'joint{i}' for i in range(1, 8)]
 
-        # ── Parameters ───────────────────────────────────────────────────
-        # qddot_safe_topic: default reads qddot_nom from fr3_control.yaml so
-        # the node connects directly to qddot_to_torque without a launch override.
-        # When cbf_safety_filter is inserted, point this to topics['qddot_nom']
-        # and let the CBF filter publish from qddot_nom to qddot_safe.
+        # Parameters. qddot_safe_topic defaults to topics['qddot_nom'] (the CBF filters it into qddot_safe).
         self.declare_parameter('qddot_safe_topic',  _topics.get('qddot_nom', '/NS_1/qddot_nom'))
         self.declare_parameter('q_des_topic',       '/NS_1/q_des_state')
-        # ── EE trace, for trajectory_visualization_node ───────────────────────
-        # p_d and p_ee are computed on the SAME tick, in the SAME frame, from
-        # the same forward kinematics. Publishing both from here is what makes
-        # the red/blue overlay meaningful: a viewer that re-derived either one
-        # from TF or from q_des would be comparing two pipelines with different
-        # latencies, and at 0.1 m/s a 33 ms offset already draws 3 mm of
-        # deviation that is not there.
-        #
-        # p_d is the PATH point P(s), not the joint reference q_d. That
-        # distinction is the whole point: the anti-windup resets q_d onto the
-        # measured state (see the HARD reset below), so a red line drawn from
-        # FK(q_d) would snap onto the blue one exactly when the tracking is
-        # worst — hiding the deviation instead of showing it.
+        # EE trace for the visualisers: p_d and p_ee from the same tick and FK, so the overlay is a tracking error, not a
+        # latency artefact. p_d is the PATH point P(s), not FK(q_d): the anti-windup resets q_d onto the measured state,
+        # so a line from q_d would hide the deviation exactly when it is worst.
         self.declare_parameter('ee_desired_topic',  '/NS_1/ee_desired')
         self.declare_parameter('ee_actual_topic',   '/NS_1/ee_actual')
         # Frame p_d / p_ee are expressed in. With plane != 'front' (the default)
@@ -132,12 +109,8 @@ class PentagonQddotCommander(Node):
         self.declare_parameter('ee_frame',          'fr3_hand_tcp')
         self.declare_parameter('rate_hz',           100.0)
         self.declare_parameter('warmup_s',            3.0)
-        # Unified phase timing.  approach_time = wall-clock duration of the
-        # straight-line lead-in (current EE → pentagon start), realised as the
-        # soft-start window of the timing law.  timing_law selects how the phase
-        # advances: 'linear' (constant rate + C² soft start, recommended for the
-        # cyclic pentagon), 'trapezoidal' (constant-accel ramp then cruise), or
-        # 'exponential' (one-shot ease — does not cycle).
+        # Phase timing: approach_time = duration of the straight lead-in (the timing law's soft-start window).
+        # timing_law: 'linear' (constant rate + C² soft start, recommended), 'trapezoidal', 'exponential' (one-shot).
         self.declare_parameter('approach_time',       2.5)
         self.declare_parameter('timing_law',          'linear')
         # Geometry defaults come from config/fr3_control.yaml (params:
@@ -168,22 +141,14 @@ class PentagonQddotCommander(Node):
                                float(_params.get('path_kp_cart', 20.0)))
         self.declare_parameter('kd_cart',
                                float(_params.get('path_kd_cart', 9.0)))
-        # kp_rot temporaneamente ridotto 10.0 → 5.0 per il PRIMO test con
-        # l'anello di orientamento ora effettivamente regolante: prima la
-        # formula di e_rot era in frame/segno errati → loop di fatto
-        # divergente, quindi nessun comportamento osservato finora è
-        # indicativo del loop chiuso correttamente. Da rivalutare (probabile
-        # ritorno verso ~10) dopo aver osservato il transitorio corretto su
-        # hardware. kd_rot invariato: con kp_rot=5 dà ζ=kd/(2√kp)≈1.34.
+        # Orientation PD gains (ζ = kd / (2√kp)).
         self.declare_parameter('kp_rot',               5.0)
         self.declare_parameter('kd_rot',               6.0)
-        # High-rate CSV logging: output directory + measured-effort source topic.
-        # Was hardcoded to /ros2_ws/src/... — correct in this container and
-        # wrong everywhere else. resolve_log_dir() finds the same directory by
-        # locating the package source, and falls back to $HOME when there is
-        # none (an installed-only deployment).
+        # High-rate CSV logging: output directory (resolve_log_dir: the package source, else $HOME) and measured-effort
+        # source topic.
         self.declare_parameter('log_dir', resolve_log_dir())
         self.declare_parameter('joint_effort_topic', '/NS_1/joint_states')
+        self.declare_parameter('csv_log',            True)    # high-rate CSV (human_logging records the run too)
 
         # ── Robustness / stability parameters (control-theoretic review) ──
         # Bounded reference integrator: couple q_d/dq_d to the measured state
@@ -193,18 +158,8 @@ class PentagonQddotCommander(Node):
         # Two-level anti-windup on Cartesian error: soft → blend, hard → snap.
         self.declare_parameter('soft_reset_thr',   0.02)
         self.declare_parameter('hard_reset_thr',   0.05)
-        # [m] Obstacle gap below which a large Cartesian error is EXPECTED
-        # rather than a fault, so the anti-windup blends instead of snapping.
-        #
-        # It used to be governor_d_full * 4.0 = 0.20 m, which is simply the
-        # wrong number: the CBF's barrier engages at
-        # d_safe + h_unc + (k1/k0)*|hdot| — 0.23 m on hardware at a 0.12 m/s
-        # approach — and with its zone ladder on, the outermost rung opens at
-        # 0.30 m. That left a band where the filter was steering hard while
-        # this node logged "no obstacle nearby" and treated the resulting error
-        # as windup. Must stay >= the CBF's outer rung, zone_r_notice * d_safe
-        # in fr3_control.yaml (0.30 m at d_safe=0.20); raise it if d_safe goes
-        # above that.
+        # [m] obstacle gap below which a large Cartesian error is EXPECTED (the anti-windup blends instead of snapping).
+        # Must stay >= the CBF's outermost engagement (zone_r_notice * d_safe in fr3_control.yaml).
         self.declare_parameter('avoid_near_m',     0.30)
         self.declare_parameter('soft_reset_alpha', 0.95)
         # Null-space secondary task: posture regulation toward the start pose.
@@ -215,26 +170,11 @@ class PentagonQddotCommander(Node):
         self.declare_parameter('lambda_sq_max',    5e-2)
         self.declare_parameter('manip_thr',        0.05)
         # Reference sanity limits: keep integrated references physical.
-        # ── Obstacle-driven phase governor ──────────────────────────────
-        # Scales the phase rate by how close the nearest obstacle is, read from
-        # cbf_status data[4]. NOT from the tracking error: an error-driven
-        # governor deadlocks (CBF blocks -> error grows -> phase freezes ->
-        # reference parked on the blocked pose -> CBF keeps blocking, stable at
-        # zero motion — that is why the old feasibility_beta governor was
-        # reverted in 4d4d450). Distance is self-releasing: as the CBF pushes
-        # the arm clear, d grows and the phase resumes on its own.
-        #
-        # Above governor_r_full * d_safe the trajectory runs at full speed and
-        # the CBF handles avoidance on its own. Only below that does the path
-        # itself slow down. RATIOS of the CBF's d_safe, read from the same
-        # fr3_control.yaml the filter loads, so lowering d_safe lets the path
-        # run closer too. 0.25 / 0.10 give the old 0.05 / 0.02 m at d_safe=0.20.
-        #
-        # The radii are TUNABLES and live in fr3_control.yaml's params: block —
-        # see the measurement there for why they went from 0.25 / 0.10
-        # (thresholds of 3.75 cm and 1.5 cm, which a real obstacle never
-        # reaches, so the governor never fired at all) to 1.5 / 0.8. The values
-        # below are only the fallback for a config that does not carry them.
+        # Obstacle-driven phase governor: scales the phase rate by the nearest obstacle distance (cbf_status data[4]),
+        # never by tracking error (an error-driven governor deadlocks: CBF blocks -> error grows -> phase freezes ->
+        # reference parked on the blocked pose). Distance releases itself as the CBF pushes the arm clear. Full speed
+        # above governor_r_full * d_safe, down to governor_sigma_min at governor_r_stop * d_safe; the radii live in
+        # fr3_control.yaml (these are fallbacks).
         self.declare_parameter('governor_enabled',   True)
         self.declare_parameter('governor_r_full',
                                float(_params.get('governor_r_full', 0.25)))
@@ -242,29 +182,45 @@ class PentagonQddotCommander(Node):
                                float(_params.get('governor_r_stop', 0.10)))
         self.declare_parameter('governor_sigma_min', 0.05)  # never exactly 0
         self.declare_parameter('governor_timeout',   0.5)   # [s] stale -> sigma=1
-        self.declare_parameter('cbf_status_topic',   '/NS_1/cbf_status')
-        # ── ISO layer: the independent monitor's stop ────────────────────
-        # While iso_safety_monitor has a stop latched the commander publishes
-        # q̈_nom = 0 and HOLDS THE PHASE. Holding the phase is the half that
-        # matters: a stopped arm whose reference keeps running comes back to
-        # a path position it never reached, and the catch-up command after a
-        # reset is exactly the 'enormous command to rejoin the path' that
-        # cart_err_max exists to bound. Zero is safe HERE (unlike in the
-        # filter, where q̈ = 0 means 'hold this velocity'): the filter is
-        # braking on the same signal, and its braking command overrides this
-        # one anyway.
+        self.declare_parameter('cbf_status_topic',   _topics.get('cbf_status', '/NS_1/cbf_status'))
+        # ISO layer: while iso_safety_monitor has a stop latched, publish q̈_nom = 0 and HOLD THE PHASE (a reference
+        # that keeps running returns the arm to a path point it never reached). Zero is fine here: the filter brakes on
+        # the same signal and overrides this command.
         self.declare_parameter('iso_safety_topic',   '/NS_1/iso_safety')
+        # std_msgs/Bool, latched (the voice's "stop"): true = the phase rate ramps to 0 over pause_ramp_s (the
+        # reference stops where it is, the PD holds the arm there), false = it ramps back (on the KUKA the velocity
+        # bridge did this for every task; on the FR3 the task nodes do: pick_place has it too)
+        self.declare_parameter('pause_topic',        '/robot_pause')
+        self.declare_parameter('pause_ramp_s',       0.5)
 
-        # [m] Cap on the Cartesian error fed to the PD. The task law is
-        # xddot = a_d + Kp*e + Kd*edot, so Kp*e grows without bound as the CBF
-        # pushes the arm off the path: after a large deviation the RETURN
-        # command is enormous, J-pinv maps it onto the joints, the per-joint
-        # clip at qddot_max (17 on the wrist) does not contain it, and the
-        # controller integrates it straight into a velocity violation.
-        # Saturating the error direction-preserving makes the return a
-        # CONSTANT-strength pull: the arm comes back at a normal rate no matter
-        # how far it went. 0 disables the cap.
+        # [m] cap on the Cartesian error fed to the PD (direction preserved): the return pull is constant-strength
+        # however far the CBF pushed the arm, instead of a command that saturates the joints. 0 disables.
         self.declare_parameter('cart_err_max',     0.08)
+        # [rad] clamp on the orientation error, as pick_place_qddot_commander (0 = none)
+        self.declare_parameter('rot_err_max',      0.0)
+        # Stops brake (q̈ = -brake_gain·q̇) and the task can run as reference only
+        self.declare_parameter('brake_gain',            3.0)   # [1/s]
+        self.declare_parameter('joint_state_timeout_s', 0.1)   # [s] older -> brake
+        self.declare_parameter('reference_only',        False)
+        self.declare_parameter('task_phase_topic',      '/task/phase')
+        self.declare_parameter('task_cycle_topic',      '/task/cycle')
+        self.declare_parameter('task_reference_topic',  '/task/reference')
+        self.declare_parameter('task_clock_topic',      '/task/clock')
+        self.declare_parameter('task_trajectory_topic', '/task/trajectory')
+        self.declare_parameter('preview_points',        20)
+        self.declare_parameter('preview_step_s',        0.05)
+        # Tool orientation along the loop. fixed = the start one (TCP down) all along;
+        # min_tilt = the least rotation from it that keeps every joint orientation_margin_deg inside the
+        # CBF's ranges (utils/orientation_profile.py), computed at start from orientation_q_ref
+        self.declare_parameter('orientation_mode',       'fixed')
+        self.declare_parameter('orientation_margin_deg', 5.0)
+        # min_tilt: Gaussian smoothing of the profile [samples of orientation_samples], 0 = off
+        # (utils/orientation_profile.smooth_rotvecs)
+        self.declare_parameter('orientation_smooth', 0.0)
+        self.declare_parameter('orientation_samples',    48)
+        self.declare_parameter('orientation_q_ref',      [0.0, -0.7854, 0.0, -2.3562, 0.0, 1.5708, 0.7854])
+        # [m] the whole path this much higher than center_xyz (launch task_z_offset)
+        self.declare_parameter('z_offset',               0.0)
 
         self.declare_parameter('q_des_max_error',  0.5)   # rad, |q_d − q|
         self.declare_parameter('dq_des_max',       2.0)   # rad/s
@@ -272,24 +228,10 @@ class PentagonQddotCommander(Node):
         # lightly smoothed):  dq_filt += alpha·(dq_meas − dq_filt).
         self.declare_parameter('dq_filter_alpha',  0.2)
 
-        # ── Sequential Joint Isolation Test (TEMPORARY diagnostic) ────────
-        # When isolation_test=True the Cartesian pentagon/circle trajectory is
-        # bypassed: each arm joint in turn performs a single-joint sinusoid for
-        # isolation_seg_s seconds while every OTHER joint is held at its home
-        # value with strictly zero velocity/acceleration.  The sequence runs
-        # joint1→joint7 (indices 0→6), then the node stops.  Purpose: confirm
-        # from the CSV that a commanded joint index actually moves the matching
-        # physical joint (diagnoses cross-mapping / unresponsive joints 6 & 7).
-        #
-        # Profile = raised-cosine bump (C¹, zero velocity at every window edge):
-        #   q   = q_home + 0.5·A·(1 − cos(ω·τ))
-        #   q̇  =          0.5·A·ω·sin(ω·τ)
-        #   q̈  =          0.5·A·ω²·cos(ω·τ)
-        # with ω = 2π·isolation_freq_hz.  At 1 Hz the active joint runs exactly
-        # 2 smooth out-and-back cycles per 2 s window.  A vigorous A=0.4 rad
-        # (~23°) makes the motion physically unmistakable.  An isolation-only
-        # joint-space PD (isolation_kp / isolation_kd) is added on top of the
-        # feedforward q̈ to overcome FR3 wrist static friction.
+        # Sequential joint isolation test (diagnostic): the Cartesian task is bypassed and each joint in turn runs a
+        # raised-cosine bump for isolation_seg_s while the others hold home,
+        #   q = q_home + 0.5·A·(1 − cos ωτ),  q̇ = 0.5·A·ω·sin ωτ,  q̈ = 0.5·A·ω²·cos ωτ,  ω = 2π·isolation_freq_hz,
+        # plus a joint PD (isolation_kp / isolation_kd) against static friction. Checks the joint mapping in the CSV.
         self.declare_parameter('isolation_test',    False)
         self.declare_parameter('isolation_amp',     0.4)   # rad, bump amplitude
         self.declare_parameter('isolation_seg_s',   2.0)   # s dedicated to each joint
@@ -297,12 +239,9 @@ class PentagonQddotCommander(Node):
         self.declare_parameter('isolation_kp',      40.0)  # joint-space P gain
         self.declare_parameter('isolation_kd',      12.0)  # joint-space D gain
 
-        # ── Singularity recovery ──────────────────────────────────────────
-        # Stuck in a singularity (σ_min(J) < sigma_thr and a task error >
-        # err_thr that has not improved by progress_eps for stall_s) → joint-space quintic back to
-        # q_home, hold settle_s, then the task restarts by itself (see
-        # utils/singularity_recovery.py). The Cartesian loop cannot leave a
-        # singularity; a joint-space move has no Jacobian to invert.
+        # Singularity recovery: stuck in a singularity (σ_min(J) < sigma_thr with a task error > err_thr not improving
+        # by progress_eps for stall_s) → joint-space quintic back to q_home, hold settle_s, then the task restarts
+        # (utils/singularity_recovery.py). The Cartesian loop cannot leave a singularity.
         self.declare_parameter('singularity_recovery_enabled', True)
         self.declare_parameter('recovery_sigma_thr',  0.07)  # σ_min of the 6x7 J
         self.declare_parameter('recovery_progress_eps', 0.05)  # [m] "improving"
@@ -355,16 +294,22 @@ class PentagonQddotCommander(Node):
         self._lambda_sq_max   = float(self.get_parameter('lambda_sq_max').value)
         self._manip_thr       = float(self.get_parameter('manip_thr').value)
         self.gov_on      = bool(self.get_parameter('governor_enabled').value)
-        d_safe = float(load_package_yaml(
-            'franka_experiments', 'config/fr3_control.yaml')['params']['d_safe'])
+        d_safe = float(_params['d_safe'])
         self.gov_d_full  = float(self.get_parameter('governor_r_full').value) * d_safe
         self.gov_d_stop  = float(self.get_parameter('governor_r_stop').value) * d_safe
         self.get_logger().info(
             f'governor: full speed above {self.gov_d_full:.3f} m, floor below '
-            f'{self.gov_d_stop:.3f} m (x d_safe={d_safe} m)')
+            f'{self.gov_d_stop:.3f} m (x d_safe={d_safe} m)'
+            f'{"" if self.gov_on else " -- DISABLED (governor_enabled false)"}')
         self.gov_s_min   = float(self.get_parameter('governor_sigma_min').value)
         self.gov_timeout = float(self.get_parameter('governor_timeout').value)
         self.cart_err_max = float(self.get_parameter('cart_err_max').value)
+        self.rot_err_max  = float(self.get_parameter('rot_err_max').value)
+        self.brake_gain   = float(self.get_parameter('brake_gain').value)
+        self.js_timeout_s = float(self.get_parameter('joint_state_timeout_s').value)
+        self.reference_only = bool(self.get_parameter('reference_only').value)
+        self.preview_points = int(self.get_parameter('preview_points').value)
+        self.preview_step_s = float(self.get_parameter('preview_step_s').value)
         # (d_obs_min, monotonic stamp) from cbf_status; +inf = nothing in range.
         self._cbf_dmin   = float('inf')
         self._cbf_stamp  = 0.0
@@ -372,6 +317,8 @@ class PentagonQddotCommander(Node):
         self._gov_slow_since = None
         # ISO monitor latch, and the edge detector for its two log lines.
         self._iso_stop   = False
+        self._paused = False
+        self._pause_scale = 1.0
         self._iso_was    = False
         self._diag_cart_err  = 0.0
 
@@ -384,7 +331,9 @@ class PentagonQddotCommander(Node):
         self.iso_freq_hz      = float(self.get_parameter('isolation_freq_hz').value)
         self.iso_kp           = float(self.get_parameter('isolation_kp').value)
         self.iso_kd           = float(self.get_parameter('isolation_kd').value)
-        self._rec_on = bool(self.get_parameter('singularity_recovery_enabled').value)
+        # reference_only: the MPC owns the arm, a joint-space return cannot be commanded from here
+        self._rec_on = (bool(self.get_parameter('singularity_recovery_enabled').value)
+                        and not self.reference_only)
         self._rec_kp = float(self.get_parameter('recovery_kp').value)
         self._rec_kd = float(self.get_parameter('recovery_kd').value)
         _g = lambda n: float(self.get_parameter(n).value)
@@ -434,15 +383,12 @@ class PentagonQddotCommander(Node):
 
         self._arm_v_ids = [self.pin_model.joints[p].idx_v for p in self._pin_joint_ids]
 
-        # ── Geometric path (pure geometry, immutable) ─────────────────────
-        # Phase-parametrised cyclic path selected by path_type.  'circle' and
-        # 'lissajous' compute their derivatives analytically (C∞, smooth/constant
-        # curvature → the feedforward acceleration a_d never jumps).  'pentagon'
-        # is corner-blended C¹ only: a_d steps at the 10 line↔blend junctions per
-        # loop, which makes the robot jerk — kept for legacy, not recommended.
-        # The runtime approach lead-in + composite path are built in
-        # _start_trajectory() once the current EE position is known.
-        center_arr = np.array(center_xyz)
+        # Geometric path selected by path_type: 'circle' and 'lissajous' have analytic derivatives (a_d never jumps);
+        # 'pentagon' is corner-blended C¹ only (a_d steps at the junctions: jerky, legacy). The lead-in and the
+        # composite path are built in _start_trajectory() once the EE position is known.
+        center_arr = np.array(center_xyz, dtype=np.float64)
+        center_arr[2] += float(self.get_parameter('z_offset').value)
+        self._phase_name = 'CIRCLE' if path_type not in ('pentagon', 'lissajous') else path_type.upper()
         self.traj = None
         if path_type == 'pentagon':
             self.traj = PentagonTrajectory(
@@ -467,6 +413,13 @@ class PentagonQddotCommander(Node):
             )
         # Start point = curve entry P(0) (continuous approach→curve seam).
         self._start_xyz = self._cycle_path.position(0.0).copy()
+        self.get_logger().info(
+            f'{path_type}: centre [{vec_to_str(center_arr, ".3f")}] radius {radius:.3f} m, '
+            f'plane {plane}, {self.cycle_time:.1f} s per loop')
+        self._orient_profile = None
+        self._R_start = np.eye(3)
+        if str(self.get_parameter('orientation_mode').value).lower() == 'min_tilt':
+            self._build_orientation_profile()
 
         # Phase variable + path/timing, assembled in _start_trajectory()
         self._path: Optional[CompositePath] = None
@@ -501,7 +454,7 @@ class PentagonQddotCommander(Node):
         self._orient_ok      = False
 
         # ── Null-space posture control (Change 3) ─────────────────────────
-        self._I7             = np.eye(NUM_JOINTS)
+        self._I7             = np.eye(NUM_JOINTS)   # (the name of the FR3's 7 joints)
         self._N              = np.zeros((NUM_JOINTS, NUM_JOINTS))   # I − J⁺J
         self._JpinvJ         = np.zeros((NUM_JOINTS, NUM_JOINTS))
         self._qddot_task     = np.zeros(NUM_JOINTS)   # task-space solution
@@ -541,11 +494,8 @@ class PentagonQddotCommander(Node):
         self._q_d            = np.zeros(NUM_JOINTS)
         self._dq_d           = np.zeros(NUM_JOINTS)
 
-        # ── Independent open-loop NOMINAL channel (ideal trajectory) ──────
-        # Mirrors the task + null-space accel law but on its OWN state and a
-        # separate pin_data; pure ∫∫ (no sync / clamp-to-measured / reset), so
-        # it never reads the robot → the trajectory the arm WOULD follow if the
-        # CBF never deviated it.  Seeded at the measured start in _start_trajectory.
+        # Open-loop NOMINAL channel: the same task law on its own state and pin_data, a pure double integral that never
+        # reads the robot: the trajectory the arm WOULD follow without CBF deviations. Seeded in _start_trajectory.
         self._q_nom          = np.zeros(NUM_JOINTS)
         self._dq_nom         = np.zeros(NUM_JOINTS)
         self._qddot_nom      = np.zeros(NUM_JOINTS)
@@ -605,6 +555,12 @@ class PentagonQddotCommander(Node):
         self._out_msg.data   = [0.0] * NUM_JOINTS
         self._zero_msg       = Float64MultiArray()
         self._zero_msg.data  = [0.0] * NUM_JOINTS
+        # braking q̈ = -brake_gain·(q̇ + ∫q̈ published since the last joint state)
+        self._brake_out      = np.zeros(NUM_JOINTS)
+        self._qdot_drift     = np.zeros(NUM_JOINTS)
+        self._seen_js_ns     = -1
+        self._last_phase     = None
+        self._last_cycle     = -1
 
         # ── Joint state double buffer ─────────────────────────────────────
         self._js_lock  = threading.Lock()
@@ -616,14 +572,10 @@ class PentagonQddotCommander(Node):
         self._js_read  = self._js_b
         self._js_stamp = self.get_clock().now()
         self._js_imap: Optional[List[int]] = None
+        self._js_names: List[str] = []
 
-        # AUTO -> joint_states_fast (the joint_state_broadcaster's own 1 kHz
-        # output), like cbf_safety_filter and qddot_to_torque. joint_states is
-        # the 30 Hz Python republisher: measured 2026-10-07, 70 % of this
-        # node's 100 Hz ticks saw the SAME q as the tick before, so the
-        # Cartesian PD differentiated a staircase (30 Hz line in ez, ~2 Hz
-        # wobble in q̈_nom). depth=1: the callback only caches, always take
-        # the latest sample.
+        # AUTO -> joint_states_fast, like cbf_safety_filter and qddot_to_torque (a slow republisher made the Cartesian PD
+        # differentiate a staircase). depth=1: the callback only caches the latest sample.
         js_topic = js_topic_param
         if js_topic == AUTO_SENTINEL:
             js_topic = _topics.get('joint_states_fast')
@@ -631,7 +583,9 @@ class PentagonQddotCommander(Node):
                 ns = get_namespace_from_config()
                 js_topic = f'/{ns}/joint_states' if ns else '/joint_states'
 
-        self._js_sub = self.create_subscription(JointState, js_topic, self._js_cb, 1)
+        js_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                            history=HistoryPolicy.KEEP_LAST)
+        self._js_sub = self.create_subscription(JointState, js_topic, self._js_cb, js_qos)
         self._cbf_sub = self.create_subscription(
             Float64MultiArray,
             str(self.get_parameter('cbf_status_topic').value),
@@ -662,16 +616,45 @@ class PentagonQddotCommander(Node):
                 f'ee_track_frame={ee_frame!r} but the commander computes in '
                 f'plane_frame={plane_frame!r} — the EE trace will be drawn in '
                 f'the wrong frame. Set ee_track_frame to {plane_frame!r}.')
+        # The task, as pick_place_qddot_commander publishes it (mpc_commander, human_logging)
+        latched_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                 durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(Bool, str(self.get_parameter('pause_topic').value), self._pause_cb, latched_qos)
+        self._phase_pub = self.create_publisher(
+            String, str(self.get_parameter('task_phase_topic').value), latched_qos)
+        self._cycle_pub = self.create_publisher(
+            UInt32, str(self.get_parameter('task_cycle_topic').value), latched_qos)
+        self._ref_pub   = self.create_publisher(
+            PoseStamped, str(self.get_parameter('task_reference_topic').value), 10)
+        self._clock_pub = self.create_publisher(
+            Float64MultiArray, str(self.get_parameter('task_clock_topic').value), 10)
+        self._ref_msg   = PoseStamped()
+        self._ref_msg.header.frame_id = 'fr3_link0'
+        self._clock_msg = Float64MultiArray()
+        self._clock_msg.data = [0.0, 0.0, 0.0]
+        self._traj_pub = None
+        if self.preview_points > 0:
+            self._traj_pub = self.create_publisher(
+                MultiDOFJointTrajectory, str(self.get_parameter('task_trajectory_topic').value), 1)
+            self._traj_msg = make_ee_trajectory_msg(
+                ee_frame_name, self.preview_points, self.preview_step_s)
+        self._prev_p = np.zeros((max(self.preview_points, 1), 3))
+        self._prev_v = np.zeros((max(self.preview_points, 1), 3))
+        self._prev_a = np.zeros((max(self.preview_points, 1), 3))
+
         self.timer    = self.create_timer(self._dt, self._tick)
         self.t0    = self.get_clock().now()
         self._tlog = ThrottledLogger(self.get_logger())
 
         # High-rate CSV logger (opened once; closed on node destruction)
-        self._init_logger(effort_topic)
+        self._log_file = None
+        self._csv_writer = None
+        if bool(self.get_parameter('csv_log').value):
+            self._init_logger(effort_topic)
 
         self.get_logger().info(
-            f'pentagon_qddot_commander\n'
-            f'  topic    : {qddot_topic}\n'
+            f'pentagon_qddot_commander (task:=circular, path {path_type})\n'
+            f'  topic    : {qddot_topic}{"  (reference only: not published)" if self.reference_only else ""}\n'
             f'  js_topic : {js_topic}\n'
             f'  center   : {center_xyz}  r={radius} m  plane={plane}\n'
             f'  start_xyz: {self._start_xyz.tolist()}\n'
@@ -682,11 +665,13 @@ class PentagonQddotCommander(Node):
     # ── Joint state callback ──────────────────────────────────────────────
 
     def _js_cb(self, msg: JointState) -> None:
-        if self._js_imap is None:
+        if self._js_imap is None or self._js_names != msg.name:
             try:
                 self._js_imap = [msg.name.index(jn) for jn in FR3_JOINT_NAMES]
             except ValueError:
+                self._js_imap = None
                 return
+            self._js_names = list(msg.name)
         if len(msg.position) <= max(self._js_imap):
             return
         buf = self._js_write
@@ -723,53 +708,104 @@ class PentagonQddotCommander(Node):
             return
         self._stopping = True
         self._stop_end = time.monotonic() + dur
-        self.get_logger().info(f'Stopping: zero qddot for {dur} s')
+        self.get_logger().info(f'Stopping: braking for {dur} s')
+
+    def _publish_qddot(self, qddot, dt: float) -> None:
+        """Publish q̈ unless reference_only, and keep track of what the controller integrates."""
+        if self.reference_only:
+            return
+        for i in range(NUM_JOINTS):
+            self._out_msg.data[i] = float(qddot[i])
+        self.pub.publish(self._out_msg)
+        self._qdot_drift += np.asarray(qddot) * dt
+
+    def _publish_brake(self, js: dict, dt: float) -> None:
+        """q̈ = -brake_gain·q̇, uniformly scaled into the q̈ limits (as pick_place). q̈ = 0 holds the velocity (the arm
+        coasts); q̇ = the last measured velocity plus every q̈ published since.
+        """
+        np.add(js['qdot'], self._qdot_drift, out=self._brake_out)
+        self._brake_out *= -self.brake_gain
+        peak = float(np.max(np.abs(self._brake_out) / self.qddot_max))
+        if peak > 1.0:
+            self._brake_out /= peak
+        self._publish_qddot(self._brake_out, dt)
+
+    def _publish_task(self, s: float, s_dot: float, p_d, ee_err: float) -> None:
+        """Phase / cycle (on change), reference, clock [s, rate, e] and preview."""
+        approach = s < self._approach_span
+        phase = 'APPROACH' if approach else self._phase_name
+        cycle = 0 if approach else int(math.floor(s - self._approach_span))
+        if phase != self._last_phase:
+            self._last_phase = phase
+            self._phase_pub.publish(String(data=phase))
+        if cycle != self._last_cycle:
+            self._last_cycle = cycle
+            self._cycle_pub.publish(UInt32(data=max(cycle, 0)))
+        stamp = self.get_clock().now().to_msg()
+        self._ref_msg.header.stamp = stamp
+        self._ref_msg.pose.position.x = float(p_d[0])
+        self._ref_msg.pose.position.y = float(p_d[1])
+        self._ref_msg.pose.position.z = float(p_d[2])
+        if self._orient_profile is not None:
+            qr = pin.Quaternion(self._R_des)
+            o = self._ref_msg.pose.orientation
+            o.x, o.y, o.z, o.w = float(qr.x), float(qr.y), float(qr.z), float(qr.w)
+        self._ref_pub.publish(self._ref_msg)
+        # data[1]: the rate relative to the nominal one (1 = 1/cycle_time), as pick_place's s_dot
+        self._clock_msg.data[0] = float(s)
+        self._clock_msg.data[1] = float(s_dot * self.cycle_time)
+        self._clock_msg.data[2] = float(ee_err)
+        self._clock_pub.publish(self._clock_msg)
+        if self._traj_pub is not None:
+            # The path every preview_step_s from now at the current phase rate (s_ddot = 0)
+            for j in range(self.preview_points):
+                s_j = s + j * self.preview_step_s * s_dot
+                self._prev_p[j] = self._path.position(s_j)
+                self._prev_v[j] = self._path.velocity(s_j, s_dot)
+                self._prev_a[j] = self._path.acceleration(s_j, s_dot, 0.0)
+            fill_ee_trajectory_msg(self._traj_msg, stamp, self._prev_p, self._prev_v, self._prev_a)
+            if self._orient_profile is not None:
+                # min_tilt: the orientation of every preview point (the MPC slerps between them)
+                for j, point in enumerate(self._traj_msg.points[:self.preview_points]):
+                    s_j = s + j * self.preview_step_s * s_dot
+                    qj = pin.Quaternion(self._orientation_reference(s_j, s_dot, 0.0)[0])
+                    r = point.transforms[0].rotation
+                    r.x, r.y, r.z, r.w = float(qj.x), float(qj.y), float(qj.z), float(qj.w)
+            self._traj_pub.publish(self._traj_msg)
+
+    def _set_reference_orientation(self, R) -> None:
+        """The held orientation in the reference and in every preview point."""
+        q_ref = pin.Quaternion(np.asarray(R))
+        quat = (float(q_ref.x), float(q_ref.y), float(q_ref.z), float(q_ref.w))
+        o = self._ref_msg.pose.orientation
+        o.x, o.y, o.z, o.w = quat
+        if self._traj_pub is not None:
+            for point in self._traj_msg.points:
+                r = point.transforms[0].rotation
+                r.x, r.y, r.z, r.w = quat
 
     # ── Main tick ────────────────────────────────────────────────────────
 
     def _cbf_status_cb(self, msg) -> None:
-        """cbf_status -> nearest obstacle distance for the phase governor.
-
-        data[4] is the closest OBSTACLE surface gap in metres (+inf when nothing
-        is in range). Older filters publish only 4 elements; treat that as "no
-        information" and leave the governor open rather than crawling forever.
+        """cbf_status -> nearest obstacle distance for the phase governor: data[4], the closest OBSTACLE surface gap [m]
+        (+inf when nothing is in range). Fewer elements = no information: the governor stays open.
         """
         if len(msg.data) >= 5:
             self._cbf_dmin  = float(msg.data[4])
             self._cbf_stamp = time.monotonic()
 
     def _iso_safety_cb(self, msg) -> None:
-        """iso_safety data[0] — the independent SSM monitor's stop latch.
-
-        A topic that is absent (monitor off, or not built) leaves this False
-        forever, which is the pre-ISO behaviour exactly. The commander does NOT
-        fail closed on a missing monitor: cbf_safety_filter already does, one
-        node downstream, and it is the node that owns the torque.
+        """iso_safety data[0], the SSM monitor's stop latch. Absent topic = False (the commander does not fail closed;
+        cbf_safety_filter, which owns the command, does).
         """
         if len(msg.data) >= 1:
             self._iso_stop = float(msg.data[0]) >= 1.0
 
     def _governor_sigma(self, now_mono: float) -> float:
-        """Phase-rate scale in [sigma_min, 1] from the nearest obstacle distance.
-
-        1 above ``governor_r_full * d_safe`` (trajectory at full speed; the CBF
-        alone handles avoidance), ramping down to ``governor_sigma_min`` at
-        ``governor_r_stop * d_safe``.
-
-        Driven by DISTANCE, never by tracking error. An error-driven governor has
-        a stable fixed point at zero motion: the CBF blocks, the error grows, the
-        phase freezes, the reference parks on the blocked pose, the CBF keeps
-        blocking. That is the deadlock that got the previous feasibility_beta
-        governor reverted in 4d4d450. Distance is self-releasing — as the CBF
-        pushes the arm clear, d grows and the phase resumes on its own.
-
-        The floor is deliberately non-zero for the same reason: a phase that can
-        reach exactly zero can be parked forever. With a floor the reference
-        always creeps, so a fixed obstacle sitting on the path gets walked past
-        rather than deadlocked against.
-
-        *now_mono* must be a time.monotonic() reading — the same clock
-        _cbf_status_cb stamps with.
+        """Phase-rate scale in [sigma_min, 1]: 1 above ``governor_r_full * d_safe``, down to ``governor_sigma_min`` at
+        ``governor_r_stop * d_safe``. Driven by DISTANCE, never by tracking error (an error-driven governor has a stable
+        fixed point at zero motion). The floor is non-zero so a fixed obstacle on the path is walked past, not
+        deadlocked against. *now_mono* is a time.monotonic() reading (the clock _cbf_status_cb stamps with).
         """
         if not self.gov_on:
             return 1.0
@@ -784,14 +820,20 @@ class PentagonQddotCommander(Node):
         return self.gov_s_min + (1.0 - self.gov_s_min) * f
 
     def _tick(self):
+        now_stamp = self.get_clock().now()
+        with self._js_lock:
+            js_now = self._js_read
+        if self._js_stamp.nanoseconds != self._seen_js_ns:
+            # A new measurement already contains every q̈ published before it
+            self._seen_js_ns = self._js_stamp.nanoseconds
+            self._qdot_drift[:] = 0.0
         if self._stopping:
-            self.pub.publish(self._zero_msg)
+            self._publish_brake(js_now, self._dt)
             if time.monotonic() >= self._stop_end:
                 self.timer.cancel()
                 self.done = True
             return
 
-        now_stamp = self.get_clock().now()
         t = (now_stamp - self.t0).nanoseconds * 1e-9
 
         # Measure actual elapsed time to compensate Python timer jitter.
@@ -807,7 +849,7 @@ class PentagonQddotCommander(Node):
         # Warm-up: publish zeros until a valid joint state arrives, then build
         # the phase-driven path/timing rooted at the current EE position.
         if not self._running:
-            self.pub.publish(self._zero_msg)
+            self._publish_brake(js_now, actual_dt)
             if t >= self.warmup_s:
                 with self._js_lock:
                     js = self._js_read
@@ -821,11 +863,11 @@ class PentagonQddotCommander(Node):
         with self._js_lock:
             js = self._js_read
         if not js['valid']:
-            self.pub.publish(self._zero_msg)
+            self._publish_brake(js, actual_dt)
             return
         age = (self.get_clock().now() - self._js_stamp).nanoseconds * 1e-9
-        if age > 0.1:
-            self.pub.publish(self._zero_msg)
+        if age > self.js_timeout_s:
+            self._publish_brake(js, actual_dt)
             if self._tlog.due(t):
                 self.get_logger().warn(f'JS stale {age:.3f}s')
             return
@@ -876,42 +918,34 @@ class PentagonQddotCommander(Node):
         if not self._orient_ok:
             np.copyto(self._R_des, R_cur)
             self._orient_ok = True
-        # Errore di orientamento = so3_log(R_des @ R_cur.T), espresso in WORLD
-        # (coerente con J_arm[3:] in LOCAL_WORLD_ALIGNED) e con segno "des − cur"
-        # (coerente con l'errore di posizione p_d − p_ee). Calcolato come
-        # −R_des @ so3_log(R_des.T @ R_cur), riusando il buffer R_err già qui.
-        # so3_log NON degenera per disallineamenti grandi (vedi kinematics.py):
-        # la vecchia ½·vee(R_err−R_errᵀ) era in frame body, segno opposto, e con
-        # norma sin(angle) non monotona → invertiva il gradiente del PD >90°.
+        # Orientation error = so3_log(R_des @ R_cur.T), in WORLD (as J_arm[3:] in LOCAL_WORLD_ALIGNED) with the
+        # sign "des − cur" (as the position error p_d − p_ee), computed as −R_des @ so3_log(R_des.T @ R_cur).
+        # so3_log does not degenerate for large misalignments; ½·vee(R_err−R_errᵀ) has a non-monotonic
+        # sin(angle) norm that inverts the PD gradient beyond 90°.
         np.dot(self._R_des.T, R_cur, out=self._R_err)
         np.dot(self._R_des, so3_log(self._R_err), out=self._e_rot)
         np.negative(self._e_rot, out=self._e_rot)
+        # Clamp, as pick_place (rot_err_max): a tilt is pulled back as if at most that
+        rot = float(np.linalg.norm(self._e_rot))
+        if self.rot_err_max > 0.0 and rot > self.rot_err_max:
+            self._e_rot *= self.rot_err_max / rot
 
-        # ── TEMPORARY: Sequential Joint Isolation Test ────────────────────────
-        # Bypass the whole Cartesian task-space trajectory + nominal integrator
-        # and instead drive one joint at a time with a joint-space sinusoid.
-        # _p_ee / dq_filt / computeAllTerms are already done above, so the CSV
-        # (incl. the genuine measured q/dq and tau_des) stays fully populated.
+        # Joint isolation test (diagnostic): bypass the Cartesian task; the CSV still gets the measured q/dq and tau_des.
         if self.isolation_test:
             self._tick_isolation(t, js, qdot)
             return
 
-        # Unified timing law + geometric path — no APPROACH/TRACK branching.
-        #   s, s_dot, s_ddot = timing.step(dt)
-        #   p_d = P(s) ; v_d = P'(s)·s_dot ; a_d = P''(s)·s_dot² + P'(s)·s_ddot
-        # Phase governor: advance the phase by a SCALED dt, so the reference
-        # itself slows near an obstacle instead of running away from a robot the
-        # CBF is holding back. Scaling dt (not s_dot afterwards) keeps the
-        # timing law's own soft-start and its s_ddot consistent.
+        # Timing law + path. The phase governor advances the phase by a SCALED dt, so the reference slows near an
+        # obstacle instead of running away from an arm the CBF holds back (scaling dt keeps the soft start consistent).
         self._gov_sigma = self._governor_sigma(time.monotonic())
+        # Operator pause: the phase rate ramps to 0 / back to 1 over pause_ramp_s, on top of the governor
+        ramp = actual_dt / max(float(self.get_parameter('pause_ramp_s').value), 1e-3)
+        self._pause_scale = float(np.clip(self._pause_scale + (-ramp if self._paused else ramp), 0.0, 1.0))
+        self._gov_sigma *= self._pause_scale
         if self._rec_on and not self._iso_stop and self._tick_recovery(t, js, qdot):
             return
         if self._iso_stop:
-            # Hard zero, BELOW the governor_sigma_min floor. That floor exists
-            # so a fixed obstacle on the path gets walked past instead of
-            # deadlocked against; an ISO stop is the opposite situation — the
-            # bound was crossed and creeping is the one thing that must not
-            # happen — so it is bypassed here and only here.
+            # Hard zero, below the governor floor: after an ISO stop creeping is exactly what must not happen.
             self._gov_sigma = 0.0
             if not self._iso_was:
                 self._iso_was = True
@@ -920,7 +954,7 @@ class PentagonQddotCommander(Node):
                     'with /NS_1/safety_reset once the condition is gone; the '
                     'reference resumes through the soft-reset blend, so it '
                     'does not step.')
-            self.pub.publish(self._zero_msg)
+            self._publish_brake(js, actual_dt)
             return
         if self._iso_was:
             self._iso_was = False
@@ -942,17 +976,21 @@ class PentagonQddotCommander(Node):
         p_d = self._path.position(s)
         v_d = self._path.velocity(s, s_dot)
         a_d = self._path.acceleration(s, s_dot, s_ddot)
+        w_d = a_w = None
+        if self._orient_profile is not None:
+            # min_tilt: the orientation reference moves with the phase (error recomputed on it)
+            R_d, w_d, a_w = self._orientation_reference(s, s_dot, s_ddot)
+            np.copyto(self._R_des, R_d)
+            np.dot(self._R_des.T, oMee.rotation, out=self._R_err)
+            np.dot(self._R_des, so3_log(self._R_err), out=self._e_rot)
+            np.negative(self._e_rot, out=self._e_rot)
+            rot = float(np.linalg.norm(self._e_rot))
+            if self.rot_err_max > 0.0 and rot > self.rot_err_max:
+                self._e_rot *= self.rot_err_max / rot
 
         # 6D error
         np.subtract(p_d, self._p_ee, out=self._tmp3)
-        # Direction-preserving saturation. The task law below is
-        # xddot = a_d + Kp*e + Kd*edot, so an unbounded e makes the RETURN
-        # command scale with how far the CBF pushed the arm — exactly the
-        # "enormous command to rejoin the path" that saturates joint velocity
-        # and trips the firmware. Capping |e| turns the return into a
-        # constant-strength pull: same normal rate whether the deviation was
-        # 6 cm or 60. The direction is untouched, so the arm still heads back to
-        # the right place, just never harder than Kp * cart_err_max.
+        # Direction-preserving saturation of e: the return pull is at most Kp * cart_err_max whatever the deviation.
         self._diag_cart_err = float(np.linalg.norm(self._tmp3))
         if self.cart_err_max > 0.0 and self._diag_cart_err > self.cart_err_max:
             self._tmp3 *= (self.cart_err_max / self._diag_cart_err)
@@ -963,6 +1001,8 @@ class PentagonQddotCommander(Node):
         np.dot(self._J_arm, qdot, out=self._edot6)
         np.subtract(v_d, self._edot6[:3], out=self._edot6[:3])
         np.negative(self._edot6[3:], out=self._edot6[3:])
+        if w_d is not None:
+            self._edot6[3:] += w_d
 
         # Task-space acceleration: xddot6 = a_d + Kp*e + Kd*edot
         self._xddot6[:3] = a_d
@@ -973,6 +1013,8 @@ class PentagonQddotCommander(Node):
         np.multiply(self.kp_rot, self._e6[3:],    out=self._xddot6[3:])
         np.multiply(self.kd_rot, self._edot6[3:], out=self._tmp3)
         self._xddot6[3:] += self._tmp3
+        if a_w is not None:
+            self._xddot6[3:] += a_w
 
         # Adaptive damped LS with a continuous, non-zero floor (Change 4).
         #   λ² = λ_min + (λ_max − λ_min)·f(w),  f(w)=(1−w/w₀)² for w<w₀ else 0
@@ -1003,7 +1045,7 @@ class PentagonQddotCommander(Node):
         #   qddot_null = −k_null·(q − q_home) − d_null·q̇
         # Projected by N so it leaves the task acceleration untouched while
         # damping redundant internal motion (reduces wrist loading / drift).
-        np.dot(self._J_pinv, self._J_arm, out=self._JpinvJ)     # (7×6)(6×7)=7×7
+        np.dot(self._J_pinv, self._J_arm, out=self._JpinvJ)     # (n×6)(6×n)=n×n
         np.subtract(self._I7, self._JpinvJ, out=self._N)
         np.subtract(js['q'], self._q_home, out=self._qddot_null)
         self._qddot_null *= -self.k_null
@@ -1026,9 +1068,7 @@ class PentagonQddotCommander(Node):
         np.clip(self._q_ddot, -self.qddot_max, self.qddot_max, out=self._q_ddot)
         self._diag_qddot_norm = float(np.linalg.norm(self._q_ddot))
 
-        # ── Bounded reference integration (Change 1) ─────────────────────────
-        # Pure ∫∫qddot drifts indefinitely; couple the reference to the
-        # measured state with first-order sync terms so it stays physical:
+        # Bounded reference integration: couple the reference to the measured state so it stays physical:
         #   dq_d += qddot·dt + k_sync_vel·(q̇ − dq_d)·dt
         #   q_d  += dq_d·dt  + k_sync_pos·(q  − q_d )·dt
         self._dq_d += self._q_ddot * actual_dt
@@ -1050,33 +1090,18 @@ class PentagonQddotCommander(Node):
         self._diag_sync_vel_norm = float(np.linalg.norm(self._sync_vel))
         self._diag_sync_pos_norm = float(np.linalg.norm(self._sync_pos))
 
-        # ── Two-level anti-windup on Cartesian error (Change 2) ──────────────
-        # hard_reset_thr > soft_reset_thr: snap on large error, blend on small.
-        # The TRUE error, not the saturated one fed to the PD: this guard exists
-        # to keep the internal reference (q_d, dq_d) physical, so it must see how
-        # far the arm really is. Using the capped value would blind it exactly
-        # when windup is largest.
+        # Two-level anti-windup on the Cartesian error (hard_reset_thr > soft_reset_thr: snap on large error, blend on
+        # small), on the TRUE (uncapped) error: it keeps the internal reference physical.
         ee_err = self._diag_cart_err
-        # An error this size is EXPECTED while the CBF is steering around
-        # something, and "expected" has to change the ACTION, not just the log
-        # line. It used not to: both branches below snapped q_d and dq_d, and
-        # the only difference was which sentence came out. Since the logger is
-        # throttled to 1 Hz while the reset ran on every 100 Hz tick, a
-        # hardware log showed one "HARD reset" per second and hid the fact that
-        # the reference was being discarded a hundred times a second for six
-        # seconds straight, with the Cartesian error reaching 0.48 m. That is
-        # what made qddot_nom_norm swing between 0.33 and 7.85 rad/s²: the
-        # commander was fighting itself, upstream of any barrier.
-        #
-        # Near an obstacle the anti-windup therefore BLENDS instead of
-        # snapping. Windup is still bounded, and not by this branch: q_d is
-        # already clamped to q ± q_des_max_error and dq_d to ± dq_des_max a few
-        # lines above, so the snap was never the thing keeping the reference
-        # physical — it was only the thing throwing away the path progress the
-        # arm needs in order to come back once the obstacle leaves.
+        # Near an obstacle a large error is EXPECTED: blend instead of snapping (a snap every tick threw away the path
+        # progress and made the commander fight itself; q_d / dq_d are bounded by the clamps above anyway).
+        # reference_only (commander:=mpc): no anti-windup (q_d / dq_d command nothing, and without a CBF no distance
+        # reaches this node, so every MPC dodge read as a windup).
         near = (math.isfinite(self._cbf_dmin)
                 and self._cbf_dmin < self.avoid_near_m)
-        if ee_err > self.hard_reset_thr and not near:
+        if self.reference_only:
+            pass
+        elif ee_err > self.hard_reset_thr and not near:
             np.copyto(self._q_d,  js['q'])          # full synchronisation
             np.copyto(self._dq_d, qdot)
             if self._tlog.due(t):
@@ -1100,17 +1125,19 @@ class PentagonQddotCommander(Node):
                         f'{self.soft_reset_thr} m (blend α={a})')
 
         # ── Publish Float64MultiArray (legacy / CBF filter path) ─────────────
-        for i in range(NUM_JOINTS):
-            self._out_msg.data[i] = float(self._q_ddot[i])
-        self.pub.publish(self._out_msg)
+        self._publish_qddot(self._q_ddot, actual_dt)
 
         # ── Publish JointState setpoint (new C++ interface) ──────────────────
-        self._sp_msg.header.stamp = self.get_clock().now().to_msg()
-        for i in range(NUM_JOINTS):
-            self._sp_msg.position[i] = float(self._q_d[i])
-            self._sp_msg.velocity[i] = float(self._dq_d[i])
-            self._sp_msg.effort[i]   = float(self._q_ddot[i])
-        self._sp_pub.publish(self._sp_msg)
+        if not self.reference_only:
+            self._sp_msg.header.stamp = self.get_clock().now().to_msg()
+            for i in range(NUM_JOINTS):
+                self._sp_msg.position[i] = float(self._q_d[i])
+                self._sp_msg.velocity[i] = float(self._dq_d[i])
+                self._sp_msg.effort[i]   = float(self._q_ddot[i])
+            self._sp_pub.publish(self._sp_msg)
+
+        # ── The task for mpc_commander / human_logging ───────────────────────
+        self._publish_task(s, s_dot, p_d, ee_err)
 
         # ── Publish the EE trace (desired vs measured) ───────────────────────
         self._publish_ee_trace(p_d)
@@ -1140,11 +1167,8 @@ class PentagonQddotCommander(Node):
     # ── Singularity recovery ────────────────────────────────────────────────
 
     def _tick_recovery(self, t: float, js: dict, qdot: np.ndarray) -> bool:
-        """Run the stuck detector; while it owns the arm, publish the joint-space
-        return to ``_q_home``. Returns True when it published (task skipped).
-
-        σ_min is of the plain 6x7 task Jacobian (``_J_arm``) and the error is
-        the true (uncapped) Cartesian one from the previous tick. The command is the same as the isolation test's:
+        """Run the stuck detector; while it owns the arm publish the joint-space return to ``_q_home`` and return True.
+        σ_min of the plain task Jacobian, the true Cartesian error of the previous tick; command
         q̈ = q̈_ff + Kp·(q_d − q) + Kd·(q̇_d − q̇), clamped to ±qddot_max.
         """
         rec = self._recovery
@@ -1181,9 +1205,7 @@ class PentagonQddotCommander(Node):
         np.copyto(self._q_nom, q_d)
         np.copyto(self._dq_nom, dq_d)
 
-        for i in range(NUM_JOINTS):
-            self._out_msg.data[i] = float(self._q_ddot[i])
-        self.pub.publish(self._out_msg)
+        self._publish_qddot(self._q_ddot, self._dt)
         self._sp_msg.header.stamp = self.get_clock().now().to_msg()
         for i in range(NUM_JOINTS):
             self._sp_msg.position[i] = float(q_d[i])
@@ -1207,28 +1229,13 @@ class PentagonQddotCommander(Node):
     # ── Sequential Joint Isolation Test (TEMPORARY diagnostic) ──────────────
 
     def _tick_isolation(self, t: float, js: dict, qdot: np.ndarray) -> None:
-        """Drive one joint at a time with a raised-cosine bump.
+        """Drive one joint at a time with a raised-cosine bump (segment ⌊(t − t0) / iso_seg_s⌋ = active joint):
 
-        Segment ``seg = ⌊(t − t0) / iso_seg_s⌋`` selects the active joint
-        (0→6 ⇒ joint1→joint7).  The active joint follows the C¹ bump
-            q   = q_home + 0.5·A·(1 − cos(ω·τ))
-            q̇  =          0.5·A·ω·sin(ω·τ)
-            q̈  =          0.5·A·ω²·cos(ω·τ)
-        with ω = 2π·iso_freq_hz and τ the in-segment time.  q̇ = 0 at every
-        window edge (τ = k/iso_freq_hz) ⇒ smooth handoffs between joints; at
-        1 Hz the active joint runs exactly 2 out-and-back cycles per 2 s window.
-        Every other joint is held strictly at its q_home with 0 velocity / 0
-        acceleration.
+            q = q_home + 0.5·A·(1 − cos ωτ),  q̇ = 0.5·A·ω·sin ωτ,  q̈ = 0.5·A·ω²·cos ωτ,  ω = 2π·iso_freq_hz
 
-        The desired reference (q_d, dq_d) and the nominal channel
-        (q_nom, dq_nom, q̈_nom) carry this profile EXACTLY (feedforward only).
-        The published command q̈ adds an isolation-only joint-space PD on top of
-        the feedforward q̈ to overcome FR3 wrist static friction:
-            q̈_cmd = q̈_ff + Kp·(q_d − q_meas) + Kd·(dq_d − dq_meas).
-
-        The logged *real* q/dq stay genuine encoder feedback (js['q'],
-        js['qdot'] from /joint_states) — never a software integral — so a CSV
-        plot directly compares commanded-vs-measured per joint.
+        (q̇ = 0 at every window edge). The other joints hold q_home. Reference and nominal channel carry the profile
+        exactly; the command adds a joint PD, q̈_cmd = q̈_ff + Kp·(q_d − q) + Kd·(dq_d − dq). The logged q/dq are the
+        measured ones.
         """
         if self._iso_t0 is None:
             self._iso_t0 = t
@@ -1278,9 +1285,7 @@ class PentagonQddotCommander(Node):
         np.copyto(self._q_ddot, self._qddot_cmd)
 
         # ── Publish: Float64MultiArray (qddot) + JointState setpoint ─────────
-        for i in range(NUM_JOINTS):
-            self._out_msg.data[i] = float(self._q_ddot[i])
-        self.pub.publish(self._out_msg)
+        self._publish_qddot(self._q_ddot, self._dt)
 
         self._sp_msg.header.stamp = self.get_clock().now().to_msg()
         for i in range(NUM_JOINTS):
@@ -1344,15 +1349,8 @@ class PentagonQddotCommander(Node):
         return LinearTimingLaw(rate=rate, soft_start_s=self.approach_time)
 
     def _step_nominal(self, p_d, v_d, a_d, dt) -> None:
-        """Integrate an independent open-loop *nominal* joint trajectory.
-
-        Faithfully mirrors the measured task + null-space acceleration law
-        (see _tick) but on its OWN state (q_nom, dq_nom) and a separate
-        pin_data, so it never reads the robot.  The result is integrated as a
-        pure double integral — no measured-state sync, no clamp-to-measured,
-        no anti-windup reset — hence it stays the trajectory the arm WOULD
-        follow with no CBF deviation.  The only physical limit kept is the
-        per-joint q̈ saturation, identical to the commanded channel.
+        """Integrate the open-loop *nominal* trajectory: the task law on its own state and pin_data, a pure double
+        integral (no sync, clamp or reset), with the same per-joint q̈ saturation as the command.
         """
         model, data = self.pin_model, self.pin_data_nom
 
@@ -1391,12 +1389,13 @@ class PentagonQddotCommander(Node):
         else:
             np.copyto(self._p_ee_nom, oMee.translation)
 
-        # Orientation: capture the nominal hold target once, then hold.
-        if not self._orient_nom_ok:
+        # Orientation: capture the nominal hold target once, then hold (min_tilt: the moving reference)
+        if self._orient_profile is not None:
+            np.copyto(self._R_des_nom, self._R_des)
+        elif not self._orient_nom_ok:
             np.copyto(self._R_des_nom, R_cur)
             self._orient_nom_ok = True
-        # Stesso errore di orientamento corretto del canale misurato
-        # (so3_log(R_des @ R_cur.T), world, segno des−cur). Vedi _tick.
+        # Same orientation error as the measured channel (so3_log(R_des @ R_cur.T), world, sign des−cur). See _tick.
         np.dot(self._R_des_nom.T, R_cur, out=self._R_err_nom)
         np.dot(self._R_des_nom, so3_log(self._R_err_nom), out=self._e_rot_nom)
         np.negative(self._e_rot_nom, out=self._e_rot_nom)
@@ -1456,12 +1455,59 @@ class PentagonQddotCommander(Node):
         self._dq_nom += self._qddot_nom * dt
         self._q_nom  += self._dq_nom * dt
 
-    def _start_trajectory(self, js: dict, capture_home: bool = True) -> None:
-        """Assemble the phase-driven path + timing law rooted at the current EE.
+    def _build_orientation_profile(self) -> None:
+        """orientation_mode min_tilt: the least-tilt orientation along one loop (or refuse to start)."""
+        q_ref = np.array(self.get_parameter('orientation_q_ref').value, dtype=np.float64)
+        n = int(self.get_parameter('orientation_samples').value)
+        margin = math.radians(float(self.get_parameter('orientation_margin_deg').value))
+        # The CBF's effective ranges: franka_description's limits inside the firmware's velocity envelope
+        jl = load_franka_joint_limits([f'joint{i}' for i in range(1, 8)])
+        lo = np.maximum(jl['q_min'], FR3_VEL_Q_REF_LOWER)
+        hi = np.minimum(jl['q_max'], FR3_VEL_Q_REF_UPPER)
+        q_idx = [self.pin_model.joints[pid].idx_q for pid in self._pin_joint_ids]
+        qf = pin.neutral(self.pin_model)
+        qf[q_idx] = q_ref
+        data = self.pin_model.createData()
+        pin.framesForwardKinematics(self.pin_model, data, qf)
+        R0 = data.oMf[self.ee_frame_id].rotation.copy()
+        t0 = time.monotonic()
+        prof, info = min_tilt_profile(self.pin_model, self.ee_frame_id, q_idx, q_ref, R0,
+                                      self._cycle_path.position, lo + margin, hi - margin, n=n,
+                                      smooth=float(self.get_parameter('orientation_smooth').value))
+        msg = (f'orientation min_tilt: {n} samples in {time.monotonic() - t0:.1f} s, tool tilt max '
+               f'{info["max_tilt_deg"]:.0f} deg, mean {info["mean_tilt_deg"]:.0f} deg, joints >= '
+               f'{math.degrees(margin):.0f} deg inside the CBF ranges')
+        if not info['ok']:
+            self.get_logger().error(
+                f'{msg}: the path is NOT reachable (TCP up to {info["max_pos_err"] * 100:.1f} cm off): '
+                f'smaller radius / lower centre (circle_radius, circle_center, task_z_offset)')
+            raise SystemExit(1)
+        self.get_logger().info(msg)
+        self._orient_profile = prof
 
-        The composite path begins exactly at the current EE position (no jump),
-        runs a straight-line lead-in to the curve start over phase span
-        ``S_a = approach_time / cycle_time``, then tracks the cyclic curve.
+    def _orientation_reference(self, s: float, s_dot: float, s_ddot: float):
+        """min_tilt: (R, ω, α) of the reference at phase s (approach: slerp from the start one)."""
+        prof = self._orient_profile
+        if s >= self._approach_span:
+            return prof.reference(s - self._approach_span, s_dot, s_ddot)
+        # approach: smoothstep slerp start -> R(0), zero rate at both ends
+        u = s / max(self._approach_span, 1e-9)
+        k = u * u * (3.0 - 2.0 * u)
+        dk = 6.0 * u * (1.0 - u) / max(self._approach_span, 1e-9)
+        R1 = prof.rotation(0.0)
+        w = pin.log3(R1 @ self._R_start.T)
+        R = pin.exp3(k * w) @ self._R_start
+        return R, w * dk * s_dot, np.zeros(3)
+
+    def _pause_cb(self, msg) -> None:
+        if bool(msg.data) != self._paused:
+            self._paused = bool(msg.data)
+            self.get_logger().info('PAUSE: phase rate to 0 (the reference holds)' if self._paused
+                                   else 'RESUME: phase rate back to 1')
+
+    def _start_trajectory(self, js: dict, capture_home: bool = True) -> None:
+        """Build the path + timing law rooted at the current EE position: a straight lead-in over the phase span
+        ``S_a = approach_time / cycle_time``, then the cyclic curve.
         """
         p0 = self._current_ee_position(js)
 
@@ -1503,6 +1549,14 @@ class PentagonQddotCommander(Node):
         if capture_home:
             np.copyto(self._q_home, js['q'])
 
+        # The orientation held is the one at start (captured on the first tick, as the
+        # original); the task messages carry the same one
+        self._set_reference_orientation(self.pin_data.oMf[self.ee_frame_id].rotation)
+        if self._orient_profile is not None:
+            # min_tilt: the profile stays on R0 (orientation_q_ref) and the approach slerps from the measured orientation
+            # to R(0). Rebasing the profile on the start orientation tilted the whole loop after a tilted start (stop,
+            # hand guiding, dodge) and folded the arm out of reach of the circle.
+            np.copyto(self._R_start, self.pin_data.oMf[self.ee_frame_id].rotation)
         self._running = True
         self.get_logger().info(
             f'Trajectory start: approach {vec_to_str(p0)} → '
@@ -1512,22 +1566,18 @@ class PentagonQddotCommander(Node):
     # ── High-rate CSV logging ──────────────────────────────────────────────
 
     def _init_logger(self, effort_topic: str) -> None:
-        """Open a timestamped CSV file once and write the header row.
-
-        On any failure the node keeps running with logging disabled
-        (``self._csv_writer is None``) after emitting a warning.
-        """
+        """Open a timestamped CSV once and write the header; on failure log a warning and keep running without it."""
         # Disabled by default until the file is successfully opened.
         self._log_file = None
         self._csv_writer = None
 
         # Column layout — keep in sync with _log_data().
         header = ['time']
-        header += [f'q{i}'          for i in range(1, 8)]   # real positions
-        header += [f'dq{i}'         for i in range(1, 8)]   # real velocities
-        header += [f'qddot_des_{i}' for i in range(1, 8)]   # commanded accel
-        header += [f'q_des_{i}'     for i in range(1, 8)]   # integrated q_d
-        header += [f'dq_des_{i}'    for i in range(1, 8)]   # integrated dq_d
+        header += [f'q{i}'          for i in range(1, NUM_JOINTS + 1)]   # real positions
+        header += [f'dq{i}'         for i in range(1, NUM_JOINTS + 1)]   # real velocities
+        header += [f'qddot_des_{i}' for i in range(1, NUM_JOINTS + 1)]   # commanded accel
+        header += [f'q_des_{i}'     for i in range(1, NUM_JOINTS + 1)]   # integrated q_d
+        header += [f'dq_des_{i}'    for i in range(1, NUM_JOINTS + 1)]   # integrated dq_d
         header += ['ee_x', 'ee_y', 'ee_z']                  # real EE position
         header += ['ee_x_des', 'ee_y_des', 'ee_z_des']      # desired EE position
         header += ['vx_des', 'vy_des', 'vz_des']            # desired Cart. velocity
@@ -1536,20 +1586,20 @@ class PentagonQddotCommander(Node):
         header += ['ee_error_norm']                         # ‖error‖
         header += ['s', 's_dot', 's_ddot']                  # phase variable
         header += ['manipulability', 'lambda_sq']           # conditioning
-        header += [f'tau_des_{i}'   for i in range(1, 8)]   # desired torque
-        header += [f'tau_meas_{i}'  for i in range(1, 8)]   # measured torque
+        header += [f'tau_des_{i}'   for i in range(1, NUM_JOINTS + 1)]   # desired torque
+        header += [f'tau_meas_{i}'  for i in range(1, NUM_JOINTS + 1)]   # measured torque
         # Extended diagnostics (Change 8)
         header += ['qddot_norm', 'qddot_task_norm', 'qddot_null_norm']
-        header += [f'sat_joint_{i}' for i in range(1, 8)]   # |qddot|/qddot_max
+        header += [f'sat_joint_{i}' for i in range(1, NUM_JOINTS + 1)]   # |qddot|/qddot_max
         header += ['max_sat_ratio', 'num_saturated_joints']
         header += ['sync_pos_norm', 'sync_vel_norm']
         # Independent open-loop NOMINAL (ideal) channel + filtered real velocity.
         # q_nom/dq_nom/qddot_nom ignore the robot (no CBF deviation); dq_filt is
         # the measured velocity after the first-order low-pass.
-        header += [f'q_nom_{i}'     for i in range(1, 8)]   # ideal positions
-        header += [f'dq_nom_{i}'    for i in range(1, 8)]   # ideal velocities
-        header += [f'qddot_nom_{i}' for i in range(1, 8)]   # ideal accelerations
-        header += [f'dq_filt_{i}'   for i in range(1, 8)]   # real velocity, low-pass
+        header += [f'q_nom_{i}'     for i in range(1, NUM_JOINTS + 1)]   # ideal positions
+        header += [f'dq_nom_{i}'    for i in range(1, NUM_JOINTS + 1)]   # ideal velocities
+        header += [f'qddot_nom_{i}' for i in range(1, NUM_JOINTS + 1)]   # ideal accelerations
+        header += [f'dq_filt_{i}'   for i in range(1, NUM_JOINTS + 1)]   # real velocity, low-pass
 
         # Pre-allocated row buffer (filled in place every tick → no allocation).
         self._log_row = [0.0] * len(header)
@@ -1574,11 +1624,8 @@ class PentagonQddotCommander(Node):
                 f'continuing without logging.')
 
     def _compute_tau_des(self) -> None:
-        """tau_des = M(q)·q̈_des + nle(q, q̇), written into self._tau_des.
-
-        Reuses M and nle already computed by computeAllTerms() this tick.
-        CRBA only fills M's upper triangle, so mirror it to the lower triangle
-        before the matrix-vector product.
+        """tau_des = M(q)·q̈_des + nle(q, q̇) into self._tau_des (M from this tick's computeAllTerms; CRBA fills only the
+        upper triangle, mirrored first).
         """
         M = self.pin_data.M
         M[self._M_tril] = M.T[self._M_tril]            # symmetrise in place
@@ -1591,16 +1638,7 @@ class PentagonQddotCommander(Node):
             self._tau_des[k] = self._tau_full[vid]
 
     def _publish_ee_trace(self, p_d) -> None:
-        """Desired and measured EE position, one PointStamped each.
-
-        Both carry the SAME stamp, because both are this tick's values: a viewer
-        drawing a deviation segment between them needs to know they are
-        simultaneous, and two clock reads would not say so.
-
-        No try/except and no subscriber count check. A publish on a preallocated
-        message is a few microseconds and the control tick can afford it; a
-        conditional would add a branch to the hot path to save nothing.
-        """
+        """Desired and measured EE position, one PointStamped each, with the SAME stamp (simultaneous by construction)."""
         stamp = self.get_clock().now().to_msg()
         self._eed_msg.header.stamp = stamp
         self._eed_msg.point.x = float(p_d[0])
@@ -1684,7 +1722,6 @@ class PentagonQddotCommander(Node):
 
 def main(args=None):
     run_node_main(PentagonQddotCommander, args=args)
-
 
 if __name__ == '__main__':
     main()

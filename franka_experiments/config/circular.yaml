@@ -1,0 +1,34 @@
+# Circular task for the FR3: easy_torque.launch.py task:=circular
+# (nodes/pentagon_qddot_commander.py, branch humble-mattia, with the kuka-thales additions).
+#
+# The circle stands in the vertical y-z plane in front of the robot (fr3_link0), as fr3_control.yaml's
+# path_* parameters that torque_control_stack's pentagon uses. The phase runs one loop every cycle_time;
+# a straight lead-in of approach_time joins the TCP to the circle's start P(0).
+# With commander:=mpc the node only publishes the task (reference_only, set by the launch).
+# launch: circle_radius, circle_center override these; task_z_offset shifts the whole path up.
+pentagon_qddot_commander:
+  ros__parameters:
+    path_type:     circle            # circle | lissajous | pentagon (C¹ only: jerky corners)
+    plane:         yz                # vertical, facing the person at +x
+    center_xyz:    [0.4, 0.0, 0.45]  # [m] fr3_link0 (fr3_control.yaml path_center_xyz)
+    radius:        0.25              # [m] TCP z 0.20..0.70
+    cycle_time:    6.0               # [s] one loop: 2π·0.25/6 = 0.26 m/s
+    approach_time: 3.0               # [s] lead-in from the start pose to the circle
+    # fixed = the start orientation (TCP down) all along: the FR3's 7 joints reach the 25 cm circle with it.
+    # min_tilt = the least tilt keeping every joint orientation_margin_deg inside the CBF's ranges
+    # (utils/orientation_profile.py; on the 6-joint iisy a TCP-down vertical circle was capped at ~10 cm)
+    orientation_mode:       fixed
+    orientation_margin_deg: 15.0
+    orientation_samples:    48
+    orientation_smooth:     2.0      # [samples] Gaussian smoothing of the min_tilt profile (kuka-thales 9/12/2026)
+    timing_law:    linear            # linear (C² soft start) | trapezoidal | exponential
+    # Phase governor: the reference slows when the CBF's nearest obstacle is closer than
+    # governor_r_full·d_safe (fr3_control.yaml), down to governor_sigma_min at governor_r_stop·d_safe
+    governor_enabled:   true
+    governor_sigma_min: 0.05
+    # Stuck in a singularity -> joint-space return home, then restart (off with commander:=mpc)
+    singularity_recovery_enabled: true
+    # Preview for mpc_commander, as pick_place.yaml
+    preview_points: 20
+    preview_step_s: 0.05
+    csv_log: false                   # human_logging records the run; true: the node's own high-rate CSV

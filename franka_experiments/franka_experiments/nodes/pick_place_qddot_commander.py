@@ -9,6 +9,9 @@ Features:
 - Operational Space Control (OSC) accelerations (6D Cartesian tracking + null-space posture).
 - Robust reference integration, velocity/position synchronization, and two-level anti-windup.
 - Clean null-space posture targeting a nominal neutral configuration to prevent joint fighting and base drift.
+- Posture recall (utils/osc.py PostureRecall, from kuka-thales): when the error stays large (the CBF
+  dodged and the local 6D tracking is stuck) a joint-space pull to the IK posture of the
+  reference takes over until the arm is back near it.
 
 DOF budget: the 6D task (3 position + 3 orientation) uses 6 of the 7 joints;
 the single redundant DOF (elbow self-motion) is left to the null-space posture.
@@ -53,7 +56,7 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray, String, UInt32
+from std_msgs.msg import Bool, Float64MultiArray, String, UInt32
 from trajectory_msgs.msg import MultiDOFJointTrajectory
 
 from franka_experiments.utils.constants import FR3_JOINT_NAMES, NUM_JOINTS, AUTO_SENTINEL
@@ -63,23 +66,27 @@ from franka_experiments.utils.node_runtime import (
 )
 from franka_experiments.utils.distance_utils import load_robot_config
 from franka_experiments.utils.human_utils import fill_ee_trajectory_msg, make_ee_trajectory_msg
+from franka_experiments.utils.osc import OscLaw, ReferenceIntegrator
 from franka_experiments.utils.kinematics import (
     classical_jdot,
     generate_urdf_from_xacro,
     load_pinocchio_model,
     resolve_frame_id,
     resolve_arm_joint_ids,
-    so3_log,
 )
 from sensor_msgs.msg import JointState as SensorJointState
 from franka_experiments.utils.math_utils import cosine_ramp
 from franka_experiments.utils.logging_utils import ThrottledLogger, vec_to_str
 from franka_experiments.utils.pick_place_task import PhaseStats, PickPlaceTrajectory, TaskClock
+from franka_experiments.utils.osc import PostureRecall, RecallParams, solve_ik
+from franka_experiments.utils.config import load_franka_joint_limits
+from franka_experiments.utils.cbf_hard_limits import FR3_VEL_Q_REF_LOWER, FR3_VEL_Q_REF_UPPER
 
 
 class PickPlaceQddotCommander(Node):
 
     def __init__(self, **node_kwargs):
+        # node_kwargs (context, parameter_overrides): the task node of scripts/mpc_human_replay.py
         super().__init__('pick_place_qddot_commander', **node_kwargs)
 
         self.done = False
@@ -138,6 +145,17 @@ class PickPlaceQddotCommander(Node):
         self.drop_offset    = _f('drop_offset')
         self.z_offset       = _f('z_offset')
         self.max_start_gap  = _f('max_start_gap')
+        # Taught path instead of the pick & place (utils/taught_path.py)
+        self.waypoints_file   = str(self.get_parameter('waypoints_file').value or '')
+        self.taught_loop      = str(self.get_parameter('taught_loop').value)
+        self.taught_speed     = _f('taught_peak_speed')
+        self.taught_min_move  = _f('taught_min_move_time')
+        self.taught_wait      = _f('taught_wait_s')
+        self.taught_flyby     = _f('taught_flyby')
+        self.taught_min_z     = _f('taught_min_z')
+        self.taught_max_yaw   = _f('taught_max_yaw_deg')
+        self.taught_max_gap   = _f('taught_max_start_gap')
+        self.taught_max_tilt  = _f('taught_max_tilt_deg')
 
         self.move_time     = _f('move_time')
         self.drop_time     = _f('drop_time')
@@ -171,6 +189,27 @@ class PickPlaceQddotCommander(Node):
         self._dt              = 1.0 / self.rate_hz
         self.brake_gain       = _f('brake_gain')
         self.js_timeout_s     = _f('joint_state_timeout_s')
+
+        # Posture recall (utils/osc.py), only when this node commands (not reference_only)
+        self._recall = PostureRecall(RecallParams(
+            enabled=bool(self.get_parameter('recall_enabled').value) and not self.reference_only,
+            e_on=_f('recall_e_on'), rot_on=math.radians(_f('recall_rot_on_deg')),
+            t_on=_f('recall_t_on'), e_off=_f('recall_e_off'),
+            rot_off=math.radians(_f('recall_rot_off_deg')), d_clear=_f('recall_d_clear'),
+            blend_s=_f('recall_blend_s'), k_p=_f('recall_k_p'), k_v=_f('recall_k_v'),
+            v_max=_f('recall_v_max'), refresh_m=_f('recall_refresh_m')))
+        self._recall_q_ref = np.zeros(NUM_JOINTS)
+        self._recall_p_ref = np.full(3, np.inf)
+        self._recall_n = 0
+        self._recall_t0 = 0.0
+        self._d_min = float('inf')
+        self._d_min_time = None
+        # The IK posture stays inside the CBF's own ranges (franka_description inside the firmware's velocity
+        # envelope), recall_ik_margin in
+        jl = load_franka_joint_limits(_jnames)
+        m = _f('recall_ik_margin')
+        self._ik_lo = np.maximum(jl['q_min'], FR3_VEL_Q_REF_LOWER) + m
+        self._ik_hi = np.minimum(jl['q_max'], FR3_VEL_Q_REF_UPPER) - m
 
         self.clock = TaskClock(
             e_ok=_f('clock_e_ok'),
@@ -221,42 +260,24 @@ class PickPlaceQddotCommander(Node):
         self._dJ_arm         = np.zeros((6, NUM_JOINTS))
         self._p_ee           = np.zeros(3)
         
-        # Fixed Vertical Orientation: EE points downwards (-Z of base frame)
-        self._R_des          = np.array([
-            [1.0,  0.0,  0.0],
-            [0.0, -1.0,  0.0],
-            [0.0,  0.0, -1.0]
-        ])
+        # Fixed orientation: the EE's at q_home (the constant diag(1, -1, -1) at the FR3's q_home: EE
+        # pointing down), derived from q_home so the two stay consistent. _R_home is taken at joint_1 = 0, so
+        # that R_turn (and the pick/place axis) is the absolute turn of the base (kuka-thales: the iisy bench
+        # works at joint_1 = -pi/2; the taught path turns joint_1 toward its points)
+        q_ref = self._q_home_cfg.copy()
+        q_ref[0] = 0.0
+        self._R_home         = self._ee_rotation(q_ref)
+        self._R_des          = self._ee_rotation(self._q_home_cfg)
 
-        self._R_err          = np.zeros((3, 3))
-        self._e_rot          = np.zeros(3)
+        # The OSC law and the joint reference it integrates (utils/osc.py)
+        self.osc = OscLaw(NUM_JOINTS, self.kp, self.kd, self.kp_rot, self.kd_rot, self.k_null, self.d_null,
+                          self._lambda_sq_min, self._lambda_sq_max, self._manip_thr)
+        self.ref = ReferenceIntegrator(NUM_JOINTS, self.k_sync_vel, self.k_sync_pos, self.dq_des_max,
+                                       self.q_des_max_error)
         self._e6             = np.zeros(6)
-        self._edot6          = np.zeros(6)
-        self._xddot6         = np.zeros(6)
         self._tmp3           = np.zeros(3)
-        self._tmp6           = np.zeros(6)
-        self._JJT            = np.zeros((6, 6))
-        self._JJT_reg        = np.zeros((6, 6))
-        self._J_pinv         = np.zeros((NUM_JOINTS, 6))
-        self._q_ddot         = np.zeros(NUM_JOINTS)
-        self._lambda_sq      = self._lambda_sq_min
-
-        self._I7             = np.eye(NUM_JOINTS)
-        self._N              = np.zeros((NUM_JOINTS, NUM_JOINTS))
-        self._JpinvJ         = np.zeros((NUM_JOINTS, NUM_JOINTS))
-        self._qddot_task     = np.zeros(NUM_JOINTS)
-        self._qddot_null     = np.zeros(NUM_JOINTS)
-        self._null_proj      = np.zeros(NUM_JOINTS)
-        self._q_home         = np.zeros(NUM_JOINTS)
         self._tmp7           = np.zeros(NUM_JOINTS)
-
-        self._sync_vel       = np.zeros(NUM_JOINTS)
-        self._sync_pos       = np.zeros(NUM_JOINTS)
-        self._q_lo           = np.zeros(NUM_JOINTS)
-        self._q_hi           = np.zeros(NUM_JOINTS)
-
-        self._q_d            = np.zeros(NUM_JOINTS)
-        self._dq_d           = np.zeros(NUM_JOINTS)
+        self._q_home         = np.zeros(NUM_JOINTS)
 
         self._prev_tick_time = None
         self._last_phase     = None
@@ -314,6 +335,11 @@ class PickPlaceQddotCommander(Node):
         js_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
                             history=HistoryPolicy.KEEP_LAST)
         self._js_sub = self.create_subscription(JointState, js_topic, self._js_cb, js_qos)
+        if self._recall.p.enabled and self._recall.p.d_clear > 0.0:
+            # /cbf_status = [n_rows, slack, fault, n_violated, d_min, ...]: the recall's obstacle gate
+            self._cbf_sub = self.create_subscription(
+                Float64MultiArray, str(self.get_parameter('recall_cbf_status_topic').value),
+                self._cbf_status_cb, 10)
         self.pub     = self.create_publisher(Float64MultiArray, qddot_topic, 10)
         self._sp_pub = self.create_publisher(SensorJointState,  q_des_topic,  10)
 
@@ -334,6 +360,10 @@ class PickPlaceQddotCommander(Node):
         self._ref_msg.pose.orientation.w = float(q_ref.w)
         self._clock_msg = Float64MultiArray()
         self._clock_msg.data = [0.0, 0.0, 0.0]
+        # Operator pause: the task clock to 0 (the reference stops; the CBF / OSC hold the arm there)
+        self._paused = False
+        self.create_subscription(Bool, str(self.get_parameter('pause_topic').value),
+                                 self._pause_cb, latched_qos)
         self._traj_pub = None
         if self.preview_points > 0:
             self._traj_pub = self.create_publisher(
@@ -379,6 +409,39 @@ class PickPlaceQddotCommander(Node):
         with self._js_lock:
             self._js_write, self._js_read = self._js_read, self._js_write
         self._js_stamp = self.get_clock().now()
+
+    def _pause_cb(self, msg: Bool) -> None:
+        if bool(msg.data) != self._paused:
+            self._paused = bool(msg.data)
+            self.get_logger().warn('PAUSE: task clock to 0, the reference stops where it is'
+                                   if self._paused else 'RESUME: task clock running again')
+
+    def _cbf_status_cb(self, msg: Float64MultiArray) -> None:
+        if len(msg.data) > 4:
+            self._d_min = float(msg.data[4])
+            self._d_min_time = self.get_clock().now()
+
+    def _recall_d_min(self, now_stamp) -> float:
+        """The CBF's nearest obstacle; no status for 0.5 s = nothing known near (inf)."""
+        if self._d_min_time is None or (now_stamp - self._d_min_time).nanoseconds > 5e8:
+            return float('inf')
+        return self._d_min if math.isfinite(self._d_min) else float('inf')
+
+    def _recall_solve(self, js: dict, p_des: np.ndarray, seed: np.ndarray) -> None:
+        """IK posture of (p_des, R_des) from seed into _recall_q_ref (own pinocchio data)."""
+        if not hasattr(self, '_ik_data'):
+            self._ik_data = self.pin_model.createData()
+            self._ik_idx = [self.pin_model.joints[pid].idx_q for pid in self._pin_joint_ids]
+        q, ep, er = solve_ik(self.pin_model, self._ik_data, self.ee_frame_id, self._ik_idx,
+                             js['q_full'], seed, p_des, self._R_des, self._ik_lo, self._ik_hi)
+        if ep > 0.01 or er > 0.05:
+            # Not exactly reachable inside the ranges: the closest posture found (clipped inside
+            # them), the OSC closes the rest once the recall releases
+            self.get_logger().warn(
+                f'posture recall: IK residual {ep * 1e3:.0f} mm / {math.degrees(er):.1f} deg '
+                f'inside the CBF ranges, pulling to the closest posture')
+        np.copyto(self._recall_q_ref, q)
+        np.copyto(self._recall_p_ref, p_des)
 
     def request_stop(self, dur: float = 0.5):
         if self._stopping:
@@ -490,9 +553,7 @@ class PickPlaceQddotCommander(Node):
         R_cur = np.asarray(oMee.rotation)
 
         # ── Fixed Vertical Orientation ──
-        np.dot(self._R_des.T, R_cur, out=self._R_err)
-        np.dot(self._R_des, so3_log(self._R_err), out=self._e_rot)
-        np.negative(self._e_rot, out=self._e_rot)
+        e_rot = self.osc.rotation_error(self._R_des, R_cur)
 
         # Task trajectory evaluation at virtual time s. The clock is driven by the previous
         # tick's Cartesian error: it slows the reference while the arm is held back.
@@ -502,19 +563,31 @@ class PickPlaceQddotCommander(Node):
             # Startup ramp: hold the home reference, the clock does not run yet
             s, s_dot, s_ddot = 0.0, 0.0, 0.0
         else:
-            s, s_dot, s_ddot = self.clock.step(actual_dt, self._ee_err)
+            s, s_dot, s_ddot = self.clock.step(actual_dt, self._ee_err,
+                                               rate_cap=0.0 if self._paused else 1.0)
 
         p_des, v_des, a_des, phase, cycle = self.trajectory.reference(s, s_dot, s_ddot)
+        R_s = getattr(self.trajectory, 'orientation', lambda _s: None)(s)
+        if R_s is not None:
+            # taught path: the least-tilt orientation along the loop (fixed for the pick & place)
+            self._set_reference_orientation(R_s)
         if task_t <= self.ramp_s:
             phase = "STARTUP_RAMP"
 
         if phase != self._last_phase:
             if self._last_phase is not None:
-                self._log_phase_summary(task_t)
+                line, warn = self._ph_stats.phase_line(self._last_phase, task_t,
+                                                       self._phase_nominal.get(self._last_phase, 0.0))
+                # separate calls: rclpy refuses one call site logging at two severities (ValueError, the node dies)
+                if warn:
+                    self.get_logger().warn(line)
+                else:
+                    self.get_logger().info(line)
             self._ph_stats.reset(task_t)
             if cycle != self._last_cycle:
                 if self._last_cycle >= 0:
-                    self._log_cycle_summary(task_t)
+                    self.get_logger().info(self._cyc_stats.cycle_line(self._last_cycle, task_t,
+                                                                      self.trajectory.cycle_time))
                 self._cyc_stats.reset(task_t)
             self.get_logger().info(
                 f'Cycle {cycle + 1} | phase: {phase} '
@@ -532,93 +605,63 @@ class PickPlaceQddotCommander(Node):
         if self.cart_err_max > 0.0 and ee_err > self.cart_err_max:
             self._tmp3 *= (self.cart_err_max / ee_err)
         self._e6[:3] = self._tmp3
-        self._e6[3:] = self._e_rot
+        self._e6[3:] = e_rot
         # Same clamp on the orientation error: unclamped, kp_rot·e_R outgrows the (clamped)
         # position pull as soon as an evasion tilts the tool, and the CBF, which bends the
         # nominal as little as it can, keeps the tool orientation and dodges by translating
-        rot_err = float(np.linalg.norm(self._e_rot))
+        rot_err = float(np.linalg.norm(e_rot))
         if self.rot_err_max > 0.0 and rot_err > self.rot_err_max:
             self._e6[3:] *= (self.rot_err_max / rot_err)
 
-        # Velocity error
-        np.dot(self._J_arm, qdot, out=self._edot6)
-        np.subtract(v_des, self._edot6[:3], out=self._edot6[:3])
-        np.negative(self._edot6[3:], out=self._edot6[3:])
-
-        # Task acceleration law: ẍ = a_d + Kp*e + Kd*edot
-        self._xddot6[:3] = a_des
-        np.multiply(self.kp,     self._e6[:3],    out=self._tmp3)
-        self._xddot6[:3] += self._tmp3
-        np.multiply(self.kd,     self._edot6[:3], out=self._tmp3)
-        self._xddot6[:3] += self._tmp3
-        np.multiply(self.kp_rot, self._e6[3:],    out=self._xddot6[3:])
-        np.multiply(self.kd_rot, self._edot6[3:], out=self._tmp3)
-        self._xddot6[3:] += self._tmp3
-
-        # Adaptive Damped Least-Squares
-        np.dot(self._J_arm, self._J_arm.T, out=self._JJT)
-        w = math.sqrt(max(0.0, float(np.linalg.det(self._JJT))))
-        f_w = (1.0 - w / self._manip_thr) ** 2 if w < self._manip_thr else 0.0
-        self._lambda_sq = self._lambda_sq_min + (self._lambda_sq_max - self._lambda_sq_min) * f_w
+        # OSC: ẍ = a_d + Kp·e + Kd·ė through the adaptive DLS pseudo-inverse, posture in the null space
+        q_ddot = self.osc.acceleration(self._J_arm, self._dJ_arm, js['q'], qdot, self._e6, v_des, a_des, self._q_home)
+        w = self.osc.w
         if w < self._manip_thr and not self._near_sing:
             self._near_sing = True
             self.get_logger().warn(
                 f'Near singularity in {phase}: w={w:.4f} < {self._manip_thr:.4f}, '
-                f'DLS lambda²={self._lambda_sq:.2e}')
+                f'DLS lambda²={self.osc.lambda_sq:.2e}')
         elif w > 1.1 * self._manip_thr and self._near_sing:
             self._near_sing = False
             self.get_logger().info(f'Singularity cleared in {phase}: w={w:.4f}')
 
-        np.copyto(self._JJT_reg, self._JJT)
-        for i in range(6):
-            self._JJT_reg[i, i] += self._lambda_sq
-
-        self._J_pinv[:] = np.linalg.solve(self._JJT_reg, self._J_arm).T
-
-        np.dot(self._dJ_arm, qdot, out=self._tmp6)
-        np.subtract(self._xddot6, self._tmp6, out=self._xddot6)
-        np.dot(self._J_pinv, self._xddot6, out=self._qddot_task)
-
-        # Null-space posture control (ancoraggio base a 0 e richiamo a posa neutra sicura)
-        np.dot(self._J_pinv, self._J_arm, out=self._JpinvJ)
-        np.subtract(self._I7, self._JpinvJ, out=self._N)
-        np.subtract(js['q'], self._q_home, out=self._qddot_null)
-        self._qddot_null *= -self.k_null
-        np.multiply(self.d_null, qdot, out=self._tmp7)
-        self._qddot_null -= self._tmp7
-        np.dot(self._N, self._qddot_null, out=self._null_proj)
-
-        np.add(self._qddot_task, self._null_proj, out=self._q_ddot)
+        # Posture recall: the error stayed large -> joint-space pull to the IK posture of p_des
+        if self._recall.p.enabled:
+            w_rec, ev = self._recall.update(actual_dt, ee_err, rot_err, self._recall_d_min(now_stamp))
+            if ev == 'engage':
+                self._recall_n += 1
+                self._recall_t0 = task_t
+                self._recall_solve(js, p_des, self._q_home)
+                self.get_logger().warn(
+                    f'posture recall #{self._recall_n} in {phase}: e_pos={ee_err * 1e3:.0f} mm, '
+                    f'e_rot={math.degrees(rot_err):.0f} deg, q=[{vec_to_str(np.degrees(js["q"]), ".0f")}] '
+                    f'-> q_ref=[{vec_to_str(np.degrees(self._recall_q_ref), ".0f")}] deg')
+            elif ev == 'release':
+                self.get_logger().info(
+                    f'posture recall #{self._recall_n} released after {task_t - self._recall_t0:.1f} s '
+                    f'in {phase}: e_pos={ee_err * 1e3:.0f} mm, e_rot={math.degrees(rot_err):.1f} deg')
+            if self._recall.active and np.linalg.norm(p_des - self._recall_p_ref) > self._recall.p.refresh_m:
+                self._recall_solve(js, p_des, self._recall_q_ref)
+            if w_rec > 0.0:
+                q_rec = self._recall.qddot(js['q'], qdot, self._recall_q_ref)
+                q_ddot *= (1.0 - w_rec)
+                q_ddot += w_rec * q_rec
         # Uniform scaling instead of a per-joint clip: clipping one joint changes the DIRECTION of q̈
-        np.abs(self._q_ddot, out=self._tmp7)
+        np.abs(q_ddot, out=self._tmp7)
         np.divide(self.qddot_max, np.maximum(self._tmp7, 1e-12), out=self._tmp7)
         scale = float(self._tmp7.min())
         if scale < 1.0:
-            self._q_ddot *= scale
+            q_ddot *= scale
 
         # Apply envelope ramp
-        self._q_ddot *= envelope
+        q_ddot *= envelope
 
         # ── Bounded reference integration (Pentagon pattern) ──────────────
-        self._dq_d += self._q_ddot * actual_dt
-        np.subtract(qdot, self._dq_d, out=self._sync_vel)
-        self._sync_vel *= (self.k_sync_vel * actual_dt)
-        self._dq_d += self._sync_vel
-        np.clip(self._dq_d, -self.dq_des_max, self.dq_des_max, out=self._dq_d)
-
-        self._q_d += self._dq_d * actual_dt
-        np.subtract(js['q'], self._q_d, out=self._sync_pos)
-        self._sync_pos *= (self.k_sync_pos * actual_dt)
-        self._q_d += self._sync_pos
-
-        np.subtract(js['q'], self.q_des_max_error, out=self._q_lo)
-        np.add(js['q'],      self.q_des_max_error, out=self._q_hi)
-        np.clip(self._q_d, self._q_lo, self._q_hi, out=self._q_d)
+        self.ref.step(q_ddot, js['q'], qdot, actual_dt)
 
         # ── Two-level anti-windup on Cartesian error (Pentagon pattern) ───
         if ee_err > self.hard_reset_thr:
-            np.copyto(self._q_d,  js['q'])
-            np.copyto(self._dq_d, qdot)
+            self.ref.reset(js['q'], qdot)
             self._ph_stats.hard_n += 1
             self._cyc_stats.hard_n += 1
             if not self._in_hard_reset:
@@ -627,9 +670,7 @@ class PickPlaceQddotCommander(Node):
                     f'HARD RESET in {phase}: e_pos={ee_err * 1e3:.1f}mm > {self.hard_reset_thr * 1e3:.1f}mm, '
                     f'p_ee=[{vec_to_str(self._p_ee, ".3f")}] p_des=[{vec_to_str(p_des, ".3f")}]')
         elif ee_err > self.soft_reset_thr:
-            a = self.soft_reset_alpha
-            self._q_d  *= a; self._q_d  += (1.0 - a) * js['q']
-            self._dq_d *= a; self._dq_d += (1.0 - a) * qdot
+            self.ref.blend(js['q'], qdot, self.soft_reset_alpha)
             self._ph_stats.soft_n += 1
             self._cyc_stats.soft_n += 1
         if self._in_hard_reset and ee_err <= self.soft_reset_thr:
@@ -655,20 +696,20 @@ class PickPlaceQddotCommander(Node):
                 self.get_logger().info(
                     f'Task clock resumed in {phase} after {task_t - self._clock_stall_t:.2f}s')
 
-        rot_deg = math.degrees(float(np.linalg.norm(self._e_rot)))
+        rot_deg = math.degrees(float(np.linalg.norm(e_rot)))
         self._ph_stats.update(ee_err, rot_deg, s_dot, w, scale)
         self._cyc_stats.update(ee_err, rot_deg, s_dot, w, scale)
 
         # Publish qddot output for the safety filter
-        self._publish_qddot(self._q_ddot, actual_dt)
+        self._publish_qddot(q_ddot, actual_dt)
 
         # Publish JointState setpoint (not in reference_only: nobody integrates this q̈)
         self._sp_msg.header.stamp = self.get_clock().now().to_msg()
         if not self.reference_only:
             for i in range(NUM_JOINTS):
-                self._sp_msg.position[i] = float(self._q_d[i])
-                self._sp_msg.velocity[i] = float(self._dq_d[i])
-                self._sp_msg.effort[i]   = float(self._q_ddot[i])
+                self._sp_msg.position[i] = float(self.ref.q_d[i])
+                self._sp_msg.velocity[i] = float(self.ref.dq_d[i])
+                self._sp_msg.effort[i]   = float(q_ddot[i])
             self._sp_pub.publish(self._sp_msg)
 
         # Publish the task reference and the clock state [s, s_dot, ee_err]
@@ -685,9 +726,46 @@ class PickPlaceQddotCommander(Node):
             # Task preview stamped at its first point: the reference every preview_step_s from now
             p, v, a = self.trajectory.preview(s, s_dot, self.preview_step_s, self.preview_points)
             fill_ee_trajectory_msg(self._traj_msg, self._sp_msg.header.stamp, p, v, a)
+            if R_s is not None:
+                # the orientation of every preview point (the MPC slerps between them)
+                for j, point in enumerate(self._traj_msg.points[:self.preview_points]):
+                    qj = pin.Quaternion(self.trajectory.orientation(
+                        s + j * self.preview_step_s * s_dot))
+                    r = point.transforms[0].rotation
+                    r.x, r.y, r.z, r.w = float(qj.x), float(qj.y), float(qj.z), float(qj.w)
             self._traj_pub.publish(self._traj_msg)
 
+    def _ee_rotation(self, q_arm: np.ndarray) -> np.ndarray:
+        """Orientation of ee_frame at the arm configuration q_arm."""
+        q = pin.neutral(self.pin_model)
+        for k, pid in enumerate(self._pin_joint_ids):
+            q[self.pin_model.joints[pid].idx_q] = q_arm[k]
+        pin.framesForwardKinematics(self.pin_model, self.pin_data, q)
+        return self.pin_data.oMf[self.ee_frame_id].rotation.copy()
+
+    def _set_reference_orientation(self, R: np.ndarray) -> None:
+        """R_des, and the orientation of the reference and preview messages."""
+        np.copyto(self._R_des, R)
+        q_ref = pin.Quaternion(R)
+        quat = (float(q_ref.x), float(q_ref.y), float(q_ref.z), float(q_ref.w))
+        o = self._ref_msg.pose.orientation
+        o.x, o.y, o.z, o.w = quat
+        if self._traj_pub is not None:
+            for point in self._traj_msg.points:
+                r = point.transforms[0].rotation
+                r.x, r.y, r.z, r.w = quat
+
     def _start_trajectory(self, js: dict) -> None:
+        if self.waypoints_file:
+            self._start_taught(js)
+            return
+        # q_home of pick_place.yaml (on the iisy the task followed the measured joint_1: its bench works at
+        # joint_1 = -pi/2). R_turn: the turn of the base about z relative to joint_1 = 0 (identity at q_home)
+        q_home = self._q_home_cfg.copy()
+        R_des = self._ee_rotation(q_home)
+        R_turn = R_des @ self._R_home.T
+        self._set_reference_orientation(R_des)
+
         np.copyto(self._q_full, js['q_full'])
         pin.forwardKinematics(self.pin_model, self.pin_data, self._q_full)
         pin.updateFramePlacements(self.pin_model, self.pin_data)
@@ -725,6 +803,7 @@ class PickPlaceQddotCommander(Node):
             wait_drop=self.wait_drop,
             wait_transfer=self.wait_transfer,
             wait_home=self.wait_home,
+            lateral_axis=R_turn[:, 1],
             z_offset=self.z_offset,
             rise_time=self.move_time,
             home_checkpoint=self.home_checkpoint,
@@ -733,12 +812,14 @@ class PickPlaceQddotCommander(Node):
             descent_from_top=self.descent_from_top,
         )
 
-        np.copyto(self._q_d,  js['q'])
-        np.copyto(self._dq_d, js['qdot'])
-        
-        np.copyto(self._q_home, self._q_home_cfg)
+        self.ref.reset(js['q'], js['qdot'])
+
+        np.copyto(self._q_home, q_home)
+        self._recall.reset()
 
         self._phase_nominal = {p.name: p.duration for p in self.trajectory.phases}
+        if self.trajectory.prefix is not None:
+            self._phase_nominal[self.trajectory.prefix.name] = self.trajectory.prefix.duration
         self._phase_nominal['STARTUP_RAMP'] = self.ramp_s
         if self.trajectory.prefix is not None:
             self._phase_nominal[self.trajectory.prefix.name] = self.trajectory.prefix.duration
@@ -752,30 +833,87 @@ class PickPlaceQddotCommander(Node):
             f'(cycle {self.trajectory.cycle_time:.2f}s nominal'
             f'{f", after RISE_TO_HOME +{self.z_offset:.2f} m" if self.trajectory.prefix else ""})')
 
-    def _log_phase_summary(self, task_t: float) -> None:
-        """One line for the phase that just ended; WARN if anything abnormal happened in it."""
-        st = self._ph_stats
-        dur = task_t - st.t0
-        nom = self._phase_nominal.get(self._last_phase, 0.0)
-        stretch = dur / nom if nom > 0.0 else 1.0
-        msg = (f'  └ {self._last_phase} done: {dur:.2f}s (nom {nom:.2f}s, x{stretch:.2f}) | '
-               f'e_pos max/rms/end={st.e_max * 1e3:.1f}/{st.e_rms * 1e3:.1f}/{st.e_last * 1e3:.1f}mm '
-               f'e_rot max={st.rot_max:.2f}deg | s_dot min={st.sdot_min:.2f} | w min={st.w_min:.4f} | '
-               f'qdd sat={st.sat_pct:.0f}% (scale min {st.scale_min:.2f}) | '
-               f'reset soft/hard={st.soft_n}/{st.hard_n} | stale={st.stale_n}')
-        if st.hard_n or st.stale_n or stretch > 1.5:
-            self.get_logger().warn(msg)
-        else:
-            self.get_logger().info(msg)
+    def _start_taught(self, js: dict) -> None:
+        """task:=taught: the marked points from waypoints_file, from the one closest to the TCP.
+        The tool orientation is q_home's with joint_1 turned toward the points' mean direction;
+        a path that cannot run keeps the arm braking (held), as a start too far from home."""
+        from franka_experiments.utils import taught_path
+        try:
+            points, _ = taught_path.load(self.waypoints_file)
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().error(f'taught path {self.waypoints_file}: {exc}',
+                                    throttle_duration_sec=5.0)
+            return
+        problem = taught_path.check_path(points, self.taught_min_z, self.taught_max_yaw)
+        if problem:
+            self.get_logger().error(f'taught path {self.waypoints_file}: {problem}; arm held',
+                                    throttle_duration_sec=5.0)
+            return
+        np.copyto(self._q_full, js['q_full'])
+        pin.forwardKinematics(self.pin_model, self.pin_data, self._q_full)
+        pin.updateFramePlacements(self.pin_model, self.pin_data)
+        start = np.asarray(self.pin_data.oMf[self.ee_frame_id].translation).copy()
+        ordered, first = taught_path.closest_first(points, start)
+        gap = float(np.linalg.norm(ordered[0] - start))
+        if gap > self.taught_max_gap:
+            self.get_logger().error(
+                f'TCP {gap:.2f} m from the closest taught point (P{first + 1}), more than '
+                f'taught_max_start_gap = {self.taught_max_gap:.2f} m: arm held',
+                throttle_duration_sec=5.0)
+            return
+        # joint_1 of q_home turned by the angle between the TCP at q_home and the points
+        q_home = self._q_home_cfg.copy()
+        q_h = pin.neutral(self.pin_model)
+        for k, pid in enumerate(self._pin_joint_ids):
+            q_h[self.pin_model.joints[pid].idx_q] = q_home[k]
+        pin.framesForwardKinematics(self.pin_model, self.pin_data, q_h)
+        home_cfg = np.asarray(self.pin_data.oMf[self.ee_frame_id].translation).copy()
+        q_home, turn = taught_path.turned_q_home(q_home, home_cfg, points)
+        R_task = self._ee_rotation(q_home)
+        trajectory = taught_path.TaughtTrajectory(
+            ordered, start, peak_speed=self.taught_speed, min_move_time=self.taught_min_move,
+            wait_s=self.taught_wait, loop=self.taught_loop, recovery_speed=self.recovery_speed,
+            recovery_min_time=self.recovery_min_time, first_index=first, flyby=self.taught_flyby)
+        # The tool down (R_task), tilted only where the joint ranges (the CBF's, recall_ik_margin
+        # in) need it, at most taught_max_tilt_deg: the circle's least-tilt profile over one loop.
+        # Out of reach or more tilt: the MPC / OSC would stop short at a joint bound: held
+        q_idx = [self.pin_model.joints[j].idx_q for j in self._pin_joint_ids]
+        lo = self._ik_lo if self._ik_lo is not None else np.full(NUM_JOINTS, -np.pi)
+        hi = self._ik_hi if self._ik_hi is not None else np.full(NUM_JOINTS, np.pi)
+        t0 = time.monotonic()
+        ok, info = trajectory.set_min_tilt(self.pin_model, self.ee_frame_id, q_idx, q_home, R_task,
+                                           lo, hi, self.taught_max_tilt)
+        tilt_msg = (f'tool tilt max {info["max_tilt_deg"]:.0f} deg (cap {self.taught_max_tilt:.0f}), '
+                    f'mean {info["mean_tilt_deg"]:.0f} deg, {info["n"]} samples in '
+                    f'{time.monotonic() - t0:.1f} s')
+        if not ok:
+            far = f', TCP up to {info["max_pos_err"] * 1000:.0f} mm off' if not info['ok'] else ''
+            self.get_logger().error(
+                f'taught path {self.waypoints_file}: out of reach inside the joint ranges with the '
+                f'tool tilt allowed ({tilt_msg}{far}); arm held', throttle_duration_sec=5.0)
+            return
+        self.get_logger().info(f'taught path orientation: {tilt_msg}')
+        self._set_reference_orientation(trajectory.orientation(0.0))
 
-    def _log_cycle_summary(self, task_t: float) -> None:
-        st = self._cyc_stats
-        dur = task_t - st.t0
-        nom = self.trajectory.cycle_time
+        self.trajectory = trajectory
+
+        self.ref.reset(js['q'], js['qdot'])
+        np.copyto(self._q_home, q_home)
+        self._recall.reset()
+        self._phase_nominal = {p.name: p.duration for p in self.trajectory.phases}
+        if self.trajectory.prefix is not None:
+            self._phase_nominal[self.trajectory.prefix.name] = self.trajectory.prefix.duration
+        self._phase_nominal['STARTUP_RAMP'] = self.ramp_s
+        self.clock.reset()
+        self._ee_err = 0.0
+        self._task_start = self.get_clock().now()
+        self._running = True
         self.get_logger().info(
-            f'=== Cycle {self._last_cycle + 1} done: {dur:.2f}s (nom {nom:.2f}s, x{dur / nom:.2f}) | '
-            f'e_pos max/rms={st.e_max * 1e3:.1f}/{st.e_rms * 1e3:.1f}mm e_rot max={st.rot_max:.2f}deg | '
-            f'qdd sat={st.sat_pct:.0f}% | reset soft/hard={st.soft_n}/{st.hard_n} | stale={st.stale_n} ===')
+            f'Taught path started ({len(points)} points, {self.taught_loop}, from P{first + 1}, '
+            f'{gap * 100:.1f} cm away): '
+            + ' '.join(f'P{k + 1}={vec_to_str(p)}' for k, p in enumerate(points))
+            + f'; joint_1 of q_home {math.degrees(turn):+.0f} deg; '
+            f'cycle {self.trajectory.cycle_time:.2f}s nominal')
 
 
 def main(args=None):

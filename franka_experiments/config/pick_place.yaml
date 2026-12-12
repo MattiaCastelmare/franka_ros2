@@ -19,6 +19,10 @@ io:
 # trajectory_msgs/MultiDOFJointTrajectory stamped at its first point.
 # reference_only: true = publish the task (phase, cycle, clock, reference, preview)
 # without commanding: no q̈ and no q_des_state, another node tracks the preview.
+  # std_msgs/Bool, latched (the voice's "pause", from kuka-thales): true = the task clock goes to 0 at
+  # clock_s_ddot_max (the reference stops where it is); false = the task goes on from there
+  pause_topic:          /robot_pause
+
 preview:
   task_trajectory_topic: /task/trajectory
   preview_points:        20      # 0 = do not publish the preview
@@ -73,6 +77,24 @@ geometry:
   # start: bring the arm to q_home first
   max_start_gap:  0.25
 
+# Taught path (task:=taught, utils/taught_path.py, from kuka-thales 3/12/2026): points marked in hand
+# guiding run as the task instead of the pick & place: minimum-jerk moves through them in the order
+# marked, from the point closest to the arm. Positions only: the tool keeps the task orientation
+# (q_home's, the base turned toward the points), tilted where the joints need it up to taught_max_tilt_deg
+taught:
+  waypoints_file:       ''      # '' = the pick & place; easy_torque task:=taught sets it
+  # continuous: 1..n, 1 without stops (straight lines, blended at each point)
+  # closed: 1..n, 1 | back_and_forth: 1..n..1, stopping taught_wait_s at each point
+  taught_loop:          continuous
+  taught_peak_speed:    0.20    # [m/s] peak TCP speed of a move; continuous: the cruise speed
+  taught_min_move_time: 1.5     # [s] continuous: the speed ramp into the first point
+  taught_wait_s:        0.8     # [s] at each point (not continuous)
+  taught_flyby:         0.10    # [m] continuous: the blend at a point starts this far before it (at most half a line)
+  taught_min_z:         0.15    # [m] TCP z floor of a point (fr3_link0)
+  taught_max_yaw_deg:   60.0    # [deg] around the base from the points' mean direction (one tool yaw)
+  taught_max_start_gap: 0.60    # [m] farther from every point: the task does not start
+  taught_max_tilt_deg:  35.0    # [deg] the tool down, tilted only where the joint ranges need it
+
 # Phase durations [s]
 timing:
   move_time:     2.5  # [s] move to pick / place
@@ -110,6 +132,35 @@ sync:
   rot_err_max:      0.10
   q_des_max_error:  0.5    # [rad] |q_d - q| bound
   dq_des_max:       2.0    # [rad/s] |dq_d| bound
+
+# Posture recall (utils/osc.py PostureRecall, from kuka-thales 21/11/2026). The OSC above is a local 6D
+# tracker: after a CBF dodge it can stay stuck far from the task (kuka V3 20/11: error 0.45-0.96 m for
+# minutes; FR3 twin 12/12: a sphere dodge left fr3_link7 4 cm from fr3_link2, the state governor held the
+# task at half and the clock stalled for the rest of the run). When the position error stays above
+# recall_e_on (or the orientation error above recall_rot_on_deg) for recall_t_on, the q̈ blends
+# (recall_blend_s) into a joint-space pull toward the IK posture of the reference (seeded at the task home
+# posture, inside the CBF's ranges minus recall_ik_margin): q̈ = k_v·(sat(k_p·(q_ref − q), v_max) − q̇).
+# Back to the OSC below recall_e_off / recall_rot_off_deg. The CBF still filters it. Off with
+# commander:=mpc (reference_only).
+posture_recall:
+  recall_enabled:      true
+  recall_e_on:         0.15    # [m]
+  recall_rot_on_deg:   30.0    # [deg]
+  recall_t_on:         0.8     # [s]
+  recall_e_off:        0.06    # [m]
+  recall_rot_off_deg:  10.0    # [deg]
+  # [m] engage only if the CBF's nearest obstacle (/NS_1/cbf_status d_min) is farther; 0 = no condition.
+  # FR3 twin 12/12 (synthetic person reaching every 8.4 s): 0 engaged mid-dodge, 4 cycles in 100 s and EE
+  # error p50 7.3 mm; 0.25 -> 5 cycles, 2.6 mm (no recall 1.9 mm), the sphere trap still released. kuka-thales
+  # keeps 0: the real depth saw static phantoms ~10 cm from the tool, which would block the recall for good
+  recall_d_clear:      0.25
+  recall_cbf_status_topic: /NS_1/cbf_status
+  recall_blend_s:      0.5     # [s]
+  recall_k_p:          1.5     # [1/s]
+  recall_k_v:          4.0     # [1/s]
+  recall_v_max:        0.50    # [rad/s]
+  recall_refresh_m:    0.01    # [m] re-solve the IK when the reference moved this much
+  recall_ik_margin:    0.05    # [rad] inside the CBF's ranges
 
 # Null-space posture
 null_space:
