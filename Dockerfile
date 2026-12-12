@@ -323,6 +323,41 @@ print('onnxruntime', o.__version__, o.get_available_providers(), '<-', o.__file_
  && chown -R ${USERNAME}:${USERNAME} ${RTMW_DIR}
 
 # ============================================================================
+# voice_commander (from kuka-thales, 12/12/2026): Silero VAD, Whisper large-v3-turbo (faster-whisper, CTranslate2 on
+# the GPU) with Moonshine (transformers) as the CPU fallback, Kokoro TTS; audio via PortAudio -> ALSA -> the host's
+# PulseAudio (socket mounted by docker-compose.yml). torch stays the image's (2.13 cu130, franka_sim): silero-vad
+# without its torchaudio dependency (load_silero_vad needs torch only). CTranslate2 needs cuBLAS / cudart 12 (the
+# image's are 13): NVIDIA's wheels in /opt/cuda12, on LD_LIBRARY_PATH (sonames .12, no clash). The weights are
+# downloaded here, so the lab needs no network: ~/.cache/huggingface (Kokoro, Moonshine) and /opt/voice_models.
+# Pins as kuka-thales (transformers / tokenizers / hub that Kokoro and faster-whisper agree on); pytest 7.x: anyio
+# (from transformers) registers a plugin that breaks Ubuntu's pytest 6.2. Last layer: a change rebuilds only this.
+# ============================================================================
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libasound2-plugins pulseaudio-utils espeak-ng \
+    && rm -rf /var/lib/apt/lists/* \
+    && printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > /etc/asound.conf \
+    && python3 -m pip install --no-cache-dir --target /opt/cuda12 nvidia-cublas-cu12 nvidia-cuda-runtime-cu12 \
+    && mkdir -p /opt/voice_models && chown -R ${USERNAME}:${USERNAME} /opt/cuda12 /opt/voice_models
+ENV LD_LIBRARY_PATH=/opt/cuda12/nvidia/cublas/lib:/opt/cuda12/nvidia/cuda_runtime/lib:$LD_LIBRARY_PATH
+USER ${USERNAME}
+RUN printf 'numpy==1.26.4\nprotobuf<5\nmediapipe==0.10.20\ntorch==2.13.0\ntransformers==4.57.6\ntokenizers==0.22.2\nhuggingface-hub==0.36.2\n' > /tmp/pins.txt \
+    && python3 -m pip install --user --no-cache-dir --prefer-binary --timeout 120 --retries 10 -c /tmp/pins.txt \
+       'transformers==4.57.6' 'kokoro>=0.9.4' soundfile 'pillow>=9.1,<12' 'pytest>=7.4,<8' \
+       'faster-whisper>=1.1,<2' 'ctranslate2>=4.5,<5' \
+    && python3 -m pip install --user --no-cache-dir --no-deps silero-vad \
+    && python3 -m spacy download en_core_web_sm \
+    && rm /tmp/pins.txt \
+    && python3 -c "from huggingface_hub import snapshot_download; \
+snapshot_download('dropbox-dash/faster-whisper-large-v3-turbo', local_dir='/opt/voice_models/faster-whisper-large-v3-turbo'); \
+from transformers import pipeline; pipeline('automatic-speech-recognition', model='UsefulSensors/moonshine-base'); \
+from kokoro import KPipeline; list(KPipeline(lang_code='a', repo_id='hexgrad/Kokoro-82M')('Ready.', voice='af_heart')); \
+from silero_vad import load_silero_vad; load_silero_vad(); \
+import ctranslate2, torch; print('ctranslate2', ctranslate2.__version__, 'cuda devices', ctranslate2.get_cuda_device_count(), 'torch', torch.__version__)"
+# The weights are in the image: never ask the Hub at run time (Kokoro retried for 73 s without a network)
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+
+# ============================================================================
 # Runtime
 # ============================================================================
 USER ${USERNAME}

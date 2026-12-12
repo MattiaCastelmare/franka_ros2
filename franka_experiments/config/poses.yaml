@@ -1,0 +1,6 @@
+# Named joint poses of the FR3 (pose_server, voice "franka home" / "franka work"), fr3_joint1..7 [rad].
+# home = Franka's ready pose (franka_example_controllers move_to_start); work = the pick & place task's posture
+# (pick_place.yaml null_space.q_home, the TCP at the task home before z_offset). Both inside the CBF's ranges.
+poses:
+  home: [0.0, -0.7854, 0.0, -2.3562, 0.0, 1.5708, 0.7854]
+  work: [0.0, -0.785, 0.0, -2.356, 0.0, 1.578, 0.785]

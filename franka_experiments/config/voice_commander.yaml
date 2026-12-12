@@ -1,0 +1,404 @@
+# voice_commander: everything it hears and says, and its parameters (FR3; from kuka-thales 12/12/2026).
+#
+# Edit here, not in the node. With colcon's --symlink-install a change is live at the next start of
+# the node (no rebuild). test_voice_commander.py checks the rules marked (TESTED) below.
+#
+# Sections
+#   node       ROS parameter defaults (they can still be set with --ros-args -p name:=value)
+#   launch     easy_torque.launch.py arguments the voice can change, and their defaults
+#   keywords   spoken word → command, and the wake word
+#   negation   "no tracking" and co.
+#   phrases    what the node says
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+# node: ROS parameter defaults
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+node:
+  autostart: false              # true: announce and start the launch once ready
+  speak: true                   # false: phrases only in the log
+  # Speakers (Kokoro TTS)
+  voice: af_heart               # Kokoro voice (a* = American English)
+  lang: a
+  speech_speed: 1.0
+  output_device: ''             # sounddevice name or index; '' = default (PulseAudio)
+  echo_tail_s: 1.3              # [s] (9/12/2026 1.6 -> 1.3, user: answers come too late) after the node stops speaking its voice may still be in the mic
+                                # (PipeWire latency + room): only stop/end/shutdown pass meanwhile.
+                                # 1.2 was tuned with Kokoro's 0.45 s of silence after each phrase,
+                                # trimmed since: the same time after the voice
+  # ...but a command with the wake word that Whisper is sure of, at least this far above the room
+  # and not one of the node's phrases, is the operator's (said right after a short reply): it
+  # passes. 27/11/2026: the operator 13-20 dB, the node's voice in the mic 6-12 dB
+  overlap_min_snr_db: 12.0
+  output_gain_db: 12.0          # [dB] on top of Kokoro's level (soft-limited, never clips); 0 = as is
+  # Microphone (Silero VAD) and speech recognition (Moonshine)
+  input_device: ''              # python3 -m sounddevice lists the devices
+  vad_threshold: 0.5
+  silence_ms: 500.0             # pause that ends an utterance (HRAI: 30 frames, 1 s)
+  min_speech_ms: 120.0
+  max_utterance_s: 10.0         # "franka pick and place mpc no filter tracking" took 6 s (cut at 6)
+  # Room noise gate: the background level is measured at startup (keep quiet for this long, before
+  # "ready"), then follows the room slowly in the pauses. An utterance reaches the ASR only
+  # min_snr_db above it (90th percentile of its 32 ms frames): far voices and people talking to
+  # someone else are dropped. 0 = off. Every utterance logs its dB above the room: tune from there
+  noise_calibration_s: 3.0
+  noise_tau_s: 10.0             # [s] how fast the floor follows the room
+  min_snr_db: 6.0               # lab 25/11 (UMM-6, room -59 dBFS): commands 12-19 dB, normal voice 6-9 dropped at 10
+  # Speech recognition (25/11/2026 asr_bench, 50 clips: Whisper turbo 32/38 commands in 0.2 s,
+  # Moonshine ~1/40): whisper = faster-whisper on the GPU, the keywords as hotwords | moonshine.
+  # Whisper not loading (no GPU, no weights) falls back to asr_fallback_model, with an ERROR line
+  asr_backend: whisper
+  asr_model: /opt/voice_models/faster-whisper-large-v3-turbo   # whisper: folder (offline, in the image) or HF name
+  asr_compute_type: float16     # whisper on cuda; int8 on cpu
+  asr_fallback_model: UsefulSensors/moonshine-base
+  asr_device: ''                # '' = cuda (whisper) / cuda if torch sees it, else cpu (moonshine)
+  # whisper: said "before" each utterance, so it spells Kuka (asr_bench s2: 41/41 commands with a
+  # prompt, 38/41 without; live 25/11 "cook a", "cookout", "cool" for kuka). On a sound that is
+  # not clear speech (a far voice, a noise, the node's own voice) Whisper writes the prompt back:
+  # 26/11/2026 the old prompt 'Kuka, stop. Kuka, pause. Kuka, MPC, filter, tracking.' came back
+  # as "Kuka, pause." 11 times at 6-10 dB above the room (and 13 more over the node's own voice):
+  # the arm stopped on its own. So: NO command word in it (test_voice_commander checks), and an
+  # utterance made only of the prompt's words is dropped as an echo
+  asr_prompt: 'This is Franka, the robot arm.'
+  # whisper's mean log-probability below this: only a stop is obeyed ("not sure" on the terminal),
+  # and over the node's own voice not even that. asr_bench: real commands >= -0.42, the prompt
+  # read into silence -0.4..-0.9. Every [asr] log line has it: tune from there. -100 = off
+  asr_min_logprob: -0.55
+  # ...or below it down to this for a short command: the wake word first, then at most 3 words.
+  # 26/11/2026: "Kuka collab." at -0.57..-0.69 (7 times dropped), "Kuka cbf circle" -0.82; the
+  # long talk that named a command ("so then I say Kuka collab") -0.78 stays dropped
+  asr_min_logprob_short: -0.85
+  torch_threads: 4              # Kokoro: the start announcement in 1.8 s (4.7 s with 1); the model
+                                # work runs in the niced speakers/ASR threads, in short bursts
+  nice: 10                      # audio/model threads only
+  # Launches
+  launch_output: file           # file: the launch's output in launch_log_dir (the terminal keeps
+                                # ROBOT / YOU / COMMAND lines) | terminal: mixed in, as ros2 launch
+  launch_log_dir: ''            # '' = <ROS_LOG_DIR>/../voice (experiment_logs/voice in the container)
+  status_period_s: 2.0          # [s] a RUN line on the terminal while the task runs (0 = off)
+  # 27/11/2026: camera (the bag in simulation, with depth_camera_sim for the distances), tracker,
+  # distances and the debugging windows started once with the robot and kept up for the session
+  # (easy_torque perception_layer:=only); the tasks use them (perception_layer:=none). Tracking off
+  # = the task ignores the person (the tracker keeps running). false = each task starts its own
+  perception_layer: true
+  # Rates of the running task's topics (utils/health.py, 27/11/2026): a table health_settle_s after
+  # each start (joint states, controllers, MPC, CBF, camera, tracker, distances vs their nominal rates,
+  # the PC load when something is slow), then every health_period_s only the rows that change. A
+  # component under ~60 % of its nominal rate is also said ("Warning, tracker too slow."). 0 = off
+  health_period_s: 5.0
+  health_settle_s: 12.0         # [s] after the launch: e2e sim 27/11: at 7 s the MPC was still warming up (145 Hz)
+  camera_fps: 30.0              # the FR3 cell's RealSense rate: nominal of camera, depth distances
+  # The TCP more than task_lost_m off /task/reference for task_lost_s with nobody within
+  # task_lost_person_m: "Off the task." once (27/11/2026: the circle + MPC folded trap). Only said,
+  # nothing moves. task_lost_s 0 = off
+  task_lost_m: 0.15
+  task_lost_s: 8.0
+  task_lost_person_m: 0.6
+  # Narration (3/12/2026, voice/narrator.py): the robot says when it moves around the
+  # person ("avoid_start"), when the task stays stopped for them ("avoid_wait") and when it is back
+  # on its path ("avoid_end"). Avoiding = person within narrate_near_m and (MPC human rows binding,
+  # on the PREDICTED arm, or the TCP narrate_err_on_m off the reference, or the task clock below
+  # narrate_sdot_on) for narrate_on_s. Information only: nothing moves because of it
+  narrate: true                 # robot-tested 3/12 (false = silent)
+  narrate_near_m: 0.7           # [m]
+  narrate_err_on_m: 0.04        # [m]
+  narrate_err_off_m: 0.02       # [m]
+  narrate_sdot_on: 0.7
+  narrate_sdot_off: 0.9
+  narrate_on_s: 0.3             # [s] avoiding this long before it is said
+  narrate_off_s: 1.5            # [s] back on the task this long before "back to my task"
+  narrate_wait_s: 3.0           # [s] task clock ~0 this long: "waiting for you" (0 = never)
+  narrate_cooldown_s: 15.0      # [s] at most one start phrase in this time (no chatter)
+  # Taught path (3/12/2026, utils/taught_path.py): "franka mark" stores the TCP where the arm is
+  # (hand guiding, or held) as the next point; "franka path" runs them (task:=taught). A point is
+  # refused below taught_min_z, with a joint within taught_limit_margin of the task limits, or
+  # within taught_min_spacing of the last one. A start is from the arm when it is within
+  # taught_resume_gap of a point (tool within resume_max_angle_deg), else from work
+  taught_min_z: 0.15            # [m] as pick_place.yaml taught_min_z
+  taught_min_spacing: 0.05      # [m]
+  taught_limit_margin: 0.05     # [rad]
+  taught_max_points: 8
+  taught_resume_gap: 0.5        # [m] under pick_place.yaml taught_max_start_gap (0.6)
+  taught_max_tilt_deg: 35.0     # [deg] tool tilt from down a point may need, as pick_place.yaml
+  halt_timeout: 30.0            # [s] after "stop": SIGTERM if the launch is still up
+  launch_package: franka_experiments
+  launch_file: easy_torque.launch.py
+  robot_timeout_s: 40.0         # [s] at startup, for the robot's joint states (franka_bringup or the twin up)
+  poses_file: ''                # '' = config/poses.yaml of the package
+  pose_tolerance: 0.02          # [rad] max joint error to call a pose reached
+  # Where a task starts from ("resume" after hand guiding, any "start"): from where the arm is if
+  # it is near the task (the commander's own rise to the task, under the safety filter), else
+  # from work (pose_server first). Near: base within resume_j1_tol of the task's (the task turns
+  # with the base), TCP within resume_max_gap of the task start (pick & place refuses beyond
+  # 25 cm), tool within resume_max_angle_deg. utils/task_start.py. false = always from work
+  resume_in_place: true
+  resume_max_gap: 0.22          # [m]
+  resume_j1_tol: 0.2            # [rad] (11 deg)
+  resume_max_angle_deg: 30.0
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+# launch: the easy_torque.launch.py arguments chosen by voice, in the order they are announced.
+# Nothing is chosen at startup: each must be said (or given on the command line) before the first
+# start, or all at once with "franka default" (the values below, then said aloud); "start" with one
+# missing says what to choose. After a stop they keep their last value.
+#
+#   task          pick_place ("pick and place", "no circle") | circular ("circle") |
+#                 taught ("path": the points marked with "franka mark", utils/taught_path.py)
+#   commander     the controller: pick_place (said "nominal") | mpc
+#   control_mode  the safety filter: cbf ("filter") | nominal ("no filter")
+#   human         human tracking: true | false
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+launch: [task, commander, control_mode, human]
+
+# "franka default": all of them to these values ("franka default, mpc": then the MPC on top)
+defaults:
+  task: pick_place
+  commander: pick_place
+  control_mode: nominal
+  human: 'false'
+
+# fixed: arguments always passed to easy_torque.launch.py for a mode, never chosen by voice (an
+# argument given on the command line wins)
+fixed:
+  sim:
+    # tracking in simulation = a recorded FR3 person (human_bag), not the synthetic arm; the twin's own
+    # recorded-robot check and the bag's calibration are set by the launch
+    human_bag: /bags/cbf_final
+  real: {}
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+# keywords: spoken word → command (every utterance needs the wake word first: "franka, mpc, start")
+#
+#   [pause]                said "stop" (26/11/2026: "pause" removed, Whisper wrote it from its
+#                          prompt): /robot_pause true, the arm held at zero velocity, everything
+#                          stays up. In hand guiding: held in position control
+#   [end]                  end the task (soft stop, its nodes closed); the robot stays up and
+#                          active: another configuration can start at once
+#   [shutdown]             end the task, then the robot (driver off, brakes), then voice control
+#   [connect]              after an FR3 stop: error recovery, else the robot layer again
+#   [start]                after a pause: go on; otherwise: launch with the current arguments
+#   [status]               say the state and the arguments
+#   [defaults]             every launch argument to its value in `defaults` above
+#   [goto, <pose>]         a pose of config/poses.yaml on the running robot (ends the task first)
+#   [collab]               hand guiding where the arm is: end the task (it stops), then the FR3 gravity
+#                          compensation controller, zero torque (the arm moves by hand,
+#                          stays where left). stop / end: held there in position control
+#   [resume]               back to the task: position control, then the task as it was, from
+#                          the arm if it is near the task, else from work (after a pause: go
+#                          on, as start)
+#   [mark]                 the TCP where the arm is as the next point of the taught path (hand
+#                          guiding or held; not while a task runs): "Point 3."
+#   [forget]               delete the taught points (kept once as <file>.old)
+#   [set, <arg>, <value>]  a launch argument for the next launch (a key of `launch` above)
+#
+# Lower-case single words; aliases are for what the ASR writes instead of the keyword. Words
+# within a small spelling distance (fuzzy_cutoff) match too ('filters', 'stopp'); two words the
+# ASR writes apart are tried joined ('check point').
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+fuzzy_cutoff: 0.8               # difflib ratio; 1.0 = exact words only
+
+# Wake word: only the words said AFTER it count ("franka, go home"); an utterance without it is
+# ignored, except for the actions in `exempt` (e.g. [pause, shutdown]: a missed wake word must not
+# cost a stop). words: the wake word and what the ASR writes instead of it (same fuzzy_cutoff)
+wake:
+  required: true
+  # The wake word, then what the ASR writes instead of it. Whisper with the prompt (asr_prompt)
+  # wrote "kuka" in 41/41 commands (25/11/2026 asr_bench s2); words that sound like it match too
+  # ("cook a", "cooka", "cuca": c/k, oo/u), 4 letters at least ("cook" alone does not)
+  # 26/11/2026: "Coca-Cola" for "franka collab" twice (cola matches collab)
+  words: [franka, frank, franca]
+  exempt: []
+
+keywords:
+  # Run control: "stop" holds the arm (nothing closes), "end" closes the task (the robot stays
+  # up), "shutdown" closes everything. No "pause": see asr_prompt
+  stop:        [pause]
+  end:         [end]
+  finish:      [end]
+  shutdown:    [shutdown]
+  connect:     [connect]
+  start:       [start]
+  status:      [status]
+  default:     [defaults]
+  # Named poses
+  home:        [goto, home]
+  work:        [goto, work]
+  # Hand guiding and back to the task ("franka collab" ... "franka resume"). Not in asr_prompt:
+  # Whisper reads the prompt back on a noise, and these move the arm
+  collab:      [collab]
+  colab:       [collab]
+  collaborate: [collab]
+  collaboration: [collab]
+  # 27/11/2026, what Whisper wrote for "franka collab" (two words are tried joined): only after
+  # the wake word, so "con l'altro" in a sentence does nothing
+  pollado:     [collab]
+  collado:     [collab]
+  conlab:      [collab]
+  conlaltro:   [collab]
+  conladmine:  [collab]
+  resume:      [resume]
+  # Controller: nominal or MPC
+  nominal:     [set, commander, pick_place]
+  mpc:         [set, commander, mpc]
+  predictive:  [set, commander, mpc]
+  # Safety filter on ("no filter": off)
+  filter:      [set, control_mode, cbf]
+  cbf:         [set, control_mode, cbf]
+  # Human tracking
+  tracking:    [set, human, 'true']
+  track:       [set, human, 'true']
+  # Task ("pick and place": "pick" alone is enough)
+  pick:        [set, task, pick_place]
+  circle:      [set, task, circular]
+  circular:    [set, task, circular]
+  # Taught path: "franka collab", "franka mark" at each point (3 or more), "franka path, resume"
+  path:        [set, task, taught]
+  taught:      [set, task, taught]
+  mark:        [mark]
+  marc:        [mark]
+  forget:      [forget]
+
+# Words that count only as the WHOLE command after the wake word ("franka and"), never inside a
+# sentence. 9/12/2026: Whisper writes "and" for "franka end"; as a keyword it would also end the
+# task on "franka pick and place"
+alone:
+  and:         [end]
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+# negation: a negation word one word before a [set] keyword (or two, with no other keyword in
+# between) gives the inverse value; before a [goto] it drops it ("don't go home").
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+negation:
+  words: ['no', 'not', without, disable, 'off', remove, dont, don]
+  inverse:                      # [arg, value said] → value set
+    - [commander, mpc, pick_place]
+    - [commander, pick_place, mpc]
+    - [control_mode, cbf, nominal]
+    - [human, 'true', 'false']
+    - [task, circular, pick_place]
+    - [task, taught, pick_place]
+
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+# phrases: what the node says. Short: names, not sentences
+#
+# (TESTED) No phrase may contain the wake word, nor a stop, pause or shutdown keyword, nor a word that
+# fuzzy-matches one ("paused" does): what the microphone hears while the node speaks is checked
+# for those only, and the node would obey its own voice.
+# ─────────────────────────────────────────────────────────────────────────────────────────────
+phrases:
+  # the answers to the usual commands, synthesised at startup (all 45 phrases took 45 s, ~1 s each next to the VAD:
+  # the rare ones are synthesised when said); keys of messages below
+  quick: [starting, robot_halted, robot_reconnecting, robot_ready, set, going, holding, resuming, ending, arrived, set_next_start, closing, idle, still_holding,
+          goto_after_halt, busy, collab_after_halt, free, resume, via_work, avoid_start, avoid_wait, avoid_end]
+  # Opening of the announcement, by mode
+  # (no full stop: the announcement is one sentence, "Simulation, pick and place, MPC, ...")
+  modes:
+    real: Real robot
+    mock: Mock hardware
+    sim: Simulation
+    gazebo: Gazebo
+
+  unknown_mode: Mode {mode}
+
+  # The announcement before every start: the mode, then the launch arguments above by name, in
+  # that order, one sentence ("Simulation, pick and place, MPC, filter, tracking.")
+
+  # What to choose, for an argument not said yet ("Say nominal or MPC, filter or no filter.")
+  choose:
+    task: pick and place, circle or path
+    commander: nominal or MPC
+    control_mode: filter or no filter
+    human: tracking or no tracking
+
+  # How a launch argument is said: [arg, value, phrase]. Anything missing is said as
+  # "<arg> <value>"
+  settings:
+    - [commander, mpc, MPC]
+    - [commander, pick_place, nominal]
+    - [control_mode, cbf, filter]
+    - [control_mode, nominal, no filter]
+    - [human, 'true', tracking]
+    - [human, 'false', no tracking]
+    - [task, circular, circle]
+    - [task, pick_place, pick and place]
+    - [task, taught, taught path]
+
+  # Everything else. {setting} = a settings phrase, {pose} = a pose name
+  messages:
+    # Node and launch
+    ready: Ready.
+    checks_failed: '{names} not ready.'       # at startup, instead of "ready" ("camera and robot")
+    missing: Say {choices}.                   # start with launch arguments not chosen yet
+    starting: Starting.
+    halting: Halting.
+    halted: Task ended.                       # after "end": the robot is still up
+    ending: Ending the task.
+    closing: Closing everything.              # never "shutting down": it would match "shutdown"
+    robot_not_ready: Robot not ready.
+    robot_ready: Robot ready.
+    connecting: Reconnecting the robot.
+    robot_lost: Robot connection lost.
+    # An FR3 stop: "Robot halted." at once (synthesised at startup), then the reason when libfranka / the twin
+    # gives it (voice/franka_stop.py): "Session suspended on the pendant, reconnecting." The whole phrase in one went
+    # out 2-4 s late the first time (its synthesis), immediate only from the second stop on
+    robot_halted: Robot halted.
+    robot_reconnecting: Reconnecting.                         # no reason in the log (Desk says why)
+    robot_halted_reason: '{reason}, reconnecting.'
+    robot_halted_only: '{reason}.'
+    task_lost: Off the task, check the arm.                   # _watch_task_error (never "stop")
+    # Taught path ("franka mark", "franka forget", task:=taught). {n} = a number of points
+    point_marked: Point {n}.
+    point_low: Too low, not marked.
+    point_limits: Joint limit too near, not marked.
+    point_close: Too close to the last point.
+    point_reach: Out of reach, not marked.
+    point_failed: Arm position unknown, not marked.
+    points_full: 'Already {n} points, the most.'
+    point_busy: Not while the task runs.
+    points_forgotten: Points deleted.
+    need_points: Mark at least {n} points.
+    path_refused: Path out of reach, not started.   # the commander's start checks, done first
+    # Narration (narrate: true): never "stop"/"end"/"shutdown" (the echo is checked for them)
+    avoid_start: I see you, moving around you.
+    avoid_wait: Waiting for you to move.
+    avoid_end: All clear, back to my task.   # not "track": a keyword (tracking)
+    health_problem: '{text}'                                  # health.spoken_problem: "Warning, tracker too slow."
+    robot_failed: Robot cannot restart, check Desk.   # refused at once, every time
+    ended: Launch ended.
+    cancelled: Cancelled.
+    idle: Not running.
+    busy: Already running.
+    wait: Wait, halting.
+    # Status
+    status_running: Running.
+    status_holding: Holding.
+    status_halting: Halting.
+    # Pause
+    holding: Holding.
+    still_holding: Already holding.
+    resuming: Going on.
+    # Launch arguments: only "Set." while choosing (one per utterance); the announcement of
+    # "franka start" reads them all
+    set: Set.
+    set_next_start: Set, next start.          # while a task runs: from the next start
+    # Poses
+    going: Going to {pose}.
+    goto_after_halt: Halting, then {pose}.
+    goto_pending: '{pose} after the halt.'
+    goto_same: Already going to {pose}.
+    moving: Going to {pose}.
+    arrived: At {pose}.
+    not_arrived: '{pose} not reached.'
+    pose_ended: Pose launch ended.
+    # Hand guiding ("collab") and back ("resume")
+    collab_after_halt: Collaboration, halting first.   # then the switch, then "free"
+    collab_pending: Collaboration after this.
+    free: Free to move, guide the arm.
+    already_free: Already free to move.
+    status_free: Free to move.
+    resume: Back to the task.                 # then the start announcement
+    via_work: Too far, going to work first.   # a start with the arm far from the task
+    wait_switch: Wait, switching mode.        # a control-mode switch is never cut halfway
+    mode_failed: Mode switch failed.
+    collab_failed: Collaboration failed, arm held.
+    no_pose: No pose {pose}.
+    no_mode: 'Unknown mode: pass mode.'
