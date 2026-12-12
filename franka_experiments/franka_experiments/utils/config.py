@@ -41,31 +41,26 @@ import yaml
 from ament_index_python.packages import get_package_share_directory
 
 
+def parse_cpus(spec: str) -> list:
+    """'0-5' / '0,2,4' / '0-3,8' -> sorted list of CPU indices; '' -> []. Raises ValueError on a malformed list."""
+    cpus = set()
+    for part in str(spec).replace(' ', '').split(','):
+        if not part:
+            continue
+        lo, _, hi = part.partition('-')
+        cpus.update(range(int(lo), int(hi or lo) + 1))
+    return sorted(cpus)
+
+
 def resolve_log_dir(fallback: str = 'ros2_experiments') -> str:
-    """Default directory a node writes its run logs into.
+    """Default directory a node writes its run logs into, first hit wins:
 
-    Resolution order, first hit wins:
+    1. ``$FRANKA_LOGS_DIR``;
+    2. ``<package source>/franka_logs`` (the repo is mounted in the container, so the files are visible on the host;
+       git-ignored), the source tree recognised by its ``package.xml``;
+    3. ``~/<fallback>`` (installed-only deployment).
 
-    1. ``$FRANKA_LOGS_DIR`` — the escape hatch, for a run whose logs belong
-       somewhere specific (a bag directory, a USB stick, a CI artifact path).
-    2. ``<package source>/franka_logs`` — the repo's own log directory. This is
-       the one that matters in the normal setup: the container mounts the repo
-       at ``/ros2_ws/src``, so a file written here is visible **on the host**
-       immediately, with no ``docker cp``. ``$HOME`` inside the container is not
-       mounted, so the old default put every run somewhere the operator could
-       not reach from their own file manager. It is also already in
-       ``.gitignore``, so runs do not pollute ``git status``.
-    3. ``~/<fallback>`` — when the source tree is not there (an installed-only
-       deployment, or a copy install), which is the pre-existing behaviour.
-
-    The source tree is identified by ``package.xml`` sitting next to the
-    candidate, not by the path shape: under a COPY install this module lives in
-    ``site-packages`` and the relative walk would otherwise invent a directory
-    three levels up from nowhere.
-
-    Never raises: an unwritable candidate falls through to the next one, because
-    a logger that refuses to start is a logger that was not there when it
-    mattered.
+    Never raises: an unwritable candidate falls through to the next.
     """
     import pathlib
 
@@ -270,23 +265,8 @@ def load_launch_defaults() -> Tuple[dict, str]:
 
 # TODO[LEGACY]: duplicates load_package_config for the fr3_*.yaml files (same resolved path) | confidence: low | superseded-by: load_package_config (same module) | flagged: 2026-09-01
 def load_package_yaml(pkg: str, rel: str) -> dict:
-    """Load a YAML file addressed as (package, path relative to its share dir).
-
-    MOVED here from ``nodes/cbf_safety_filter.py`` in Phase 3.
-
-    Args:
-        pkg: ROS package name, e.g. ``'franka_experiments'``.
-        rel: Path relative to that package's share directory, e.g.
-            ``'config/fr3_control.yaml'``.
-
-    Returns:
-        The parsed YAML document.
-
-    Note:
-        Overlaps :func:`load_package_config` for the ``fr3_*.yaml`` files —
-        ``load_package_yaml('franka_experiments', 'config/fr3_control.yaml')``
-        and ``load_package_config('control')`` resolve to the same file. Kept
-        distinct because the call sites differ; see LEGACY.md.
+    """Load a YAML file addressed as (package, path relative to its share dir), e.g.
+    ``('franka_experiments', 'config/fr3_control.yaml')`` (the same file as ``load_package_config('control')``).
     """
     with open(os.path.join(get_package_share_directory(pkg), rel)) as f:
         return yaml.safe_load(f)
@@ -366,21 +346,9 @@ def load_franka_joint_limits(
 
 
 # ── CBF safety filter: the whole parameter block, as data ────────────────────
-#
-# Every knob of ``nodes/cbf_safety_filter`` lives here as ``name: (kind,
-# bounds)`` and nowhere else. The VALUES live in
-# ``config/fr3_control.yaml`` under ``params:`` and nowhere else either — this
-# table carries only the type and the validation range, which are not
-# configuration: a launch file must be able to retune a gain, not to widen the
-# range a gain is allowed to take.
-#
-# The pattern this replaces had the default written twice, once in the YAML and
-# once in the node, and they had drifted: ``qp_rate_hz`` read 200.0 in the node
-# against 100.0 in the YAML, ``d_safe`` 0.2 against 0.15,
-# ``joint_limit_row_horizon`` 0.6 against 0.30. The YAML won every time — the
-# key exists, so ``p.get`` never reached its default — which made the node-side
-# numbers dead code that nonetheless read like the configuration. A missing key
-# is now a startup failure naming the key, not a silent fallback.
+# Every knob of nodes/cbf_safety_filter as ``name: (kind, bounds)``. The VALUES live only in fr3_control.yaml
+# ``params:``; this table holds type and validation range (not configuration: a launch file may retune a gain, not
+# widen its range). A missing key is a startup failure naming the key, never a silent node-side default.
 
 CBF_PARAM_SPEC = {
     'qp_rate_hz': ('float', dict(positive=True, maximum=1000.0)),
@@ -414,6 +382,13 @@ CBF_PARAM_SPEC = {
     'joint_limit_row_velocity_horizon': ('bool', dict()),
     'joint_limit_row_horizon_lead': ('float', dict(minimum=1.0, maximum=10.0)),
     'self_collision_rows_enabled': ('bool', dict()),
+    'workspace_rows_enabled': ('bool', dict()),
+    'workspace_z_min': ('float', dict(minimum=-1.0, maximum=2.0)),
+    'workspace_z_max': ('float', dict(minimum=-1.0, maximum=3.0)),
+    'workspace_reach_max': ('float', dict(positive=True, maximum=3.0)),
+    'workspace_horizon': ('float', dict(positive=True, maximum=1.0)),
+    'rho_slack_workspace': ('float', dict(positive=True)),
+    'publish_shield_rows': ('bool', dict()),
     'self_collision_row_margin': ('float', dict(minimum=0.0, maximum=0.5)),
     'self_collision_row_horizon': ('float', dict(positive=True, maximum=1.0)),
     'self_collision_max_rows': ('int', dict(minimum=1, maximum=32)),
@@ -555,6 +530,12 @@ CBF_PARAM_SPEC = {
     'human_prediction_k_sigma': ('float', dict(minimum=0.0, maximum=5.0)),
     'human_prediction_margin_max': ('float', dict(minimum=0.0, maximum=1.0)),
     'rho_slack_prediction': ('float', dict(positive=True)),
+    'human_prediction_rho_schedule': ('str', dict(choices=('fixed', 'distance', 'sigma'))),
+    'human_prediction_rho_near': ('float', dict(positive=True)),
+    'human_prediction_rho_far': ('float', dict(positive=True)),
+    'human_prediction_rho_d_near': ('float', dict(minimum=0.0, maximum=2.0)),
+    'human_prediction_rho_d_far': ('float', dict(minimum=0.0, maximum=2.0)),
+    'human_prediction_rho_sigma_drop': ('float', dict(minimum=0.0, maximum=1.0)),
     'extra_k0_cbf': ('float', dict(minimum=0.0, maximum=10000.0)),
     'extra_k1_cbf': ('float', dict(minimum=0.0, maximum=10000.0)),
     'enable_weighted_slack': ('bool', dict()),
@@ -632,18 +613,9 @@ def load_cbf_config(node, pkg: str = 'franka_experiments',
                     rel: str = 'config/fr3_control.yaml'):
     """Load the CBF filter's configuration and declare every parameter.
 
-    Args:
-        node: The node to declare the parameters on.
-        pkg / rel: Where the configuration lives. Defaults to the file the
-            torque-control stack actually launches with.
-
     Returns:
-        ``(topics, P)`` — the raw ``topics:`` mapping, and a namespace with one
-        attribute per entry of :data:`CBF_PARAM_SPEC`, named exactly as the YAML
-        key so a call site greps straight to the configuration and to
-        ``ros2 param list``. ``P.config_path`` carries the file it actually
-        read: that is the INSTALLED copy, not the one being edited, and the
-        difference between the two is a whole class of startup failure.
+        ``(topics, P)``: the raw ``topics:`` mapping and a namespace with one attribute per :data:`CBF_PARAM_SPEC`
+        entry, named as the YAML key. ``P.config_path`` is the file actually read (the INSTALLED copy).
 
     Raises:
         KeyError: a spec entry has no value in the YAML.

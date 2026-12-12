@@ -25,7 +25,7 @@ from std_msgs.msg import Float64MultiArray
 
 from franka_msgs.msg import HumanArmState
 from franka_experiments.nodes.mpc_commander import MPCCommander
-from franka_experiments.utils.arm_forecast import TAU_GRID
+from franka_experiments.utils.arm_forecast import N_ROBOT, TAU_GRID, mode_profiles
 from franka_experiments.utils.constants import FR3_JOINT_NAMES
 from franka_experiments.utils.human_utils import fill_ee_trajectory_msg, make_ee_trajectory_msg
 
@@ -658,7 +658,10 @@ def test_no_fast_tick_without_a_recent_build(context):
     assert not sent
     one_cycle(node, clock)
     sent.clear()
-    _fast_tick(node, clock, Q, QD, 0.11)          # the build is older than 2·dt
+    _fast_tick(node, clock, Q, QD, 0.11)          # older than 2·dt, within the watchdog + a period: still re-solved
+    assert sent and node.fast_ready
+    sent.clear()
+    _fast_tick(node, clock, Q, QD, node.fast_max_build_age_s + 0.01)   # past it: no tick
     assert not sent and not node.fast_ready
     node.destroy_node()
 
@@ -765,7 +768,7 @@ def test_with_the_fast_re_solve_the_jerk_starts_from_our_own_command(context):
 
 
 def test_parse_cpus():
-    from franka_experiments.utils.mpc_build_process import parse_cpus
+    from franka_experiments.utils.config import parse_cpus
     assert parse_cpus('') == [] and parse_cpus('0-5') == [0, 1, 2, 3, 4, 5]
     assert parse_cpus('0,2, 4') == [0, 2, 4] and parse_cpus('0-1,8') == [0, 1, 8]
 
@@ -785,3 +788,30 @@ def test_branch_weights_set_the_lead_branch_and_floor_the_weights(context, tmp_p
     assert node.problem.lead_branch == 0 and node.problem.most_probable_branch == 0
     assert node.problem.diag.solved
     node.destroy_node()
+
+
+def test_a_model_that_reads_the_robot_gets_it_at_the_images_capture(context, tmp_path):
+    """Joint states for 0.3 s with joint_1 turning; the arm's image captured 0.1 s ago: the forecast reads the
+    robot then (its control points, the TCP's velocity over a tracker period), not now."""
+    n_in, n_out = 28 * 15 + 13 + N_ROBOT, 3 * (len(TAU_GRID) * 12 + 1)
+    path = str(tmp_path / 'robot.npz')
+    np.savez(path, tau_grid=TAU_GRID, lags=np.arange(0, 30, 2), n_modes=3, n_layers=1, profiles=mode_profiles(3),
+             weight0=np.zeros((n_out, n_in)), bias0=np.zeros(n_out), robot=True)
+    node, clock = make_node(context, human_mode='learned', n_branches=3, forecast_model=path)
+    try:
+        assert node.humans.reads_robot
+        w = np.array([0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        q_at = lambda t: Q + w * (t - NOW)
+        for k in range(76):
+            clock.t = NOW - 0.3 + 0.004 * k
+            node.joint_state_cb(JointState(name=list(FR3_JOINT_NAMES), position=q_at(clock.t).tolist(), velocity=w.tolist()))
+        msg = arm_near_tcp(node, clock)                       # captured at NOW - 0.1
+        robot = node.humans.arm_state(msg, node.active_sides[-1], clock.now())
+        points, radii, tcp_velocity = robot
+        expected, expected_radii = node.robot.control_points_at(q_at(NOW - 0.1))
+        assert np.allclose(points, expected, atol=1e-3) and np.allclose(radii, expected_radii)
+        before, _ = node.robot.control_points_at(q_at(NOW - 0.1 - 1.0 / 30.0))
+        assert np.allclose(tcp_velocity, (expected[-1] - before[-1]) * 30.0, atol=0.02)
+        assert np.linalg.norm(tcp_velocity) > 0.1
+    finally:
+        node.destroy_node()

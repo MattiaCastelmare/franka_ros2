@@ -1,42 +1,14 @@
-"""Construction and interpretation of the distance messages.
+"""Construction and interpretation of the distance messages (the publishing stays with the callers):
 
-OWNS
-----
-Everything that turns ``DistanceEngine`` control-point results into the
-ROS messages the CBF chain consumes, and the scalar classifications that go
-inside them:
+* :func:`build_cp_messages`: (MultiDistance, MultiLinkDistance) pair from DistanceEngine results
+* :func:`labelled_links`: the per-control-point labels the CBF keys its rows on
+* :func:`get_safety_zone`: distance → zone label
+* :func:`find_pt_confidence`: distance + pixel count → confidence
 
-* :func:`build_cp_messages`  — (MultiDistance, MultiLinkDistance) pair
-* :func:`annotate_track_fields` — fills the obstacle-track fields in place
-* :func:`get_safety_zone`    — distance → zone label
-* :func:`find_pt_confidence` — distance + pixel count → confidence scalar
-* :func:`no_obs_warn`        — throttled "no obstacle" debug log
-
-DOES NOT OWN
-------------
-* Computing the distances themselves — that is ``utils.distance_engine``.
-* Geometry / TF / control-point definition — that is ``utils.distance_utils``.
-* Publishing; callers own their publishers.
-
-Message shape
--------------
-``MultiDistance`` carries one entry per SEGMENT (argmin over that segment's
-control points) and is the legacy topic, consumed by the visualiser and the
-logger.  ``MultiLinkDistance`` — the topic the CBF chain reads — carries one
-entry per CONTROL POINT, so ``robot_link_name`` repeats across the CPs of a
-link and the filter builds one HOCBF row for each.  It used to be pooled to
-argmin per link too, which hid 6 of the 11 CPs from the QP entirely.
-
-``LinkDistance.distance`` is the surface gap: capsule radius and mask-dilation
-margin already subtracted by ``DistanceEngine``, clamped at 0.  A gap of
-exactly 0.0 means "at the capsule surface" and is published ``valid`` — it is a
-measurement, not a dropout.
-
-Hot-path note: :func:`build_cp_messages` runs once per camera frame (~30 Hz),
-not on the 100 Hz control loop.  Per-CP publishing raised the LinkDistance
-allocation count from ~5 to ~11 per frame, which is immaterial at 30 Hz but is
-the reason the QP's ``n_c`` now ranges over 11 values instead of 5 (see
-``cbf_obstacle_horizon`` in fr3_control.yaml for why that matters to OSQP).
+``MultiDistance`` (legacy: visualiser, logger) has one entry per SEGMENT (argmin over its control points);
+``MultiLinkDistance``, read by the CBF, one per CONTROL POINT, so ``robot_link_name`` repeats within a link and the
+filter builds one row each. ``LinkDistance.distance`` is the surface gap (radius and dilation margin subtracted,
+clamped at 0); exactly 0.0 is a valid measurement.
 """
 from __future__ import annotations
 
@@ -144,16 +116,8 @@ def build_cp_messages(
     min_thresh = thresholds['min_thresh']
     max_thresh = thresholds['max_thresh']
 
-    # Single pass: best result per segment index (MultiDistance), and every
-    # control point grouped by end-link (MultiLinkDistance).
-    #
-    # MultiLinkDistance used to keep only argmin over each link's control
-    # points, collapsing 11 CPs to 5 entries — the other 6 never reached the
-    # CBF at all, so a link could be pulled clear at its closest CP while a
-    # second CP on the SAME link kept closing on the obstacle.  The QP has
-    # always assembled one HOCBF row per entry it receives (it was never
-    # min-only), so publishing per-CP is what actually turns on simultaneous
-    # multi-CP activation; cbf_safety_filter needs no change to consume it.
+    # Single pass: best result per segment index (MultiDistance) and every control point grouped by end-link
+    # (MultiLinkDistance; pooled to one per link, a second CP on the same link could close on the obstacle unseen).
     seg_best: dict[int, ControlPointResult] = {}
     by_link:  dict[str, list] = {}
     for r in cp_results:
@@ -191,17 +155,9 @@ def build_cp_messages(
     multi_msg.header.frame_id = frame_id
     multi_msg.distances       = entries
 
-    # ── MultiLinkDistance (one LinkDistance per CONTROL POINT) ────────────
-    # Ordered by segment_links, then by (seg_idx, cp_idx) within a link, so the
-    # row order the CBF sees is stable frame to frame.  That matters: OSQP
-    # reuses its factorization while n_c holds and only pushes new Ax values,
-    # so a permuted row order would silently degrade every warm start.
-    #
-    # robot_link_name repeats across the CPs of one link — that is intended and
-    # safe.  cbf_safety_filter uses it only to resolve a Pinocchio frame id, and
-    # then calls point_jacobian(fid, ob.pr), which builds the Jacobian of the
-    # arbitrary world point ob.pr rigidly attached to that frame.  Each CP
-    # therefore gets its own correct row from its own closest_point_robot.
+    # MultiLinkDistance, one LinkDistance per CONTROL POINT, ordered by segment_links then (seg_idx, cp_idx): the row
+    # order the CBF sees is stable frame to frame (OSQP warm starts depend on it). The repeated robot_link_name only
+    # resolves a frame id; each CP's Jacobian is built at its own closest_point_robot.
     link_entries = []
     link_cluster_ids = []
     for lk in segment_links:
@@ -224,35 +180,12 @@ def build_cp_messages(
             if rng is not None and math.isfinite(rng) and rng > 0.0:
                 ld.range_m = float(rng)
             ld.distance   = d
-            # d >= 0.0, NOT d > 0.0.  DistanceEngine clamps the surface gap with
-            # np.maximum(..., 0.0), so a control point that has reached the
-            # capsule surface reports EXACTLY 0.0.  The old `d > 0.0` therefore
-            # marked the single most dangerous sample invalid, and
-            # cbf_safety_filter._on_distances (`for ld in msg.links if ld.valid`)
-            # dropped that CP's HOCBF row from the QP at the exact moment it was
-            # needed.  The clamp is reachable well before physical contact: the
-            # EE dilation margin subtracted upstream is 24 px, i.e. ~0.11 m at
-            # Z = 2 m.  Zero is a valid, maximally-urgent measurement — only a
-            # non-finite distance or a missing direction is not.
+            # d >= 0.0, not > 0.0: a control point at the capsule surface reports exactly 0.0 (clamped upstream, reachable
+            # well before contact), the most urgent measurement of all. Only a non-finite distance or no direction is invalid.
             ld.valid      = math.isfinite(d) and d >= 0.0 and di is not None
-            # ── Confidence: the real one, not a constant (roadmap Step 7) ──
-            # This used to be 1.0 unconditionally, which made the filter's
-            # ``min_confidence`` gate INERT: a threshold that every entry passes
-            # by construction is not a threshold. It now carries the same
-            # figure the MultiDistance path has always carried — pixel count and
-            # range, via find_pt_confidence — so a control point backed by four
-            # depth samples at the far end of the range is distinguishable from
-            # one backed by five hundred.
-            #
-            # The exception is the CONTACT REGIME, below min_thresh. Those
-            # entries are the most urgent measurements in the frame and must not
-            # be dropped, but they are also where self-detection lives (the
-            # arm's own body read as an obstacle at a few centimetres). They are
-            # published with a flat 0.5: above the shipped min_confidence (0.2)
-            # so the row survives, below anything a clean measurement scores, so
-            # it is visibly marked. This is the self-detection guard the old
-            # code implemented by DROPPING the frame — same intent, without the
-            # blind spot.
+            # Confidence from pixel count and range (find_pt_confidence), so the filter's min_confidence gate means
+            # something. In the CONTACT REGIME (below min_thresh), where self-detection lives, a flat 0.5: above
+            # min_confidence so the row survives, below any clean measurement so it is visibly marked.
             if math.isfinite(d) and d < min_thresh:
                 ld.confidence = 0.5
             else:
@@ -288,40 +221,18 @@ def _cp_rows(results):
 
 
 def labelled_links(msg):
-    """Yield ``(label, ld)`` for every entry of a MultiLinkDistance.
+    """Yield ``(label, ld)`` for every entry of a MultiLinkDistance, valid or not.
 
-    ``label`` is ``'<robot_link_name>#<k>'`` with k counting the CONTROL POINTS
-    of THIS link, and the counter advances for every control point — invalid
-    ones included. That last clause is the whole reason this function exists.
+    ``label`` is ``'<robot_link_name>#<k>'``, k counting the CONTROL POINTS of this link, advanced for EVERY entry
+    (invalid ones included). The convention is a contract between three places: this module writes the track fields
+    of the entry a ``skip_keys`` label names, ``cbf_safety_filter`` keys every per-control-point filter on it, and
+    CBFDIAG prints it. Counting only the kept entries (as the consumer once did) shifted every later label when one
+    was dropped, handing filters another control point's state. ``msg.links`` order is contractual (see
+    ``build_cp_messages``), so the position is a stable identity.
 
-    Multi-obstacle rows (multi_obstacle_k > 1): an entry with the same link and
-    ``closest_point_robot`` as the one before it but a DIFFERENT
-    ``closest_point_human`` is another obstacle of the same control point, and
-    is labelled ``'<link>#<k>.<rank>'`` (rank >= 1) without advancing k. Rank 0
-    keeps the bare ``'<link>#<k>'``, so every k = 1 label is unchanged and
-    rank-0 labels never shift when a control point gains or loses extras.
-    ``build_cp_messages`` emits the ranks of one control point adjacently.
-
-    The convention is a contract between three places: this module writes the
-    track fields of the entry a ``skip_keys`` label names, ``cbf_safety_filter``
-    keys every per-control-point filter on the same label, and CBFDIAG prints
-    it. It used to be open-coded on each side, and the two implementations
-    disagreed: the consumer counted only the entries it had KEPT (valid, inside
-    the obstacle horizon, enough Jacobian leverage, finite), so dropping the
-    nearest control point of a link shifted every later one down by one — a
-    self-detection skip landed on the wrong control point, and the barrier's
-    recovery EMA, the residual closing-speed estimator, its rotation guard, the
-    v_obs median and the uncertainty EMA were all handed another control
-    point's state mid-run.
-
-    ``msg.links`` is ordered by ``segment_links`` and then by
-    ``(seg_idx, cp_idx)`` within a link, and ``build_cp_messages`` documents
-    that order as contractual (OSQP warm starts depend on it), so the position
-    of an entry is a stable identity for the control point that produced it.
-
-    Yields every entry, valid or not; callers decide what to do with
-    ``ld.valid``. Skipping them here would put the counter back inside a filter,
-    which is the bug.
+    An entry with the same link and ``closest_point_robot`` as the previous one but a different
+    ``closest_point_human`` is another obstacle of the same control point: ``'<link>#<k>.<rank>'`` (rank >= 1), k not
+    advanced.
     """
     seen: dict = {}
     prev = None          # (robot key, human point) of the previous entry

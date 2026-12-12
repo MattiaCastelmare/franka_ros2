@@ -56,12 +56,16 @@ horizon:
   # all the others and solved again if one is violated: exact, a branched plan 19 ms -> ~0.6 ms per QP
   screen_rows:    true
   screen_margin:  0.5
+  # DAQP time budget per QP, 0 = none. Over budget a build runs the previous plan (max_failures), the next build
+  # gets 2x then 3x the budget (kuka-thales 9/12/2026: a build just over it 33 times in a row, braked with the hand in)
+  build_time_limit_ms: 25.0
+  fast_time_limit_ms:  0.0  # keep 0: a budget here sent the unsolved plan tick after tick (kuka: a joint past its bound)
   # CPU policy of this node and of its build process ('' = the OS's choice; keep off the FCI core), nice, SCHED_FIFO
   cpus:           ''
   nice:           0
   rt_priority:    0
   n_steps:        10       # N: horizon 0.5 s (the CV forecast is good to ~0.3 s)
-  pairs_per_step: 4        # K human rows per step
+  pairs_per_step: 2        # K human rows per step (kuka-thales 9/12/2026: 4 made a 3-branch QP too slow with the person on the robot)
   n_branches:     1        # M: plans that differ after branch_step, one per human mode. 1 = a single plan
   branch_step:    3        # k_b: the first k_b inputs are common to the branches. Higher: safer, smoother and less tree;
                            # n_steps: one plan answering for every mode (paired replay, docs of the novelty)
@@ -215,7 +219,7 @@ obstacles:
   arm_d_rate: true
 
 # Shield-aware MPC (utils/shield_rows.py): the CBF behind the MPC publishes its rows and the MPC holds u_0 to them.
-# NOT on the FR3 yet: its cbf_safety_filter does not publish /cbf/shield_rows. Keep 0
+# easy_torque sets it (mpc_shield_rows:=32) with the CBF behind the MPC, which then publishes them. 0 here: tests
 shield:
   shield_rows:            0       # rows of the CBF on u_0 (the closest first); 0 = off (no rows, no topic)
   shield_topic:           /cbf/shield_rows

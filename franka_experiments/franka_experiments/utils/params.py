@@ -1,34 +1,10 @@
 """Declaration and validation of ROS 2 node parameters.
 
-OWNS
-----
-The single, uniform way a ``franka_experiments`` node turns a configuration
-value into a live, validated, self-documenting ROS parameter:
-
-* :func:`declare_float`  — real-valued knob with optional range check
-* :func:`declare_int`    — integer knob with optional range check
-* :func:`declare_bool`   — boolean flag
-* :func:`declare_str`    — string knob (topic name, frame name, enum choice)
-* :func:`declare_vec`    — fixed-length list of floats
-* :func:`declare_from_spec` — declare a WHOLE parameter block from a table
-
-Every helper declares the parameter on the node (so it appears in
-``ros2 param list`` and can be overridden from a launch file), reads it back,
-validates it, and returns the typed value.  A validation failure logs at ERROR
-naming the parameter, the received value and the expected range, then raises
-:class:`ValueError` — the node dies at construction rather than running with a
-bad gain.
-
-DOES NOT OWN
-------------
-* Reading YAML off disk — that is ``utils.cbf_utils.load_robot_config`` and
-  ``utils.ros.load_launch_defaults``.  These helpers take an already-resolved
-  default and never touch the filesystem.
-* Launch-argument declaration — that is ``utils.ros.declare_*``.
-* Any domain knowledge about what a sensible gain is; callers pass the bounds.
-
-Hot-path note: every helper here runs exactly once, during ``__init__``.
-Nothing in this module is called from a timer or a subscription callback.
+:func:`declare_float`, :func:`declare_int`, :func:`declare_bool`, :func:`declare_str`, :func:`declare_vec` and
+:func:`declare_from_spec` (a whole block from a table) declare the parameter (visible in ``ros2 param list``,
+overridable from a launch file), read it back, validate it and return the typed value. A bad value is logged at
+ERROR (name, value, expected range) and raises :class:`ValueError`: the node dies at construction rather than run on
+a bad gain. No file reading here (callers pass resolved defaults); all of it runs once, in ``__init__``.
 """
 
 from __future__ import annotations
@@ -227,36 +203,14 @@ def declare_from_spec(node: Node, values: dict, spec: dict,
                       source: str = ''):
     """Declare an entire parameter block from a table, return it as an object.
 
-    A node with seventy knobs spends seven hundred lines of ``__init__``
-    repeating ``self._x = declare_float(self, 'x', p.get('x', 1.0), ...)``, and
-    that pattern carries a defect that is invisible until it bites: the default
-    written in the node and the value written in the YAML are two sources of
-    truth for the same number, and they drift. In this package they HAD drifted
-    — ``qp_rate_hz`` read 200.0 in the node against 100.0 in the YAML, ``d_safe``
-    0.2 against 0.15, ``joint_limit_row_horizon`` 0.6 against 0.30. The YAML won
-    every time (the key exists, so ``p.get`` never sees the default), which
-    means the node-side numbers were dead code that nonetheless read like the
-    configuration.
-
-    Here the YAML is the ONLY source of truth. A key missing from *values*
-    raises, naming the key — the node refuses to start rather than silently
-    running on a number nobody chose.
+    The YAML is the ONLY source of truth: a key missing from *values* raises, naming the key (node-side defaults
+    duplicated the YAML and silently drifted from it).
 
     Args:
         node: Node to declare the parameters on.
         values: Already-loaded configuration block (e.g. ``cfg['params']``).
-        source: Path the values were read from, quoted in the failure message.
-            Worth passing: the file that matters is the INSTALLED one, not the
-            one being edited, and naming it turns a puzzling startup death into
-            a one-line diagnosis.
-        spec: ``{name: (kind, kwargs)}`` where *kind* is one of ``'float'``,
-            ``'int'``, ``'bool'``, ``'str'`` and *kwargs* are forwarded to the
-            matching ``declare_*`` helper (bounds, choices). Bounds live in the
-            spec and not in the YAML on purpose: they are validation, not
-            configuration, and a launch file must not be able to widen them.
-
-    Returns:
-        A :class:`~types.SimpleNamespace` with one attribute per spec entry, so
+        source: Path the values were read from, quoted in the failure message (the INSTALLED file is the one that
+            matters).
         call sites read ``P.k0_cbf`` instead of ``self._k0`` — the parameter's
         real name, greppable against the YAML and against ``ros2 param list``.
 

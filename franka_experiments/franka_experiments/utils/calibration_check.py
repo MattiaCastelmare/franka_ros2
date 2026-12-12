@@ -1,76 +1,19 @@
 """Is the hand-eye calibration still the one this camera was calibrated with?
 
-WHY THIS EXISTS
----------------
-The whole distance pipeline is built on one assumption: that projecting the
-robot's link meshes through ``camera_extrinsics.yaml`` lands them on the robot's
-actual pixels. Every downstream number inherits it. If the extrinsic is stale,
-the mask is subtracted from the WRONG PLACE, so the arm is not removed — and
-since "obstacle" is defined as "not robot", the arm becomes its own obstacle.
-The filter then brakes, retreats and (with the tracker) assigns a velocity to
-the robot's own body, all with complete confidence and no error anywhere.
-
-Nothing in the pipeline notices, because nothing in it ever compares the model
-against the measurement. That is what this module does, and it is one
-subtraction:
+The distance pipeline assumes that the link meshes projected through ``camera_extrinsics.yaml`` land on the robot's
+actual pixels; with a stale extrinsic the mask is subtracted in the wrong place and the arm becomes its own obstacle,
+with no error anywhere. This compares model and measurement:
 
     residual = depth_measured(u, v) − depth_model(u, v)
 
-over the pixels the robot model covers. Where the calibration is right the model
-surface IS the measured surface and the residual is a couple of centimetres of
-mesh-sampling and depth noise. Where it is wrong the model sits in front of or
-behind the real arm and the residual is the calibration error, in metres, with a
-sign.
+over the pixels the model covers, the model depth being the MINIMUM over the samples landing on a pixel (its front
+surface: back-facing samples are invisible) and the statistic the MEDIAN (robust to real occlusions).
 
-WHY A MEDIAN, AND WHY OVER THE MODEL'S FRONT SURFACE
------------------------------------------------------
-The link meshes are sampled as point clouds (``sample_points_per_link``), so a
-link contributes points on the side facing the camera AND on the side facing
-away. A depth camera only ever sees the front, so back-facing samples have a
-model depth LARGER than anything measurable and would drag any mean toward a
-large negative residual whatever the calibration.
-
-So the model depth at a pixel is the MINIMUM over the samples that land on it —
-the model's own front surface — and the statistic over pixels is the MEDIAN,
-which survives the pixels where the arm is genuinely occluded by something in
-front of it (a real obstacle, a hand) without needing to know which those are.
-
-IT IS A DRIFT DETECTOR, NOT AN ABSOLUTE VERDICT — AND THAT IS MEASURED
-----------------------------------------------------------------------
-The absolute value of the residual is NOT trustworthy, and pretending otherwise
-would be worse than not shipping the check at all. The reason is the model side
-of the subtraction: the links are represented by ``sample_points_per_link``
-points scattered over each mesh, so the "model front surface" at a pixel is the
-nearest of however many samples happened to land there — which is biased FARTHER
-than the true surface, by an amount that depends on the sampling density and not
-on the calibration.
-
-Measured on ``rosbag/arm_complex``, one scene, one extrinsic, varying only the
-sample count:
-
-    samples/link      median residual      spread (MAD)
-        300              −0.9 cm              10.2 cm
-       3000              +1.4 cm               9.1 cm
-      20000              +6.0 cm               7.2 cm
-
-Seven centimetres of swing from a number that has nothing to do with the
-calibration. And the three successive ``camera_extrinsics.yaml`` in this repo's
-history all score within 1 cm of each other on the same bag, so the statistic
-does not separate them either.
-
-What it DOES do reliably is detect CHANGE. Run it right after a calibration you
-trust, record the number, and compare against it thereafter: the sampling bias
-is identical between the two runs and cancels, so a shift means the geometry
-moved. That is the failure this is for — a camera knocked, a mount loosened, an
-extrinsic file that no longer matches the rig — and it is the one an operator
-cannot see. ``baseline_m`` is where that recorded number goes; with no baseline
-the check reports and judges nothing.
-
-It also cannot separate a bad extrinsic from a bad URDF, a wrong depth scale, or
-a camera that has been moved. It says the model and the world disagree and by
-how much they have MOVED APART since you last agreed they did not.
-
-Pure numpy, no ROS.
+A DRIFT detector, not an absolute verdict: the model side is biased far by the sampling density (median −0.9 /
++1.4 / +6.0 cm at 300 / 3000 / 20000 samples per link, one scene and extrinsic). That bias cancels between runs, so
+record the value right after a calibration you trust (``baseline_m``) and a later shift means the geometry moved (a
+knocked camera, a loose mount, a file that no longer matches the rig). It cannot tell a bad extrinsic from a bad
+URDF or depth scale. Pure numpy.
 """
 
 from __future__ import annotations
@@ -84,25 +27,15 @@ class CalibrationResidual(NamedTuple):
     """Outcome of one check.
 
     Attributes:
-        median_m: [m] median of ``measured − model`` over covered pixels.
-            POSITIVE means the measured surface is FARTHER than the model, i.e.
-            the model sits in front of the real arm. NaN when nothing was
-            covered.
-        mad_m: [m] median absolute deviation of the same residual — the spread.
-            A large median with a small spread is a rigid offset (a stale
-            extrinsic); a large spread is a shape/scale problem instead.
-        n_pixels: how many pixels carried both a model depth and a valid
-            measurement. Small counts make the median meaningless, so the
-            caller has to look at this before believing the rest.
-        coverage: fraction of the model's projected pixels that had a valid
-            depth measurement. A low value is itself a symptom: the model is
-            projecting somewhere the sensor returns nothing.
-        leak_frac: fraction of those pixels whose measurement sits more than
-            ``gate_m`` IN FRONT of the model, i.e. arm pixels the depth gate
-            would keep as obstacle points (phantoms on the arm). NaN when no
-            gate was given. This, not the median, is what says whether
-            ``depth_gate_bias_m + depth_gate_tol_m`` is wide enough.
-        gate_m: the gate that ``leak_frac`` was computed against.
+        median_m: [m] median of ``measured − model``; POSITIVE = measured surface FARTHER than the model. NaN when
+            nothing was covered.
+        mad_m: [m] its median absolute deviation: a large median with a small spread is a rigid offset (stale
+            extrinsic), a large spread a shape/scale problem.
+        n_pixels: pixels with both a model depth and a valid measurement (small counts: the median means little).
+        coverage: fraction of the model's pixels with a valid measurement.
+        leak_frac: fraction of those pixels more than ``gate_m`` IN FRONT of the model, i.e. arm pixels the depth
+            gate would keep as obstacles (NaN without a gate): what says whether bias + tol is wide enough.
+        gate_m: the gate ``leak_frac`` was computed against.
     """
 
     median_m: float

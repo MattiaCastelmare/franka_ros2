@@ -173,7 +173,8 @@ class CbfStatusLogger(BaseLogger):
     """Logger for /NS_1/cbf_status (Float64MultiArray, layout in cbf_safety_filter._publish_status)."""
 
     FIELDS = ['n_rows', 'slack', 'fault', 'n_violated', 'd_min', 'sp_min', 'v_cap_min',
-              'v_closing_max', 'iso_stop', 'v_obs_cond', 'v_obs_hdot']
+              'v_closing_max', 'iso_stop', 'v_obs_cond', 'v_obs_hdot',
+              'h_min', 'hdot_h_min', 'n_binding', 'n_speed_rows', 'qp_level', 'solve_ms', 'shield']
 
     def __init__(self, base_path: str):
         super().__init__(f"{base_path}_cbf_status.csv", self.FIELDS)

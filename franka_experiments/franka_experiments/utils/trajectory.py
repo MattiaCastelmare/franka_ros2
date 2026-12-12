@@ -519,72 +519,26 @@ class PentagonPath(GeometricPath):
 
 
 class LissajousPath(GeometricPath):
-    r"""Smooth planar Lissajous curve parametrised by the phase ``s ∈ [0, 1]``.
+    r"""Planar 2:3 Lissajous curve parametrised by the phase ``s`` (one loop = Δs = 1).
 
-    Mathematical definition
-    ------------------------
-    A Lissajous figure with frequency ratio 2 : 3 traced in a fixed plane.  The
-    normalised phase is mapped to an angle::
+    With ``t = 2π·s`` (dt/ds = 2π constant):
 
-        t = 2π · s            (so dt/ds = 2π, a constant)
+        P(s) = centre + A·sin(2t)·û + B·sin(3t)·v̂
+        dx/ds = 4π·A·cos 2t,   d²x/ds² = −16π²·A·sin 2t
+        dy/ds = 6π·B·cos 3t,   d²y/ds² = −36π²·B·sin 3t
 
-    and the two *in-plane* coordinates relative to the centre are
-
-        x(t) = A · sin(2t)
-        y(t) = B · sin(3t)
-
-    The full curve ``P(s) = centre + x(t)·û + y(t)·v̂`` is therefore
-
-      * **closed and periodic** with period ``Δs = 1`` — at ``s = 0`` and
-        ``s = 1`` we have ``t = 0`` and ``t = 2π`` so ``sin(2t) = sin(3t) = 0``
-        and both ``P`` and all its derivatives repeat exactly, and
-      * **globally C∞ smooth** — it is a finite sum of sinusoids, so curvature
-        is bounded and continuous everywhere (no corners, no segment switching).
-
-    This is the key motivation for replacing the polygonal pentagon path: the
-    pentagon has piecewise geometry with discontinuous curvature at the corners,
-    which injects unbounded reference accelerations that the Operational Space
-    Controller must fight.  A Lissajous curve is everywhere differentiable, so
-    ``P'(s)`` and ``P''(s)`` — and hence the commanded Cartesian velocity and
-    acceleration — stay bounded and continuous.
-
-    Plane embedding
-    ---------------
-    ``(x, y)`` are laid into 3-D along the two in-plane unit axes ``û, v̂`` chosen
-    by *plane*, matching :class:`PentagonTrajectory`'s convention:
-
-      * ``"xy"``           → û = x̂, v̂ = ŷ
-      * ``"xz"``           → û = x̂, v̂ = ẑ
-      * ``"yz"`` / ``"front"`` → û = ŷ, v̂ = ẑ
-
-    Analytical derivatives
-    ----------------------
-    Because the closed form is known, the phase derivatives are computed
-    analytically (not by finite differences), so they are exact to machine
-    precision and free of differencing noise / lag.  Since ``t`` is *linear* in
-    ``s`` (``dt/ds = 2π`` constant, ``d²t/ds² = 0``) the chain rule reduces to a
-    plain power of ``dt/ds``::
-
-        dx/ds   = (dx/dt)·(dt/ds)        = (2A·cos 2t)·(2π)   =  4π·A·cos 2t
-        d²x/ds² = (d²x/dt²)·(dt/ds)²     = (−4A·sin 2t)·(2π)² = −16π²·A·sin 2t
-        dy/ds   = (dy/dt)·(dt/ds)        = (3B·cos 3t)·(2π)   =  6π·B·cos 3t
-        d²y/ds² = (d²y/dt²)·(dt/ds)²     = (−9B·sin 3t)·(2π)² = −36π²·B·sin 3t
-
-    The inherited :meth:`velocity` / :meth:`acceleration` then apply the outer
-    chain rule in the phase rate::
-
-        v = P'(s)·ṡ
-        a = P''(s)·ṡ² + P'(s)·s̈
+    Closed, periodic and C∞ (bounded, continuous curvature: unlike the pentagon's corners it injects no reference
+    acceleration steps). Derivatives are analytic; :meth:`velocity` / :meth:`acceleration` apply v = P'·ṡ and
+    a = P''·ṡ² + P'·s̈. (û, v̂) from :data:`_PLANE_AXES`.
 
     Parameters
     ----------
     center : ndarray (3,)
-        Curve centre in the base frame (the ``(x_c, y_c)`` of the figure plus the
-        fixed out-of-plane coordinate).
+        Curve centre in the base frame.
     A, B : float
         In-plane amplitudes [m] of the ``sin 2t`` and ``sin 3t`` components.
     plane : str
-        ``"xy"``, ``"xz"``, ``"yz"`` or ``"front"`` — selects the in-plane axes.
+        ``"xy"``, ``"xz"``, ``"yz"`` or ``"front"``.
     """
 
     # Unit axes for each supported plane: (û, v̂) ← (x(t), y(t)).
@@ -660,38 +614,15 @@ class LissajousPath(GeometricPath):
 
 
 class CircularPath(GeometricPath):
-    r"""Circle parametrised by the dimensionless phase ``s`` (one loop = Δs = 1).
+    r"""Circle parametrised by the phase ``s`` (one loop = Δs = 1).
 
-    Mathematical definition
-    ------------------------
-    The normalised phase is mapped to an angle ``t = 2π·s`` (so ``dt/ds = 2π``,
-    a constant) and the two *in-plane* coordinates relative to the centre are
+    With ``t = 2π·s``:  P(s) = centre + r·cos t·û + r·sin t·v̂, closed, periodic, C∞, constant curvature 1/r.
 
-        x(t) = r · cos t
-        y(t) = r · sin t
+        dx/ds = −2π·r·sin t,   d²x/ds² = −4π²·r·cos t
+        dy/ds =  2π·r·cos t,   d²y/ds² = −4π²·r·sin t
 
-    The curve ``P(s) = centre + x(t)·û + y(t)·v̂`` is therefore **closed and
-    periodic** with period ``Δs = 1`` (at ``s = 0`` and ``s = 1`` we have
-    ``t = 0`` and ``t = 2π``, so position and all derivatives repeat exactly) and
-    **globally C∞ smooth** with constant curvature ``1/r`` — no corners, no
-    segment switching.  A phase rate ``ṡ = 1/cycle_time`` reproduces the
-    constant-speed circle of :class:`CircularTrajectory`.
-
-    Analytical derivatives
-    ----------------------
-    As in :class:`LissajousPath`, the phase derivatives are computed in closed
-    form (not by finite differences), so they are exact to machine precision and
-    free of differencing noise / lag.  Since ``t`` is *linear* in ``s``
-    (``dt/ds = 2π`` constant, ``d²t/ds² = 0``) the chain rule reduces to a plain
-    power of ``dt/ds``::
-
-        dx/ds   = (−r·sin t)·(2π)   = −2π·r·sin t
-        d²x/ds² = (−r·cos t)·(2π)²  = −4π²·r·cos t
-        dy/ds   = ( r·cos t)·(2π)   =  2π·r·cos t
-        d²y/ds² = (−r·sin t)·(2π)²  = −4π²·r·sin t
-
-    The inherited :meth:`velocity` / :meth:`acceleration` then apply the outer
-    chain rule in the phase rate (``v = P'·ṡ``, ``a = P''·ṡ² + P'·s̈``).
+    Analytic derivatives, chain rule in the phase rate as :class:`LissajousPath`. ṡ = 1/cycle_time reproduces the
+    constant-speed :class:`CircularTrajectory`.
 
     Parameters
     ----------
@@ -700,8 +631,7 @@ class CircularPath(GeometricPath):
     radius : float
         Circle radius [m].
     plane : str
-        ``"xy"``, ``"xz"``, ``"yz"`` or ``"front"`` — selects the in-plane axes
-        via the shared :data:`_PLANE_AXES` mapping.
+        ``"xy"``, ``"xz"``, ``"yz"`` or ``"front"`` (:data:`_PLANE_AXES`).
     """
 
     # Same in-plane embedding mapping as LissajousPath.
@@ -803,16 +733,9 @@ class LinearSegmentPath(GeometricPath):
 
 
 class CompositePath(GeometricPath):
-    """Concatenate geometric segments along the phase axis.
-
-    ``segments`` is a list of ``(path, span)`` pairs.  Segment *i* owns the
-    global-phase interval ``[offset_i, offset_i + span_i)`` and is evaluated at
-    its *local* phase ``s − offset_i``.  The final segment is the open-ended tail
-    (its ``span`` is ignored) — typically the cyclic :class:`PentagonPath`.
-
-    This is what replaces the APPROACH→TRACK state machine: a single monotonic
-    phase ``s`` flows from the approach lead-in straight into cyclic tracking,
-    with no branching in the controller tick.
+    """Concatenate geometric segments along the phase axis: ``segments`` = ``(path, span)`` pairs, segment *i* owns
+    ``[offset_i, offset_i + span_i)`` evaluated at ``s − offset_i``; the last one is the open-ended tail (typically the
+    cyclic path). One monotonic phase flows from the approach lead-in into cyclic tracking, no state machine.
     """
 
     def __init__(self, segments) -> None:

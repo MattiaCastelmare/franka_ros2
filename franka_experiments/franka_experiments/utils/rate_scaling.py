@@ -1,38 +1,11 @@
 """Durations, not frame counts: perception tuning that survives a rate change.
 
-WHY THIS EXISTS
----------------
-Half the perception tuning in ``fr3_complete.yaml`` used to be counted in
-FRAMES — ``max_missed: 5``, ``confirm_hits: 3`` of ``confirm_window: 5``, the
-self-detection ``confirm``/``release``, the distance EMA's ``lpf_alpha``. Every
-one of those numbers was chosen against the 30 Hz the depth stream happened to
-run at, and every comment that justifies one says so in SECONDS: "0.5 m is what
-a limb covers in the ~0.17 s a 5-frame coast lasts".
-
-So the moment the depth profile changes, the tuning changes with it and nothing
-says a word. At 90 fps the same numbers mean a 0.055 s coast, a 0.055 s birth
-and three times less smoothing on the distance the CBF consumes — the arm
-behaves differently and the config still reads as if nothing happened. The
-failure has a precedent on this rig in the other direction, and it is written
-down in ``launch_defaults.yaml``: with no profile pinned, librealsense picked
-15 fps by itself, which silently DOUBLED every one of those durations.
-
-WHAT THIS DOES
---------------
-The config states durations; the frame counts are derived from the rate the
-depth stream is actually delivering. :func:`frames_for` is that conversion, and
-:class:`FrameRateEstimator` is the measurement behind it — because the nominal
-rate is a claim about the camera, and a camera that has fallen back to 15 fps
-makes that claim false. The estimator is the reason a wrong ``depth_rate_hz``
-costs a log line instead of a silent retune of the safety layer.
-
-WHY A MEASUREMENT AND NOT JUST THE CONFIGURED RATE
---------------------------------------------------
-Both, in this order: the configured rate sizes the counters before the first
-frame arrives (a tracker cannot wait for a rate estimate to have an opinion
-about its first cluster), and the measurement corrects them once it has settled
-— it is the only one of the two that knows about a driver fallback, a USB link
-that cannot carry the profile, or a loaded box dropping every other frame.
+Tuning counted in FRAMES was chosen at 30 Hz and justified in seconds; a different camera profile (or librealsense
+silently falling back to 15 fps) changes every duration and nothing says so. The config states durations;
+:func:`frames_for` derives the counts from the rate, and :class:`FrameRateEstimator` measures the rate actually
+delivered: the configured rate sizes the counters before the first frame, the measurement corrects them once settled
+(a driver fallback, a USB link that cannot carry the profile, a loaded box), costing a log line instead of a silent
+retune of the safety layer.
 """
 
 from __future__ import annotations
@@ -59,17 +32,9 @@ def frames_for(seconds: float, rate_hz: float, *, minimum: int = 1) -> int:
 
 
 def ema_alpha_for(tau_s: float, dt: float) -> float:
-    """EMA weight on the PREVIOUS value for time constant ``tau_s`` over ``dt``.
-
-    ``alpha = exp(-dt / tau)``, the exact discretisation of a first-order lag,
-    which is what makes the filter's bandwidth a property of the tuning instead
-    of a property of the frame rate. The engine's convention is
-    ``new = alpha * prev + (1 - alpha) * measurement``, so alpha is the weight
-    of the HISTORY: alpha → 1 is heavy smoothing, alpha → 0 is none.
-
-    ``tau_s <= 0`` returns 0.0 (no smoothing). A non-positive or unusable ``dt``
-    is the caller's problem — it has the frame stamps and knows whether they are
-    trustworthy — and returns 0.0 as well rather than inventing an interval.
+    """EMA weight on the PREVIOUS value for time constant ``tau_s`` over ``dt``: ``alpha = exp(-dt / tau)``, the exact
+    discretisation of a first-order lag (``new = alpha * prev + (1 - alpha) * measurement``). 0.0 for ``tau_s <= 0`` or
+    an unusable ``dt``.
     """
     if not (tau_s > 0.0) or not math.isfinite(tau_s):
         return 0.0
@@ -94,33 +59,17 @@ def tau_for_alpha(alpha: float, rate_hz: float) -> float:
 
 
 class FrameRateEstimator:
-    """The rate frames are actually arriving at: a MEDIAN over a window.
+    """The rate frames actually arrive at: a MEDIAN over a window of intervals.
 
     Args:
-        nominal_hz: the configured rate, returned by :attr:`hz` until the window
-            is full, so the counters it sizes are never built on a partial
-            measurement.
-        window: intervals kept. The statistic is their MEDIAN, not their mean,
-            and that is the whole design: a mean is moved by a stall, and a
-            stall is exactly what a busy box produces. MEASURED on this rig —
-            an EMA of dt over a stack startup read 6.8 Hz off a handful of
-            100-200 ms hitches and rescaled a 0.167 s coast to ONE frame, which
-            is a tracker that confirms every speckle. A median needs half the
-            window to be slow before it moves at all, and half a window of slow
-            frames is not a hitch, it is the rate.
-        tol: relative change that counts as MATERIAL, i.e. that makes
-            :meth:`add` return True. 0.20, because the rate this measures is the
-            rate frames are PROCESSED at, and when the compute loop is the
-            bottleneck that number breathes: a dry run on a loaded box wandered
-            between 49 and 57 Hz, which at a 10% band retuned the safety layer
-            every hundred milliseconds. A real profile change (30 → 15,
-            30 → 90) is a factor of two and clears 20% at once.
-        min_interval: frames between two reports. Tolerance alone cannot stop a
-            rate drifting steadily across the band, and a retune is not
-            something to do twice a second.
+        nominal_hz: the configured rate, returned by :attr:`hz` until the window is full.
+        window: intervals kept. The median, not the mean: a mean is moved by stalls (an EMA of dt read 6.8 Hz off a few
+            startup hitches); a median moves only when half the window is slow.
+        tol: relative change that counts as material (:meth:`add` returns True). 0.20: the processed rate breathes on
+            a loaded box (49-57 Hz), while a real profile change is a factor of two.
+        min_interval: frames between two reports.
 
-    Not thread-safe, and it does not need to be: it is fed from the one compute
-    loop that consumes the frames.
+    Fed from the one compute loop that consumes the frames (not thread-safe).
     """
 
     def __init__(self, *, nominal_hz: float = 30.0, window: int = 120,

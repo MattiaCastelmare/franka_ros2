@@ -3,7 +3,7 @@
 
     I/O callbacks (event-driven)     perception group        control group
     ────────────────────────────     ────────────────        ─────────────
-    /joint_states  ─┐                50 Hz: Pinocchio        100 Hz: OSQP
+    /joint_states  ─┐                50 Hz: Pinocchio        300 Hz: OSQP
     /qddot_nom     ─┼► snapshots ──► FK + point Jacobians ─► solve + publish
     /per_link_dist ─┘  (atomic       ConstraintBuilder       /qddot_safe
                         swap)        (atomic swap)
@@ -85,6 +85,7 @@ from franka_experiments.utils.cbf_state_rows import (
     G_QLIM,
     G_SC,
     G_PRED,
+    G_WS,
     G_SING,
     G_SPD,
     HARD_GROUPS,
@@ -113,13 +114,11 @@ from franka_experiments.utils.logging_utils import (
 from franka_experiments.utils.perception_msgs import labelled_links
 from franka_experiments.utils.rate_scaling import FrameRateEstimator
 from franka_experiments.utils.node_runtime import spin_quietly, teardown
+from franka_experiments.utils import shield_rows as shield_rows_msg
 
 
-#: Slack price of the task-space speed family once the SSM rows drive it
-#: (roadmap Step 5, **[E]**). Above ``rho_slack`` (1000.0) on purpose: below it
-#: the obstacle rows could relax the separation-distance cap by paying for it.
-#: Not a YAML parameter — it is a fixed relation to ``rho_slack``, and exposing
-#: it would invite tuning the one number that has to stay on the correct side.
+#: Slack price of the task-space speed family when the SSM rows drive it [E]: above rho_slack (1000), so the obstacle
+#: rows cannot buy their way past the separation-distance cap. A fixed relation, not a parameter.
 _ISO_RHO_SLACK_SPEED = 2000.0
 
 
@@ -129,8 +128,9 @@ class CBFSafetyFilter(Node):
     #  Construction
     # ═════════════════════════════════════════════════════════════════════
 
-    def __init__(self):
-        super().__init__('cbf_safety_filter')
+    def __init__(self, **node_kwargs):
+        # node_kwargs (context, parameter_overrides): the shield of scripts/mpc_human_replay.py
+        super().__init__('cbf_safety_filter', **node_kwargs)
 
         # ── 1. Configuration ────────────────────────────────────────────
         # Every knob comes from config/fr3_control.yaml and from nowhere else;
@@ -138,12 +138,8 @@ class CBFSafetyFilter(Node):
         # range. A missing key is a startup failure naming the key.
         topics, P = load_cbf_config(self)
         self.P = P
-        # ── 1a. ISO 10218 layer ─────────────────────────────────────────
-        # Entirely inert with iso_enabled: false, which is the shipped default.
-        # Everything it does — the d_safe floor, the S_h parameterisation, the
-        # PFL ceiling, the SSM rows' slack price — is applied HERE, on P, before
-        # anything reads it, so there is exactly one place to look for "what did
-        # the flag change".
+        # ISO 10218 layer: inert with iso_enabled false. Everything it changes (d_safe floor, S_h, PFL ceiling, SSM
+        # slack price) is applied here, on P, before anything reads it.
         self._iso_configure(P)
 
         # ── 2. State limits: franka_description, then the firmware ──────
@@ -201,24 +197,14 @@ class CBFSafetyFilter(Node):
         kin = CBFKinematics(pin.buildModelFromUrdf(build_urdf_no_hand()))
         opt = build_optional_row_builders(P, kin, self.get_logger())
 
-        # The one object that turns a (joint state, obstacle) pair into rows.
-        # Stateful — barrier smoothing, per-track velocity filters, frame
-        # counters — and driven at the constraint rate, never on the QP tick.
-        # ── Perception rate, measured ────────────────────────────────────
-        # The conditioning of v_obs is written in DURATIONS (see
-        # cbf_state_rows), and the two evidence gates that must stay counts of
-        # measurements are derived from the rate the distance stream actually
-        # arrives at. `obstacle_input_rate_hz` sizes them until the measurement
-        # settles; a stream that is not running at it costs a log line and a
-        # re-derivation instead of a silently shorter evidence window.
+        # The one object that turns a (joint state, obstacle) pair into rows: stateful, driven at the constraint rate.
+        # Perception rate, measured: the v_obs conditioning is written in durations, and the two evidence gates that
+        # stay counts of measurements are derived from the rate the stream actually arrives at (obstacle_input_rate_hz
+        # until the measurement settles; a different rate costs a log line and a re-derivation).
         self._in_rate = FrameRateEstimator(
             nominal_hz=float(getattr(P, 'obstacle_input_rate_hz', 30.0)))
         self._prev_dist_stamp = None
-        #: Whether the first settled measurement has been reported. Without it
-        #: a stream that matches the nominal rate logs NOTHING — the estimator
-        #: is deliberately quiet unless something moves — and "the gates are
-        #: sized for the rate that is actually arriving" would be a claim with
-        #: no evidence anywhere in the run.
+        #: Whether the first settled measurement has been reported (else a nominal-rate stream logs nothing).
         self._in_rate_logged = False
         self._rows = ConstraintBuilder(
             P, kin, q_min=self._q_min, q_max=self._q_max,
@@ -226,20 +212,10 @@ class CBFSafetyFilter(Node):
             brake_acc=self._brake_acc,
             qdot_max=self._qdot_max, **opt)
 
-        # ── 4. QP, preallocated once ────────────────────────────────────
-        # Slack penalty is QUADRATIC (½ρs²) and one slack per FAMILY. Quadratic
-        # is C¹ at s=0 and prices small violations softly; per-family because a
-        # single shared slack let a joint-limit row in RADIANS relax every
-        # self-collision row in METRES by the same amount, until the firmware
-        # fired its own reflex.
-        #
-        # ISO layer (roadmap Step 5): with the SSM rows on, the speed family's
-        # slack is priced ABOVE the obstacle family's (2000 vs rho_slack=1000)
-        # so the barrier can no longer buy its way past the separation-distance
-        # cap with slack. Still a PRICE, not a hard row: a hard speed row plus
-        # the state box can be infeasible exactly when the arm is already over
-        # the cap. What makes the bound enforced rather than preferred is
-        # iso_safety_monitor, one channel over. [E]
+        # 4. QP, preallocated once. Slack penalty QUADRATIC (½ρs², C¹ at s=0) and one slack per FAMILY (a shared slack
+        # let a joint-limit row in radians relax every self-collision row in metres). With the ISO SSM rows on, the
+        # speed family is priced above the obstacle family so the barrier cannot buy its way past the cap; still a
+        # price, not a hard row (infeasible exactly when the arm is over the cap): iso_safety_monitor enforces. [E]
         rho_spd = P.rho_slack_link_speed
         if P.iso_enabled and P.iso_ssm_speed_rows:
             rho_spd = max(rho_spd, _ISO_RHO_SLACK_SPEED)
@@ -254,7 +230,8 @@ class CBFSafetyFilter(Node):
                        (G_SING, P.rho_slack_singularity),
                        (G_CAP,  P.rho_slack_retreat),
                        (G_SPD,  rho_spd),
-                       (G_PRED, P.rho_slack_prediction)):
+                       (G_PRED, P.rho_slack_prediction),
+                       (G_WS,   P.rho_slack_workspace)):
             P_mat[NV + g, NV + g] = rho
         self._P_csc = sparse.csc_matrix(P_mat)
         self._qvec = np.zeros(NX)
@@ -275,12 +252,8 @@ class CBFSafetyFilter(Node):
         self._lock_bias = np.zeros(NV)   # EMA state, like the other two biases
         self._progress = ProgressWindow(P.livelock_progress_window_s)
         self._dt_qp = 1.0 / P.qp_rate_hz
-        # The per-QP-tick EMAs below (and iso_brake_frac_ticks, in
-        # _brake_authority_fault) were tuned at 100 Hz and
-        # their YAML values stay defined THERE: a = 0.9 means a 100 ms constant
-        # whatever qp_rate_hz is. Re-expressed per actual tick (a**k, n/k with
-        # k = dt_qp / 10 ms) so raising the QP rate does not silently shorten
-        # every filter by the same factor.
+        # Per-tick EMAs (and iso_brake_frac_ticks) are defined at 100 Hz in the YAML; re-expressed per actual tick
+        # (a**k, n/k with k = dt_qp / 10 ms) so a faster QP does not shorten every filter.
         k_tick = self._dt_qp / 0.01
         self._a_tan = float(P.cbf_tangential_filter_alpha) ** k_tick
         self._a_outrun = float(P.outrun_evasion_filter_alpha) ** k_tick
@@ -295,12 +268,8 @@ class CBFSafetyFilter(Node):
                 f'zone ladder (x d_safe={P.d_safe} m): {self._zones.describe()}')
         self._zone_held = False     # edge detector for the hold-zone log line
         self._diag_w_task = 1.0     # last task weight, for CBFDIAG
-        # State governor: the SECOND task switch, keyed on the arm's own state
-        # (velocity envelope, sigma_min, self-collision gap) rather than on the
-        # obstacle gap. Composes multiplicatively with the ladder's weight —
-        # they attenuate the same thing for independent reasons, so the tighter
-        # of the two must win and a product of two [0, 1] scalars gives that
-        # without either needing to know about the other.
+        # State governor: the SECOND task switch, on the arm's own state (velocity envelope, sigma_min, self-collision
+        # gap) rather than the obstacle gap; multiplied with the ladder's weight (the tighter wins).
         self._gov = governor_from_params(P, self.get_logger())
         self._gov_held = False      # edge detector for the suspension log line
         self._diag_gov = None       # last GovernorState, for CBFDIAG
@@ -339,11 +308,8 @@ class CBFSafetyFilter(Node):
         grp_perc = MutuallyExclusiveCallbackGroup()
         grp_ctrl = MutuallyExclusiveCallbackGroup()
 
-        # depth=1: always consume the latest sample, never drain a backlog
-        # joint_states_fast, NOT joint_states: the latter comes from a 30 Hz
-        # Python republisher that re-stamps its CACHED values, so a stall in it
-        # is invisible to every staleness check here (see the topics block in
-        # fr3_control.yaml). Falls back to the old key if the config predates it.
+        # depth=1: always the latest sample. joint_states_fast (the controller's republished state with q̇), falling back
+        # to joint_states_topic.
         js_topic = topics.get('joint_states_fast',
                               topics['joint_states_topic'])
         self.create_subscription(
@@ -370,31 +336,22 @@ class CBFSafetyFilter(Node):
         self._pub = self.create_publisher(
             Float64MultiArray, topics['qddot_safe'], 10)
 
-        # CBF activity status for downstream consumers.
-        # data = [n_active_constraints, slack, fault_braking, n_active_cps,
-        #         d_obstacle_min].
-        # data[4] is the closest OBSTACLE surface gap [m], +inf when nothing is
-        # in range. It is NOT min(h_bar) + d_safe: h_bar mixes obstacle rows
-        # with joint-limit rows measured in radians. pentagon_qddot_commander
-        # reads it to scale its phase rate — slow the trajectory down only when
-        # something is genuinely close, never on tracking error (an error-driven
-        # governor deadlocks: CBF blocks -> error grows -> phase freezes ->
-        # reference parked on the blocked pose -> CBF keeps blocking).
-        # data[3] (n_active_cps) counts the rows whose barrier is actually
-        # VIOLATED (h̄ < 0, i.e. the CP is inside d_safe), which is the honest
-        # "how many control points triggered this cycle" figure. data[0] is the
-        # larger count of rows PRESENT in the QP — every CP inside
-        # cbf_obstacle_horizon, most of them non-binding. Both consumers
-        # (frame_grabber, rl_policy_commander) index positionally behind a
-        # len() guard, so appending a 4th element is backward compatible.
-        # Today the only subscriber is frame_grabber.py, which uses it to gate
-        # frame saving (save while CBF active or fault-braking). NOTE: no
-        # consumer currently freezes virtual time on this signal — a "freeze
-        # virtual time while CBF active" motion generator is planned (roadmap)
-        # but not yet implemented; do not read this comment as if it happens.
-        # fault_braking=1 marks a SAFETY-CHAIN fault that forced braking with no
-        # geometric CBF rows (distance stale, or QP failure) — distinct from
-        # n_active_constraints=0 during normal "no obstacle nearby" operation.
+        # Shield-aware MPC (2/12/2026, utils/shield_rows.py): this filter's rows, once per geometry rebuild, for
+        # the MPC in front of it to hold its first input to. Off by default (easy_torque turns it on behind
+        # an MPC that reads them).
+        self._shield_pub = None
+        self._shield_con = None          # the snapshot last published (one message per rebuild)
+        self._shield_id = 0
+        if getattr(P, 'publish_shield_rows', False):
+            self._shield_pub = self.create_publisher(
+                Float64MultiArray, topics.get('shield_rows', shield_rows_msg.DEFAULT_TOPIC), 10)
+            self._shield_msg = Float64MultiArray()
+
+        # /NS_1/cbf_status, see the contract in fr3_control.yaml (diag_period_s). data[4] = closest OBSTACLE surface gap
+        # [m] (+inf when nothing is in range): the commander's phase governor slows the reference on it, never on
+        # tracking error (an error-driven governor deadlocks with the CBF). data[3] counts rows actually VIOLATED,
+        # data[0] rows present. fault_braking = a safety-chain fault forced braking without rows (stale distances,
+        # QP failure), distinct from "no obstacle near". Consumers index positionally: append only.
         self._status_pub = self.create_publisher(
             Float64MultiArray, topics.get('cbf_status', '/NS_1/cbf_status'), 10)
         self._status_msg = Float64MultiArray()
@@ -402,21 +359,11 @@ class CBFSafetyFilter(Node):
                                  0.0, float('inf'), 0.0, 0.0,
                                  0.0, 0.0]
 
-        # ── ISO layer: the independent monitor's verdict ─────────────────
-        # The filter SHAPES; iso_safety_monitor ENFORCES. When it latches, the
-        # filter stops filtering and brakes — the rows are not consulted at all,
-        # because the situation the monitor found is precisely one the rows were
-        # already failing to prevent.
-        #
-        # Subscribed unconditionally (the topic simply never arrives when the
-        # monitor is off) so the wiring does not depend on a flag read at
-        # construction. _iso_stop_active() is where the flag is honoured.
-        # Empty-frame run (roadmap Step 7). A distance frame with no valid entry
-        # is normal when nothing is nearby and a FAULT when something was close
-        # a moment ago: the difference is what the last non-empty frame said.
-        # Braking-authority fault (roadmap Step 8): consecutive ticks on which
-        # the REALIZED acceleration delivered less than iso_brake_frac_min of
-        # the commanded one, while an obstacle row was active.
+        # ISO layer: the filter SHAPES, iso_safety_monitor ENFORCES; when it latches the filter brakes without
+        # consulting the rows. Subscribed unconditionally (no traffic when the monitor is off).
+        # Empty-frame run: a frame with no valid entry is normal when nothing is near and a FAULT when something was
+        # close a moment ago. Braking-authority fault: consecutive ticks on which the realised acceleration delivered
+        # less than iso_brake_frac_min of the commanded one with an obstacle row active.
         self._brake_frac_run = 0
         self._brake_frac_warned = False
         self._diag_brake_frac = 1.0
@@ -461,37 +408,15 @@ class CBFSafetyFilter(Node):
     # ═════════════════════════════════════════════════════════════════════
 
     def _iso_configure(self, P) -> None:
-        """Apply and CHECK the ISO layer. No-op when ``iso_enabled`` is false.
+        """Apply and CHECK the ISO layer (no-op when ``iso_enabled`` is false). All three steps RAISE rather than clamp:
+        an envelope that quietly moves when it cannot be met reads like a guarantee and is not one.
 
-        Three things happen here, in this order, and all three RAISE rather than
-        clamp. A safety envelope that quietly moves when it cannot be met is
-        worse than no envelope: it reads like a guarantee and is not one.
-
-        1. **The d_safe floor** (roadmap Step 4). ISO 10218-2:2025 Annex L makes
-           ``S_p`` the sum of three motion terms plus ``C + Z_d + Z_r``. The
-           motion terms are velocity-dependent and are enforced elsewhere (the
-           velocity standoff carries ``S_h``, the SSM speed cap carries
-           ``S_r + S_s``); ``C + Z_d + Z_r`` is the IRREDUCIBLE part, the
-           distance that is required even from a standstill, and that is what
-           ``d_safe`` has to be. Splitting the terms across those mechanisms
-           rather than putting all of ``S_p`` into one is **[E]**, a design
-           choice; the requirement ``S >= S_p`` itself is **[R]**.
-
-           With the conformant ``iso_c_intrusion = 0.85`` (ISO 13855:2024 body
-           detection, which is what an unrated depth pipeline with no
-           demonstrated detection capability gets) the floor is 0.92 m and this
-           check WILL fail on this cell. That is the correct outcome, not a bug.
-           There is no bypass flag and there will not be one. The three
-           admissible resolutions are in the message.
-
-        2. **S_h** (Step 4). ``velocity_standoff_time_s`` becomes
-           ``T_r + v_h/a_s``: the existing speed-proportional standoff then
-           moves the barrier out by ``v_app * (T_r + T_s)``, which IS ``S_h``.
-           **[S]** structure, **[E]** parameterisation.
-
-        3. **The PFL ceiling** (Step 9). ``link_speed_max`` must not exceed
-           ``iso_v_pfl``, and ``retreat_cap_max_speed`` must stay strictly below
-           ``link_speed_max``.
+        1. d_safe floor: ISO 10218-2:2025 Annex L, S_p = motion terms + C + Z_d + Z_r. The motion terms are enforced
+           elsewhere (the velocity standoff carries S_h, the SSM speed cap S_r + S_s) [E]; C + Z_d + Z_r, required
+           even from standstill, is what d_safe must cover [R]. With the conformant C = 0.85 m the floor is 0.92 m and
+           this check fails on this cell: correct, and there is no bypass.
+        2. S_h: ``velocity_standoff_time_s`` becomes ``T_r + v_h/a_s`` ([S] structure, [E] parameterisation).
+        3. PFL ceiling: ``link_speed_max <= iso_v_pfl`` and ``retreat_cap_max_speed < link_speed_max``.
         """
         if not P.iso_enabled:
             return
@@ -519,11 +444,8 @@ class CBFSafetyFilter(Node):
             self.get_logger().error(msg)
             raise ValueError(msg)
 
-        # ── 2. S_h through the existing velocity standoff ───────────────
-        # T_s = v_h/a_s here rather than v_r/a_s: the standoff is evaluated once
-        # per rebuild against the OBSTACLE's closing speed, and bounding the
-        # robot's own stopping time by the human approach speed is the roadmap's
-        # [E] parameterisation, not a term of the standard.
+        # 2. S_h through the velocity standoff: T_s = v_h/a_s (bounding the robot's stopping time by the human approach
+        # speed is the roadmap's [E] parameterisation, not a term of the standard).
         t_stand = P.iso_t_reaction + P.iso_v_human / max(P.iso_a_stop, 1e-9)
         t_max = 5.0                       # CBF_PARAM_SPEC velocity_standoff_time_s
         m_max = 2.0                       # CBF_PARAM_SPEC velocity_standoff_max
@@ -579,21 +501,10 @@ class CBFSafetyFilter(Node):
             f'link_speed_max={P.link_speed_max:.3f} <= v_PFL={P.iso_v_pfl:.3f} m/s')
 
     def _warmup(self) -> None:
-        """Run every per-tick code path once with dummy data, results discarded.
-
-        Measured in the logs: the first real _qp_tick / _update_constraints after
-        startup stalled ~400-800 ms (the tick=442 solve=391 ms event, then an
-        830 ms gap), all during pentagon's WARMUP phase with the robot stationary.
-        Cause is one-shot lazy cost paid on first use: first Pinocchio FK/Jacobian
-        on a never-resolved frame, first _frame_id() cache miss, first OSQP setup
-        + lazy library init, cold memory pages. Doing it here moves that cost into
-        node construction — where the robot is not moving and a delay has no
-        safety/motion consequence — instead of onto the first live control tick.
-
-        Nothing is published (no _pub / _status_pub); the node's real-tick OSQP
-        state (_osqp_prob / _prev_nc) is left untouched by using throwaway OSQP
-        instances. Any sub-step that fails only logs a warning and is skipped, so
-        warm-up can never block node startup.
+        """Run every per-tick code path once with dummy data, results discarded: the first real tick after startup
+        stalled 400-800 ms on one-shot lazy costs (first Pinocchio FK on a frame, frame-id cache, OSQP setup and library
+        init, cold pages). Paid here, with the robot still. Nothing is published and the real OSQP state is untouched
+        (throwaway instances); a failing step only logs a warning.
         """
         t0      = time.perf_counter()
         q0      = np.zeros(NV)
@@ -674,12 +585,8 @@ class CBFSafetyFilter(Node):
             self._js_frozen_since = None
         self._js = JointSnap(q, qdot, self._now())
 
-        # ── DIAGNOSTIC ONLY — realized q̈ estimate (see __init__; NOT control) ─
-        # Finite difference of MEASURED q̇ → q̈_real, EMA-smoothed. Δt uses the
-        # ROS header stamp (sensor/controller time), NOT receipt wall-time:
-        # callback-scheduling jitter would corrupt the derivative (a late
-        # callback inflates Δt and deflates the estimate). Guarded to a sane
-        # joint_states interval so a dropped/duplicated stamp can't blow it up.
+        # DIAGNOSTIC ONLY: realised q̈ = EMA'd finite difference of the measured q̇, on the header stamp (receipt jitter
+        # would corrupt the derivative), guarded to a sane interval.
         t_hdr = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         if self._diag_qdot_prev is not None and self._diag_t_prev is not None:
             dt = t_hdr - self._diag_t_prev
@@ -696,15 +603,8 @@ class CBFSafetyFilter(Node):
             self._nom = NomSnap(data, self._now())
 
     def _track_input_rate(self, t_cap: float) -> None:
-        """Measure the distance stream and re-derive the evidence gates.
-
-        Fed with the CAPTURE stamp, not the receipt time: what the gates count
-        is perception measurements, and their spacing is a property of the
-        camera profile rather than of this node's scheduling.
-
-        Cheap in the steady state — the estimator answers False until the rate
-        moves materially, and it is cooled down on top of that — so this is one
-        subtraction per distance message.
+        """Measure the distance stream (on the CAPTURE stamp: the gates count perception measurements) and re-derive
+        the evidence gates when the rate moves materially. One subtraction per message in the steady state.
         """
         prev = self._prev_dist_stamp
         self._prev_dist_stamp = t_cap
@@ -739,22 +639,10 @@ class CBFSafetyFilter(Node):
 
     def _on_distances(self, msg: MultiLinkDistance, src: int = 0) -> None:
         P = self.P
-        # The four track fields are read UNCONDITIONALLY, even in 'residual'
-        # mode. They are cheap (one Vector3 and one 9-vector already in the
-        # message) and reading them here rather than behind the mode switch
-        # means the diagnostic line can report what the tracker is saying while
-        # the barrier is still driven by the residual — which is exactly how the
-        # two get compared on hardware before the source is flipped.
-        # A publisher that knows nothing about tracking sends zeros, and zeros
-        # are the documented "no track" state that contributes nothing.
-        #
-        # The control-point label comes from perception_msgs.labelled_links,
-        # the ONE definition of the convention — the publisher annotates
-        # skip_keys through the same function. It is positional over every
-        # entry, invalid ones included, and the label is carried on
-        # Obstacle.cp_label rather than rebuilt inside the ConstraintBuilder,
-        # which is what used to make it depend on which rows survived the
-        # builder's filters. See that function for what went wrong.
+        # The track fields are read in every mode (cheap; the diagnostics then show what the tracker says even while the
+        # residual drives the barrier); zeros = "no track". The control-point label comes from
+        # perception_msgs.labelled_links, the one definition of the convention (positional over every entry, invalid
+        # ones included), carried on Obstacle.cp_label.
         parsed = []
         for cp_label, ld in labelled_links(msg):
             if not ld.valid:
@@ -783,11 +671,8 @@ class CBFSafetyFilter(Node):
             ))
         items = tuple(parsed)
         now = self._now()
-        # Capture time, with a plausibility guard: an unset header stamp reads
-        # as 0.0 and would make Δt ≈ 1.8e9 s, silently zeroing every velocity
-        # estimate; a clock skew the other way would make Δt negative. Accept it
-        # only when it sits in a sane window behind `now`, else fall back to the
-        # receipt time (which reproduces the pre-fix behaviour exactly).
+        # Capture time with a plausibility guard (an unset stamp reads 0.0, a skew makes Δt negative): outside a sane
+        # window behind `now`, fall back to the receipt time.
         t_cap = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         age = now - t_cap
         if not (-P.distance_capture_skew_tol < age < P.distance_capture_age_max):
@@ -813,18 +698,9 @@ class CBFSafetyFilter(Node):
         else:
             self._obs = self._obs_src[src]
 
-        # ── Empty-frame run (roadmap Step 7) ────────────────────────────
-        # Perception keeps publishing (the heartbeat is deliberate — it is how a
-        # consumer tells "nothing near" from "perception dead"), so an empty
-        # frame does NOT age `obs` and does NOT trip the staleness check. That
-        # is correct when nothing is nearby and wrong when something was: the
-        # arm then runs with zero obstacle rows against an obstacle that was
-        # inside the active zone one frame ago, and nothing anywhere says so.
-        #
-        # The memory is what makes this cheap: remember whether the last
-        # NON-EMPTY frame was close, and fault only on a run of empty frames
-        # that follows one. An empty run after a far-away frame is just an empty
-        # scene and costs nothing.
+        # Empty-frame run: the heartbeat keeps `obs` fresh, so an empty frame passes the staleness check. Right when
+        # nothing is near, wrong when something was close a frame ago (no rows against an obstacle just inside the
+        # active zone). Remember whether the last NON-EMPTY frame was close; fault only on an empty run after one.
         if items:
             self._empty_since = None
             self._empty_faulted = False
@@ -850,11 +726,7 @@ class CBFSafetyFilter(Node):
 
     @staticmethod
     def _range_field(ld) -> dict:
-        """``{'range_m': ...}`` from a LinkDistance, or an empty dict when the
-        message package predates the field (Obstacle.range_m then stays
-        None and enable_sensor_range_uncertainty's term evaluates to 0.0) or
-        when this entry did not carry a raw range (the 0.0 wire sentinel —
-        see LinkDistance.range_m)."""
+        """``{'range_m': ...}`` from a LinkDistance, or {} without the field or with the 0.0 "no range" sentinel."""
         if not hasattr(ld, 'range_m') or ld.range_m <= 0.0:
             return {}
         return dict(range_m=float(ld.range_m))
@@ -869,30 +741,12 @@ class CBFSafetyFilter(Node):
             self._con = self._rows.build(js, obs, self._now())
 
     def _elevate_thread_priority(self) -> None:
-        """Put *only* the calling (QP) thread on SCHED_FIFO at moderate priority.
+        """Put *only* the calling (QP) thread on SCHED_FIFO 50.
 
-        On Linux, scheduling policy/priority are per-thread and sched_setscheduler
-        targets a kernel TID; passing threading.get_native_id() (this thread's
-        TID) elevates ONLY this thread — the grp_io / grp_perc executor threads
-        keep default scheduling. Must be called from inside the QP callback, not
-        __init__: the executor spawns the per-group thread only after spin().
-
-        Priority 50 (mid SCHED_FIFO range) deliberately leaves headroom above it
-        for the real 1 kHz robot controller, which must outrank this Python node.
-        Degrades gracefully: if the process may not raise its RT priority the
-        node keeps running at default scheduling (logs a warning, no crash).
-
-        Privilege comes from an RTPRIO rlimit, NOT a capability: this is the same
-        real-time setup libfranka already requires. With the user in a `realtime`
-        group and /etc/security/limits.conf granting
-            @realtime  -  rtprio  99
-            @realtime  -  memlock unlimited
-        an unprivileged process may call sched_setscheduler(SCHED_FIFO, prio) for
-        any prio ≤ the soft RTPRIO limit — no CAP_SYS_NICE, no root. Prefer this
-        over `setcap cap_sys_nice+ep` on the interpreter: file caps mark python3
-        as AT_SECURE, which strips LD_LIBRARY_PATH/PYTHONPATH and breaks ROS 2's
-        env-based library/package discovery. Verify the limit with `ulimit -r`
-        (already confirmed 99 on this machine). Do NOT request root here.
+        sched_setscheduler on threading.get_native_id() elevates only this thread (call it from the QP callback: the
+        executor creates the per-group threads after spin()). 50 leaves headroom for the real-time robot controller.
+        Privilege comes from the RTPRIO rlimit (`realtime` group, limits.conf rtprio 99), not from file capabilities on
+        python3 (AT_SECURE would strip the ROS environment). Without permission it logs a warning and runs on.
         """
         try:
             tid = threading.get_native_id()          # this QP thread's kernel TID
@@ -924,20 +778,9 @@ class CBFSafetyFilter(Node):
             return
         now = self._now()
 
-        # ── STEP 0: the ISO layer's stop, above every other branch ──────
-        # Ahead of the staleness policy on purpose: when the independent monitor
-        # says the separation-distance bound was crossed, there is nothing for
-        # the rows to contribute — they are the mechanism that just failed to
-        # keep the arm on the right side of it. So the rows are skipped entirely
-        # and the arm brakes on q̇ with the stop profile's own time constant,
-        # through the SAME box_only_solve the QP fallback ladder uses, so the
-        # state box still clips it to ±decel_max.
-        #
-        # NOT zeros. q̈ = 0 reads as "hold this velocity" all the way down the
-        # chain, and with gravity added by the firmware a zero TORQUE is
-        # coasting: the arm would sail through the stop it was just told to make.
-        # This is the same lesson the joint-state-stale branch below records,
-        # and it has been measured twice on this hardware.
+        # STEP 0: the ISO layer's stop, above every other branch (the rows are the mechanism that just failed): brake on
+        # q̇ with the stop profile's time constant, through box_only_solve so the state box still clips it. NOT zeros:
+        # q̈ = 0 reads as "hold this velocity" down the chain, and the arm would coast through the stop.
         if self._iso_stop_active(now):
             if not self._iso_was_latched:
                 self._iso_was_latched = True
@@ -961,11 +804,7 @@ class CBFSafetyFilter(Node):
             self._iso_was_latched = False
             self.get_logger().warn('ISO SSM stop cleared → filtering resumed')
 
-        # ── STEP 1: is the state usable at all? ─────────────────────────
-        # Both failures degrade to braking on the last known q̇. Zeros would
-        # NOT: q̈ = 0 reads as "hold this velocity" all the way down the chain,
-        # so the arm coasts through the outage — measured, twice, ending in a
-        # joint_velocity_violation reflex.
+        # STEP 1: is the state usable? Both failures brake on the last known q̇ (zeros = coasting through the outage).
         if now - js.stamp > P.joint_state_timeout:
             self.get_logger().error('joint state stale → braking on last known q̇',
                                     throttle_duration_sec=0.5)
@@ -996,11 +835,8 @@ class CBFSafetyFilter(Node):
         G = h_qp = None
         n_c = n_active = 0
         fault = 0.0
-        # Checked BEFORE the row branch, not after: with joint-limit rows on, a
-        # run of empty distance frames still produces a non-empty, perfectly
-        # fresh snapshot — of joint-limit rows only. That snapshot would take
-        # the first branch and the filter would sail past the fault with no
-        # obstacle row in the QP, which is the exact state this detects.
+        # Checked BEFORE the row branch: with joint-limit rows on, an empty-frame run still gives a fresh snapshot (of
+        # joint-limit rows only), which would sail past the fault.
         empty_fault = self._empty_frame_fault(now)
         if js_frozen:
             fault = 1.0                             # blind: no rows, brake
@@ -1021,6 +857,8 @@ class CBFSafetyFilter(Node):
                 con, qdot, self._qdot_cbf, k0=P.k0_cbf, k1=P.k1_cbf,
                 retreat_horizon=P.retreat_cap_horizon_s,
                 speed_horizon=P.link_speed_horizon_s)
+            if self._shield_pub is not None and con is not self._shield_con:
+                self._publish_shield_rows(con, h_qp, qdot)
         elif obs is not None and now - obs.stamp > P.distance_timeout:
             # Perception was received once and has since gone stale — a failure
             # of the channel that feeds the barrier must degrade toward MORE
@@ -1031,37 +869,13 @@ class CBFSafetyFilter(Node):
             self.get_logger().warn('distance stale → braking fallback (CBF inactive)',
                                    throttle_duration_sec=2.0)
 
-        # ── STEP 3a: the zone ladder's task switch ──────────────────────
-        # Below zone_r_priority*d_safe the trajectory starts giving way, and
-        # below zone_r_hold*d_safe it gives way entirely: the nominal is faded into a
-        # braking command so the arm sheds its speed and holds station instead
-        # of pursuing a path that leads into something.
-        #
-        # Faded into BRAKING, not into zero. A zero nominal makes the QP
-        # minimise ‖q̈‖², whose unconstrained solution is q̈ = 0 — "hold this
-        # velocity", i.e. the arm coasts into the obstacle at whatever speed it
-        # already had. That is the exact failure the joint-state-stale branch
-        # above documents, and it is why "stop" here is a command and not an
-        # absence of one.
-        #
-        # This is NOT a freeze. The CBF rows are untouched and keep their full
-        # authority, so an obstacle that goes on closing is still pushed away
-        # from; only the TASK is switched off. That distinction is load-bearing
-        # for a 5 cm boundary read by a depth sensor whose calibration residual
-        # measured 4.2 cm with 4.2 cm of spread: a latch there would fire on
-        # noise, and a frozen arm is the wrong answer to a limb still moving.
-        #
-        # Placed BEFORE the three evasion biases on purpose. Those biases are
-        # avoidance, not task, and attenuating them in the zone where avoidance
-        # matters most would be precisely backwards.
+        # STEP 3a: the zone ladder's task switch. Below zone_r_priority*d_safe the task gives way, below zone_r_hold it is
+        # faded into BRAKING (not zero: a zero nominal makes the QP hold the velocity and coast into the obstacle). Not a
+        # freeze: the rows keep full authority. Before the evasion biases, which are avoidance, not task.
         w_task = 1.0
         if self._zones is not None:
-            # Global gap, not per row: there is one trajectory to switch off.
-            # inf on every braking path — n_c is 0 there while `con` still
-            # holds the last snapshot, and the nominal is ALREADY the braking
-            # command, so a second opinion off stale geometry would only fight
-            # it. The ramp still advances, so the task fades back in normally
-            # once rows return.
+            # Global gap (one trajectory to switch off); inf on every braking path (n_c = 0 while `con` holds the last
+            # snapshot, and the nominal is already braking). The ramp still advances.
             d_zone = (float(con.d_obs_min) if (n_c > 0 and con is not None)
                       else float('inf'))
             w_task = self._zones.task_weight(d_zone, self._dt_qp)
@@ -1079,41 +893,22 @@ class CBFSafetyFilter(Node):
                 self.get_logger().info('ZONE hold released → trajectory resumed')
                 self._zone_held = False
 
-        # ── STEP 3a+: the state governor's task switch ──────────────────
-        # Same lever as 3a, different reason. The ladder asks "is something
-        # coming at me"; this asks "can I still do what I am being told". A
-        # joint about to cross its firmware velocity envelope, a collapsing
-        # sigma_min, a closing self-collision gap: each makes the nominal
-        # infeasible on its own, with no obstacle involved, and the answer to an
-        # infeasible demand is to stop making it — not to push harder against
-        # the constraint that is refusing it.
-        #
-        # Multiplied into w_task rather than min()'d with it: the two switches
-        # are independent and a product is the only combination where each
-        # keeps its full effect regardless of the other's state.
-        #
-        # Placed with 3a and BEFORE the evasion biases, for the reason 3a gives:
-        # those are avoidance, not task, and attenuating avoidance is backwards.
-        # Note what this does NOT do: it does not touch the rows, the slack
-        # prices, or /cbf_status. See utils/state_governor.py.
+        # STEP 3a+: the state governor's task switch: "can I still do what I am told" (velocity envelope, sigma_min,
+        # self-collision gap) instead of "is something coming". Multiplied into w_task (independent switches). Before the
+        # evasion biases; rows, slack prices and /cbf_status untouched (utils/state_governor.py).
         if self._gov is not None:
-            # sigma and d_sc come from the 50 Hz rebuild; the velocity margin is
-            # computed here from THIS tick's state. Gated on n_c > 0, the same
-            # test the ladder uses for d_zone and for the same reason: on every
-            # braking path `con` still holds the last snapshot, and governing off
-            # geometry the QP itself has already refused to use would only add a
-            # second opinion formed on stale data. The velocity term is ungated —
-            # it reads js, which STEP 1 has already established is fresh.
-            #
-            # Note the fade is arithmetically inert on those paths anyway: the
-            # nominal IS -k_brake*qdot there, and fading a braking command into a
-            # braking command is the identity. The gate is about the ramp state
-            # and the diagnostic, not about the command.
+            # sigma and d_sc from the 50 Hz rebuild, gated on n_c > 0 like the ladder (no opinion off a stale snapshot);
+            # the velocity margin is this tick's (js is fresh after STEP 1).
             snap = con if n_c > 0 and con is not None else None
+            # Off the task's branch of a one-sided singularity wall (cbf_singularity shoulder_side / wrist_side)
+            # there is no singularity row to push sigma back up, and the way back to the task crosses low sigma:
+            # a sigma fade there held the arm for good (real run cbf/20261209_093623: joint_5 at -12 deg after a
+            # dodge, gov=0.00/sing for 30 s with the posture recall asking to come back). No sigma term there
+            sing_off = bool(getattr(self._rows, 'sing_off_branch', False))
             gov = self._gov.weight(
                 q=js.q, qdot=qdot,
                 sigma=(getattr(self._rows, 'diag_sigma', None)
-                       if snap is not None else None),
+                       if snap is not None and not sing_off else None),
                 d_sc=(snap.d_sc_min if snap is not None else None),
                 dt=self._dt_qp)
             self._diag_gov = gov
@@ -1126,11 +921,8 @@ class CBFSafetyFilter(Node):
                     if idx.size:
                         rows_dir = snap.A[idx]
                 if rows_dir is not None:
-                    # Directional fade: only the part of the nominal that drives the binding margin DOWN
-                    # (a . q_ddot < 0 on that family's rows) is removed, and only the part of the velocity
-                    # heading that way is braked. The rest of the task keeps running, so a pose the task
-                    # itself would leave (joint 6 folded against link 5, sigma_min low) is left instead of
-                    # held by the very fade that is meant to protect it.
+                    # Directional fade: remove only the part of the nominal that drives the binding margin DOWN (and brake
+                    # only the velocity heading that way), so a pose the task would leave is left, not held.
                     qddot_nom = directional_fade(qddot_nom, qdot, rows_dir, 1.0 - gov.w, P.k_brake)
                 else:
                     qddot_nom = (gov.w * qddot_nom
@@ -1150,27 +942,10 @@ class CBFSafetyFilter(Node):
                 self._gov_held = False
         self._diag_w_task = w_task
 
-        # ── STEP 3b: steer around, not just away from, a close obstacle ─
-        # Bias only, on the QP's TARGET — every G/h row above is untouched, so
-        # this cannot loosen the safety guarantee, only shift which feasible
-        # q̈ the solver prefers. See cbf_qp_assembly.tangential_bias.
-        #
-        # Two smoothing layers, deliberately at two different rates:
-        # tangential_bias() itself already blends its two direction sources
-        # continuously (no per-tick hard switch); THIS EMA additionally
-        # smooths the resulting vector ACROSS ticks, because even a smoothly
-        # blended bias still rotates with âᵢ as the arm moves and with which
-        # rows are engaged — unfiltered, that showed up on hardware as visible
-        # oscillation.
-        #
-        # Gated on n_c > 0, which is set ONLY on the branch that actually built
-        # rows from a fresh snapshot. That gate is load-bearing: on every
-        # braking path above (state frozen, perception stale) n_c stays 0 while
-        # `con` still holds the LAST snapshot, so an ungated call would steer
-        # sideways off stale geometry at exactly the moment the filter has
-        # decided it is blind. Braking stays pure. The EMA still runs on those
-        # ticks, so the bias FADES OUT instead of freezing at whatever it was
-        # when the feed died.
+        # STEP 3b: steer around, not just away: a bias on the QP TARGET only (rows untouched; cbf_qp_assembly.
+        # tangential_bias). The EMA across ticks smooths its rotation with the rows (unfiltered it oscillated on
+        # hardware). Gated on n_c > 0, set only with rows from a fresh snapshot: never steer off stale geometry on a
+        # braking path. The EMA keeps running, so the bias fades out when the feed dies.
         a_tan = self._a_tan
         if n_c > 0:
             raw_bias = tangential_bias(
@@ -1183,22 +958,8 @@ class CBFSafetyFilter(Node):
         else:
             self._tan_bias *= a_tan
 
-        # ── STEP 3c: get OUT OF THE WAY when backing off cannot work ────
-        # The tangential bias above uses the directions the barrier leaves
-        # free, from the arm's own intent. This one answers a different
-        # question: the acceleration box says the robot CANNOT null this
-        # closing rate before the gap reaches zero, so backing off along n̂ is
-        # not a solution however hard it is pushed — and the tracked obstacle
-        # VELOCITY says which way to step aside instead. See utils.cbf_evasion.
-        #
-        # Also a bias on q̈_nom, so every row above stays exactly as binding as
-        # it was and the QP cannot be made infeasible by it.
-        #
-        # Same n_c > 0 gate and same EMA structure as the tangential bias, for
-        # the same two reasons: never steer off stale geometry on a braking
-        # path, and fade out rather than freeze when the feed dies. Its own
-        # accumulator, because the two engage on different triggers and must be
-        # able to decay independently.
+        # STEP 3c: step aside when braking cannot null the closing rate before contact (utils.cbf_evasion), toward the
+        # side the tracked velocity indicates. A bias on q̈_nom; same gate and EMA structure as 3b, own accumulator.
         if n_c > 0 and con is not None and con.esc_bias is not None:
             self._esc_bias *= a_tan
             self._esc_bias += (1.0 - a_tan) * con.esc_bias
@@ -1206,13 +967,8 @@ class CBFSafetyFilter(Node):
         else:
             self._esc_bias *= a_tan
 
-        # ── STEP 3d: step aside when the obstacle cannot be OUTRUN ──────
-        # The closed-form retreat authority (velocity box along n̂) says the
-        # point cannot separate as fast as the obstacle closes, so the bias
-        # rotates the target toward the fastest direction ⟂ v_obs. Its own,
-        # FASTER EMA: the situation it answers is over in a few hundred ms,
-        # and the 100 ms constant of the tangential filter would spend most
-        # of that ramping up. Same gate, same fade-out as the two above.
+        # STEP 3d: step aside when the obstacle cannot be OUTRUN (velocity box along n̂): bias toward the fastest
+        # direction ⟂ v_obs, with its own FASTER EMA (the event lasts a few hundred ms). Same gate and fade-out.
         a_o = self._a_outrun
         if n_c > 0 and con is not None and con.outrun_bias is not None:
             self._outrun_bias *= a_o
@@ -1226,12 +982,8 @@ class CBFSafetyFilter(Node):
         # QP bent the nominal) and this tick's joint speed; the direction is
         # the snapshot's nullspace-projected lateral. Bias on the objective.
         if P.enable_livelock_escape:
-            # "Blocked" means the task WANTS to move and the QP is taking that
-            # away. Both halves are needed: an arm parked at its goal beside a
-            # violated barrier also has a large ‖q̈_safe − q̈_nom‖ (the barrier
-            # is pushing it off the goal), and nudging THAT sideways is
-            # unexplained motion, not an escape — measured in the noisy-static
-            # scenario, where it fired with the arm holding still on target.
+            # "Blocked" = the task WANTS to move and the QP takes it away: both halves are needed (an arm parked on its
+            # goal beside a violated barrier also has a large ‖q̈_safe − q̈_nom‖).
             blocked = (n_c > 0 and con is not None and con.livelock_dir is not None
                        and float(np.linalg.norm(nom_raw)) > P.livelock_nominal_min
                        and float(np.linalg.norm(self._qddot_prev - self._nom_prev))
@@ -1247,32 +999,21 @@ class CBFSafetyFilter(Node):
                 self.get_logger().info(
                     f'LIVELOCK: escape ended ({self._livelock.last_reason})')
             self._lock_was = self._livelock.escaping
-            # EMA'd across ticks exactly like the tangential and evasion
-            # biases. Without it this was the one bias added raw: the escape
-            # direction is rebuilt at 50 Hz and can rotate when the closest
-            # row changes, so a raw add put a step of the full gain into
-            # q̈_nom — the arm jerks sideways instead of leaning into it.
+            # EMA'd like the other biases: the direction is rebuilt at 50 Hz and can rotate, and a raw add stepped q̈_nom.
             raw_lock = np.zeros(NV)
             if self._lock_mag > 0.0 and con is not None and con.livelock_dir is not None:
                 raw_lock = P.livelock_gain * self._lock_mag * con.livelock_dir
             self._lock_bias *= a_tan
             self._lock_bias += (1.0 - a_tan) * raw_lock
-            # Added only with rows in hand, the same gate the other two biases
-            # use: on a braking path (state frozen, perception stale) n_c is 0
-            # while `con` still holds the last snapshot, and steering off that
-            # geometry is the one thing braking must not do. The EMA keeps
-            # running, so the bias FADES OUT instead of freezing.
+            # Added only with rows in hand (same gate as the other biases); the EMA keeps running.
             if n_c > 0:
                 qddot_nom = qddot_nom + self._lock_bias
         else:
             self._lock_bias *= self._a_tan
         self._nom_prev = qddot_nom
 
-        # ── STEP 4: the hard state box ──────────────────────────────────
-        # Underneath every row, and NOT relaxable: one integration step must not
-        # push |q̇| past the limit, and the position braking curve must keep the
-        # joint able to stop. Then the slew box, so the arm can track what comes
-        # out. Both mutate _box_lb/_box_ub in place, before the bounds are read.
+        # STEP 4: the hard state box, under every row and NOT relaxable (|q̇| within the limit after one step, the
+        # braking curve toward the position limits), then the slew box; both mutate _box_lb/_box_ub in place.
         self._qvec[:NV] = -qddot_nom
         self._diag_vel_ratio, self._diag_vel_bite = position_velocity_accel_box(
             js.q, qdot, acc_lb=self._lb, acc_ub=self._ub,
@@ -1307,7 +1048,9 @@ class CBFSafetyFilter(Node):
         self._publish(qddot_safe)
         self._publish_status(n_c, slack, fault, n_active,
                              con.d_obs_min if con is not None else float('inf'),
-                             qdot=qdot, con=con)
+                             qdot=qdot, con=con,
+                             qp=self._qp_status(con, G, h_qp, n_c, qdot, qddot_safe, nom_raw,
+                                                level, solve_ms))
         self._report(now, con, h_qp, n_c, n_active, qdot, qddot_safe,
                      qddot_nom, slack, solve_ms, res)
 
@@ -1323,12 +1066,8 @@ class CBFSafetyFilter(Node):
         self._last_tick_t = t
 
     def _joint_state_frozen(self, now: float, qdot) -> bool:
-        """A re-stamped but UNCHANGED state, which the timeout cannot see.
-
-        Strictly worse than a dead topic: the velocity box reads a q̇ that never
-        grows, so it never tightens, while the real joint accelerates. This is
-        what a 30 Hz republisher does when it stalls — it keeps emitting its
-        cached values with fresh header stamps.
+        """A re-stamped but UNCHANGED state, which the timeout cannot see (a stalled republisher): the velocity box then
+        reads a q̇ that never grows while the real joint accelerates.
         """
         P = self.P
         if (self._js_frozen_since is None
@@ -1344,18 +1083,10 @@ class CBFSafetyFilter(Node):
         return True
 
     def _smooth_qdot(self, qdot) -> None:
-        """EMA on the q̇ used by the k1 anticipation term and by
-        ``tangential_bias``'s qdot-fallback direction — nothing else.
-
-        ḣ is a DERIVATIVE of a measured signal and k1 multiplies it straight
-        into the bound: unfiltered it was 159 % of h_qp's whole swing on
-        hardware and the command flipped sign nine times in 28 intervals.
-        ``tangential_bias`` NORMALISES q̇'s orthogonal component to get a
-        direction, which amplifies raw-signal noise even more than a linear
-        term does — the same failure mode, one derivative worse — so it reuses
-        this filtered copy rather than opening a second one. The barrier
-        value, the row direction, the accel box, the braking fallback and
-        every diagnostic keep the raw q̇.
+        """EMA on the q̇ used by the k1 anticipation term and by ``tangential_bias``'s q̇-fallback direction, nothing
+        else: k1 multiplies a derivative straight into the bound (159 % of h_qp's swing unfiltered), and the
+        normalisation in tangential_bias amplifies noise further. Barrier, rows, box, fallbacks and diagnostics keep the
+        raw q̇.
         """
         a = self._a_hdot
         if a > 0.0:
@@ -1365,19 +1096,11 @@ class CBFSafetyFilter(Node):
             np.copyto(self._qdot_cbf, qdot)
 
     def _solve(self, G, h_qp, n_c, qdot):
-        """Push the moving parts into OSQP and solve. Returns (q̈, slack, ms, res).
+        """Push the moving parts into OSQP and solve. Returns (q̈, slack, ms, res, level).
 
-        ``setup()`` only when the row count changes the sparsity pattern;
-        otherwise ``update()`` the vectors that move. NEVER returns ``None``:
-        a failed solve walks the fallback ladder in ``cbf_qp_assembly`` (box
-        only, then closed-form braking) and reports which rung answered — the
-        warm-start iterate is discarded so a bad solve cannot seed the next.
-
-        The row count is QUANTISED to ``qp_row_block`` first (see
-        ``pad_rows_to_block``): the real n_c changes almost every rebuild, and
-        re-``setup()``ing on each change was a per-tick allocate-and-factorize
-        spike in a 100 Hz Python node. The caller's ``n_c`` is still the real
-        one — padding is invisible to every diagnostic.
+        ``setup()`` only when the (padded, ``qp_row_block``) row count changes, ``update()`` otherwise. Never returns
+        ``None``: a failed solve walks the fallback ladder of ``cbf_qp_assembly`` (box only, then closed-form braking)
+        and the warm start is discarded.
         """
         G, h_qp = pad_rows_to_block(G, h_qp, self.P.qp_row_block)
         n_rows = 0 if G is None else G.shape[0]
@@ -1468,25 +1191,11 @@ class CBFSafetyFilter(Node):
     # ═════════════════════════════════════════════════════════════════════
 
     def _brake_authority_fault(self, qddot_cmd, n_active: int) -> bool:
-        """Is the arm actually DOING what the barrier told it to? [E]
+        """Is the arm DOING what the barrier told it to? [E]
 
-        ``S_p`` assumes ``a_s`` is delivered. The q̈ → τ chain here is pure
-        feed-forward (``M q̈ + C q̇``, no PD, no friction model), so "commanded"
-        and "realized" are two different numbers and the gap between them is
-        already visible on hardware as ``qdd_cmd_rad`` vs ``qdd_real_rad`` in the
-        CBFDIAG line. If the realized acceleration is consistently a fraction of
-        the commanded one while a barrier row is pushing, then every stopping
-        distance computed from ``a_s`` is optimistic by exactly that fraction.
-
-        ``frac = (q̈_real · q̈_cmd) / ‖q̈_cmd‖²`` — the PROJECTION, not the norm
-        ratio: what matters is how much of the commanded direction is being
-        delivered, and a large realized acceleration in some other direction is
-        not braking authority.
-
-        DIAGNOSTIC ONLY, and deliberately so until the fault rate is known on
-        hardware: it raises ``fault_braking`` on cbf_status and logs, and does
-        not stop. A stop on an unvalidated threshold in the q̈ → τ chain would
-        fire on model error, not on danger.
+        S_p assumes a_s is delivered, but q̈ → τ is feed-forward here. ``frac = (q̈_real · q̈_cmd) / ‖q̈_cmd‖²`` (the
+        projection on the commanded direction) consistently below iso_brake_frac_min while a row pushes means every
+        stopping distance is optimistic. DIAGNOSTIC ONLY: raises fault_braking and logs, does not stop.
         """
         P = self.P
         if not P.iso_enabled or n_active <= 0:
@@ -1522,11 +1231,8 @@ class CBFSafetyFilter(Node):
         return True
 
     def _empty_frame_fault(self, now: float) -> bool:
-        """A run of empty distance frames that began while something was close.
-
-        Returns True once the run exceeds ``iso_empty_frame_max_s``. Gated on
-        ``iso_enabled``: the fault is an ISO-layer addition, and with the flag
-        off an empty frame behaves exactly as it did before (no rows, no fault).
+        """A run of empty distance frames that began while something was close: True past ``iso_empty_frame_max_s``.
+        ISO layer only (flag off: an empty frame gives no rows and no fault, as before).
         """
         P = self.P
         if not P.iso_enabled or not self._empty_close or self._empty_since is None:
@@ -1551,20 +1257,9 @@ class CBFSafetyFilter(Node):
             self._iso_stamp = self._now()
 
     def _iso_stop_active(self, now: float) -> bool:
-        """Is the ISO layer demanding a stop right now?
-
-        Two ways to answer yes, and the second is the one worth reading twice:
-
-        * the monitor has LATCHED — the separation-distance bound was crossed;
-        * the monitor's topic is STALE (or has never arrived). With
-          ``iso_monitor_enabled`` the monitor is part of the safety chain, and a
-          missing channel in a safety chain is a fault, not a quiet absence. The
-          age is measured from node construction when nothing has ever arrived,
-          so a monitor that never starts trips this within one
-          ``distance_timeout`` rather than never.
-
-        ``scripts/iso_preflight_check.py`` is what turns that into a startup
-        failure instead of a braking robot; this is the runtime backstop.
+        """Is the ISO layer demanding a stop: the monitor LATCHED, or (with ``iso_monitor_enabled``) its topic is
+        STALE or never arrived (a missing channel in a safety chain is a fault; age from node construction).
+        ``scripts/iso_preflight_check.py`` turns that into a startup failure; this is the runtime backstop.
         """
         P = self.P
         if not (P.iso_enabled and P.iso_monitor_enabled):
@@ -1589,37 +1284,54 @@ class CBFSafetyFilter(Node):
         msg.data = qddot_safe.tolist()
         self._pub.publish(msg)
 
+    def _publish_shield_rows(self, con, h_qp, qdot) -> None:
+        """The rows of this snapshot as h(q̇) = h_base + γ·aᵀq̇ (utils/shield_rows.py), without the soft
+        prediction rows; published once per rebuild, on its first QP tick."""
+        P = self.P
+        self._shield_con = con
+        self._shield_id += 1
+        A, h_base, gain, group, source = shield_rows_msg.rows_from_snapshot(
+            con, h_qp, qdot, self._qdot_cbf, k1=P.k1_cbf, retreat_horizon=P.retreat_cap_horizon_s,
+            speed_horizon=P.link_speed_horizon_s, exclude_groups=(G_PRED,))
+        rho = np.asarray(self._P_csc.diagonal()[NV:NV + N_SLACK], dtype=np.float64)
+        slew = P.max_qddot_delta * P.qp_rate_hz if P.slew_box_enabled else 0.0
+        self._shield_msg.data = shield_rows_msg.encode(self._shield_id, con.t_dist, A, h_base, gain, group,
+                                                       source, rho, slew)
+        self._shield_pub.publish(self._shield_msg)
+
+    @staticmethod
+    def _qp_status(con, G, h_qp, n_c, qdot, qddot_safe, nom_raw, level, solve_ms) -> list:
+        """The /cbf_status tail: what the barrier saw and did this tick.
+
+            h_min        [m]   smallest obstacle barrier h̄ (inf: no obstacle row)
+            hdot_h_min   [m/s] its ḣ = aᵀq̇ − v_obs (+ separating)
+            n_binding    rows at their bound in the solution (aᵀq̈ + rhs ≤ 1e-4, before the slack)
+            n_speed      task-space speed rows in the QP (obstacle points + the whole arm)
+            qp_level     the solve's level (cbf_qp_assembly OSQP_LEVEL_*)
+            solve_ms     [ms]
+            shield       [rad/s²] ‖q̈_safe − q̈_nom‖, the nominal as received (before the biases)
+        """
+        h_min = hdot = float('inf')
+        n_bind = n_spd = 0
+        if con is not None and n_c and G is not None and h_qp is not None:
+            obs_rows = np.flatnonzero(con.group == G_OBS)
+            if obs_rows.size:
+                i = obs_rows[np.argmin(con.h_bar[obs_rows])]
+                h_min = float(con.h_bar[i])
+                hdot = float(con.A[i] @ qdot - con.v_obs[i])
+            nv = qddot_safe.shape[0]
+            margin = np.asarray(h_qp[:n_c]) - np.asarray(G[:n_c, :nv]) @ qddot_safe
+            n_bind = int(np.count_nonzero(margin <= 1e-4))
+            n_spd = int(np.count_nonzero(con.group == G_SPD))
+        return [h_min, hdot, float(n_bind), float(n_spd), float(level), float(solve_ms),
+                float(np.linalg.norm(qddot_safe - nom_raw))]
+
     def _publish_status(self, n_c, slack, fault, n_act, d_obs=float('inf'),
-                        qdot=None, con=None) -> None:
-        """/cbf_status = [n_rows, slack, fault, n_violated, d_min, + ISO tail].
-
-        ``fault_braking`` marks a SAFETY-CHAIN fault (state stale or frozen,
-        perception stale, QP failed) — distinct from n_c = 0 during normal
-        "nothing nearby" operation. ``d_obs`` is the closest obstacle gap, which
-        the commander's phase governor reads: slowing on genuine proximity is
-        safe, slowing on tracking error deadlocks (error grows → phase freezes →
-        reference parked on the blocked pose → the CBF keeps blocking).
-
-        ISO tail (roadmap Step 10), APPENDED so every existing consumer keeps
-        working — both of them (frame_grabber, rl_policy_commander) index
-        positionally behind a ``len()`` guard::
-
-            data[5] S_p_min        [m] separation distance the worst CP needs
-            data[6] v_cap_min      [m/s] tightest SSM speed cap
-            data[7] v_closing_max  [m/s] fastest closing speed of any CP
-            data[8] iso_stop_latched
-            data[9]  v_obs_cond     [m/s] largest CONDITIONED closing speed any
-                                    row used (post median / deadband / clamp) —
-                                    the retreat cap's and the evasion's input
-            data[10] v_obs_hdot     [m/s] the signed n̂ᵀv_track of largest
-                                    magnitude that entered ḣ (enable_vobs_in_hdot)
-
-        The MONITOR's numbers win when its message is fresh: it is the channel
-        that decides, and publishing the filter's own opinion next to a monitor
-        that disagrees would make the log unreadable at exactly the moment it
-        matters. With no monitor running, the fields fall back to what the row
-        builder computed this rebuild, and ``v_closing_max`` is measured here
-        from the obstacle rows directly.
+                        qdot=None, con=None, qp=None) -> None:
+        """/cbf_status = [n_rows, slack, fault, n_violated, d_min, ISO tail, v_obs_cond, v_obs_hdot, + the tail of
+        _qp_status] (contract in fr3_control.yaml). ``fault_braking`` marks a safety-chain fault, distinct from
+        "nothing nearby". The monitor's ISO numbers win when its message is fresh; without a monitor the builder's own,
+        and v_closing_max measured from the obstacle rows.
         """
         iso = self._iso
         fresh = (iso is not None
@@ -1637,26 +1349,16 @@ class CBFSafetyFilter(Node):
                 if obs_rows.any():
                     v_cls = max(float(-np.min(sep[obs_rows])), 0.0)
             latched = 0.0
-        # ── data[9..10]: what the barrier was actually FED ──────────────
-        # The tracker's raw velocity is on the wire (LinkDistance.obstacle_
-        # velocity) and is easy to log, but between it and the barrier sits a
-        # 5-frame median, a deadband and a clamp. Logging only the raw input
-        # and reasoning about the output is how a filter's own artefacts get
-        # attributed to the thing it filters: measured on a hardware run, the
-        # raw tracker peaked at 3.84 m/s while 24 of its 34 excursions lasted a
-        # single perception frame — exactly what a 5-frame median removes by
-        # construction. These two are the CONDITIONED values, so the question
-        # "does the artefact reach the barrier" is answerable from a bag.
-        #
-        # Both are per-REBUILD (50 Hz) maxima, not per-QP-tick: they are the
-        # builder's own diagnostics, and they hold whatever the last rebuild
-        # saw until the next one replaces them.
+        # data[9..10]: what the barrier was actually FED, after median, deadband and clamp (the raw tracker velocity on
+        # the wire is not: most of its excursions last one frame and never reach the barrier). Per-rebuild maxima.
         rows = self._rows
+        # data[11..17]: _qp_status (NaN on the braking paths, where no QP was solved)
+        tail = list(qp) if qp is not None else [float('nan')] * 7
         self._status_msg.data = [float(n_c), slack, fault, float(n_act), d_obs,
                                  float(s_p), float(v_cap), float(v_cls),
                                  float(latched),
                                  float(getattr(rows, 'diag_v_obs', 0.0)),
-                                 float(getattr(rows, 'diag_vobs_hdot', 0.0))]
+                                 float(getattr(rows, 'diag_vobs_hdot', 0.0))] + tail
         self._status_pub.publish(self._status_msg)
 
     def _now(self) -> float:

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Acceleration-to-torque dynamics converter — placeholder for CBF safety filter.
+"""Acceleration-to-torque converter of the torque path (control:=torque):
 
-Converts joint acceleration commands (q̈_nom) to joint torques (τ) by evaluating
-the robot's equations of motion with Pinocchio:
+    τ = (M(q) + diag(armature)) · q̈ + C(q, q̇) · q̇
 
     τ = M(q) · q̈_nom + C(q, q̇) · q̇
 
@@ -69,23 +68,9 @@ class QddotToTorqueNode(Node):
             self, 'torque_out_topic',
             topics.get('torque_cmd', '/NS_1/torque_cmd'))
 
-        # ── ISO layer: command feasibility (roadmap Step 8) ───────────────
-        # S_p assumes a_s is actually DELIVERED. This chain is open-loop —
-        # tau = M q̈ + C q̇, no PD, no friction model — so the first thing to
-        # establish is that the torque it asks for is a torque the robot can
-        # produce. effort_max comes from franka_description's own
-        # joint_limits.yaml (the file the URDF is generated from), not from a
-        # copy that can drift.
-        #
-        # rt_torque_controller ALREADY clips. What is new here is that the
-        # clipping becomes OBSERVABLE: /NS_1/torque_saturation carries one flag
-        # per joint, published on EVERY command whatever the flags say, because
-        # observability changes no number and a stopping-distance claim made
-        # against a silently saturating actuator is worth nothing.
-        #
-        # The clip and the rate limit are APPLIED only under iso_enabled, so
-        # with the flag off the torque on the wire is bit-identical to what it
-        # was before this block existed.
+        # ISO layer, command feasibility: S_p assumes a_s is DELIVERED and this chain is open-loop. effort_max from the
+        # URDF; /NS_1/torque_saturation flags every command (observability changes nothing). The clip and the rate limit are
+        # APPLIED only under iso_enabled, so with the flag off the torque is bit-identical.
         params = cfg.get('params', {}) or {}
         self._iso_enabled = declare_bool(
             self, 'iso_enabled', bool(params.get('iso_enabled', False)))
@@ -220,25 +205,11 @@ class QddotToTorqueNode(Node):
         self._pub.publish(out)
 
     def _limit_and_report(self, tau: np.ndarray) -> np.ndarray:
-        """Effort clip + torque-rate limit, and the saturation flags. [E]
+        """Effort clip (``|tau| <= effort_max``) and torque-rate limit (``|tau - tau_prev| <= iso_tau_rate_max`` per
+        tick: a torque step is not what the drive delivers), with the saturation flags. [E]
 
-        Two bounds, in this order:
-
-        * ``|tau| <= effort_max`` — the manufacturer's per-joint effort limit.
-        * ``|tau - tau_prev| <= iso_tau_rate_max`` per tick. A torque STEP is
-          not a torque the arm delivers: the drive current ramps, and the
-          difference between commanded and realized shows up as exactly the
-          ``qdd_cmd_rad`` / ``qdd_real_rad`` gap the CBFDIAG line reports. The
-          rate limit makes the command something the actuator can follow, so
-          that ``a_s`` means what ``S_p`` assumes it means.
-
-        The flags are computed and published UNCONDITIONALLY. The limits are
-        applied only with ``iso_enabled``; otherwise the returned torque is the
-        input, unchanged, and the topic is pure diagnosis.
-
-        Not a rated function. The rated analogues are *stopping time limiting*
-        and *stopping distance limiting* (ISO 10218-1:2025, 5.5.6 / 5.5.7), and
-        this is neither.
+        Flags always; limits only with ``iso_enabled`` (else the torque is returned unchanged). Not a rated function
+        (stopping time / distance limiting, ISO 10218-1:2025 5.5.6 / 5.5.7).
         """
         hit_effort = np.abs(tau) > self._effort_max
         tau_clipped = np.clip(tau, -self._effort_max, self._effort_max)

@@ -59,10 +59,13 @@ def test_the_first_five_fields_are_unchanged():
     assert row[:5] == [3.0, 0.1, 0.0, 1.0, 0.25]
 
 
-def test_the_message_carries_eleven_fields():
+def test_the_message_carries_eighteen_fields():
     """Append-only: data[9..10] carry the CONDITIONED v_obs the barrier was
-    fed, beside the raw tracker output that is already on the wire."""
-    assert len(_status(_StatusStub())) == 11
+    fed, beside the raw tracker output that is already on the wire; data[11..17]
+    the QP's own view (_qp_status), NaN when no QP was solved."""
+    row = _status(_StatusStub())
+    assert len(row) == 18
+    assert all(np.isnan(row[11:]))
 
 
 def test_the_conditioned_v_obs_comes_from_the_row_builder():

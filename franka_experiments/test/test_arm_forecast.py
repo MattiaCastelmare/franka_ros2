@@ -19,8 +19,9 @@ import numpy as np
 import pytest
 
 from franka_experiments.utils.arm_forecast import (
-    BODY_LAG_S, BODY_POINTS, FRAME_DT, N_BODY, TAU_GRID, ArmForecaster, ArmForecastModel, ConformalMargin, arm_features,
-    body_features, body_points_from_keypoints, mode_profiles, sigma_along_horizon, state_anchors)
+    BODY_LAG_S, BODY_POINTS, FRAME_DT, N_BODY, N_ROBOT, TAU_GRID, ArmForecaster, ArmForecastModel, ConformalMargin,
+    arm_features, body_features, body_points_from_keypoints, mode_profiles, robot_features, sigma_along_horizon,
+    state_anchors)
 
 P = np.array([[0.0, 0.0, 1.0], [0.3, 0.0, 1.0], [0.6, 0.0, 1.0], [0.8, 0.0, 1.0]])
 V = np.array([[0.0, 0.1, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -2.0]])
@@ -589,4 +590,61 @@ def test_a_model_with_the_body_reads_it_after_the_arm_input(tmp_path):
     displacement, _ = model(np.array([1.0]), P[None], no_velocity, ALL[None], body=body)
     assert displacement[0, 1, 0, 0] == pytest.approx(0.25)
     displacement, _ = model(np.array([1.0]), P[None], no_velocity, ALL[None])   # no body: nothing seen
+    assert displacement[0, 1, 0, 0] == pytest.approx(0.0)
+
+
+ARM_ROBOT = np.array([[0.5, 0.0, 1.0], [0.9, 0.3, 1.0], [1.0, 0.0, 1.2]])   # control points, the TCP last
+ARM_ROBOT_RADII = np.array([0.05, 0.25, 0.05])
+
+
+def test_the_robot_input_is_its_nearest_surface_and_tcp_relative_to_the_hand():
+    """The nearest point counts the radius: the fat one 0.36 m away (0.11 to its surface) beats the thin one at 0.3."""
+    hand = np.array([0.8, 0.0, 1.0])
+    x = robot_features(ARM_ROBOT, ARM_ROBOT_RADII, np.array([0.0, 0.5, 0.0]), hand, True)
+    assert x.shape == (N_ROBOT,)
+    assert np.allclose(x[:3], (ARM_ROBOT[1] - hand) / 0.5)
+    assert x[3] == pytest.approx((np.hypot(0.1, 0.3) - 0.25) / 0.5)
+    assert np.allclose(x[4:7], [0.0, 1.0, 0.0]) and np.allclose(x[7:10], (ARM_ROBOT[2] - hand) / 0.5) and x[10] == 1.0
+    assert np.all(robot_features(ARM_ROBOT, ARM_ROBOT_RADII, np.zeros(3), hand, False) == 0.0)   # no hand: nothing
+
+
+def test_the_forecaster_gives_its_model_the_robot_mirrored_with_a_left_arm():
+    """The robot in the base frame: a left arm's model input is the right arm's of the world mirrored at y = 0."""
+    class Seen(FakeModel):
+        robot = True
+
+        def __call__(self, stamps, positions, velocities, valid, robot=None):
+            self.robot_seen = robot
+            return super().__call__(stamps, positions, velocities, valid)
+
+    mirror = np.array([1.0, -1.0, 1.0])
+    tcp_velocity = np.array([0.1, 0.4, 0.0])
+    seen = []
+    for left in (False, True):
+        model = Seen()
+        forecaster = ArmForecaster('learned', 0.3, 0.15, n_modes=3, model=model, mirror=left)
+        f = mirror if left else np.ones(3)
+        forecaster.update(1.0, P * f, V * f, ALL, ALL, robot=(ARM_ROBOT * f, ARM_ROBOT_RADII, tcp_velocity * f))
+        seen.append(model.robot_seen)
+    assert np.allclose(seen[0], robot_features(ARM_ROBOT, ARM_ROBOT_RADII, tcp_velocity, P[3], True))
+    assert np.allclose(seen[1], seen[0])
+
+
+def test_a_model_with_the_robot_reads_it_after_the_arm_input_and_before_the_body(tmp_path):
+    n_in = 28 * len(LAGS) + 13 + N_ROBOT + N_BODY
+    n_out = 3 * (T * 12 + 1)
+    weight = np.zeros((n_out, n_in))
+    weight[0, 28 * len(LAGS) + 13 + 3] = 1.0                 # mode 0, τ0, keypoint 0, x: the robot's distance
+    weight[1, n_in - N_BODY] = 1.0                           # ... y: the head's x
+    path = str(tmp_path / 'robot.npz')
+    np.savez(path, tau_grid=TAU_GRID, lags=np.array(LAGS), n_modes=3, n_layers=1, profiles=mode_profiles(3),
+             weight0=weight, bias0=np.zeros(n_out), body=True, robot=True)
+    model = ArmForecastModel(path)
+    assert model.robot and model.body
+    robot, body = np.zeros(N_ROBOT), np.zeros(N_BODY)
+    robot[3], body[0] = 0.4, 0.25
+    no_velocity = np.zeros((1, 4, 3))
+    displacement, _ = model(np.array([1.0]), P[None], no_velocity, ALL[None], body=body, robot=robot)
+    assert displacement[0, 1, 0, :2] == pytest.approx([0.4, 0.25])
+    displacement, _ = model(np.array([1.0]), P[None], no_velocity, ALL[None])   # no robot given: not known
     assert displacement[0, 1, 0, 0] == pytest.approx(0.0)

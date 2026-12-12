@@ -1,107 +1,28 @@
 """Gap-scheduled aggressiveness for the obstacle barrier: one ladder, four rungs.
 
-WHY THIS EXISTS
----------------
-The filter already changed its mind about an obstacle at five independent
-distances, none of which knew about the others:
+Without it the barrier engages at d_bind = d_safe + h_unc + (k1/k0)·|ḣ|, a distance that depends on how fast the arm
+happens to arrive, and several other mechanisms switch at their own unrelated distances. The ladder makes the
+schedule explicit on the measured surface gap:
 
-    outrun_evasion_engage_gap   0.30 m
-    livelock_engage_gap         0.25 m
-    d_safe                      0.15 m
-    retreat_cap_engage_gap      0.15 m
-    governor_d_full             0.05 m   (in the commander)
-
-and the barrier itself engaged at a SIXTH distance that is not a parameter at
-all. Solving ``h_qp = k1·ḣ + k0·h̄ = 0`` for the gap gives
-
-    d_bind = d_safe + h_unc + (k1/k0)·|ḣ|
-
-so with the shipped k0 = 25, k1 = 10.5 the row starts biting at 0.23 m when the
-arm walks in at 0.12 m/s and at 0.29 m when it walks in at 0.25 m/s. Measured
-on hardware: the obstacle slack first went non-zero at d = 0.227 m against a
-predicted 0.235 m. The engagement distance was a function of how fast you
-happened to be arriving, which is exactly the property that makes the behaviour
-feel unpredictable, and NOTHING in the configuration said so.
-
-This module replaces that with an explicit ladder on the surface gap. The
-boundaries are the contract; the gains are what the ladder schedules.
-
-THE FOUR RUNGS
---------------
 ==========  ==============  ====================================================
 zone        gap             what changes
 ==========  ==============  ====================================================
-notice      >= d_notice     low bandwidth. Engages EARLY (the k1/k0 ratio is
-                            larger, so d_bind moves out) and pushes GENTLY. The
-                            speed dependence of d_bind is a feature here: a fast
-                            obstacle is noticed further out, which is the
-                            "prepare sooner when it is coming fast" behaviour,
-                            obtained without a single extra parameter.
-active      d_active..      today's shipped gains, unchanged. This is the rung
-            d_priority      the arm is expected to work on when something is
-                            genuinely in the way.
-priority    d_priority..    high bandwidth AND a slack multiplier below 1, so
-            d_hold          the QP can no longer buy its way out of the row by
-                            paying tracking error. Inside d_safe already.
-hold        < d_hold        priority gains, plus the task is switched off: the
-                            nominal is faded into a braking command. The arm
-                            stops PURSUING THE PATH; it does not stop moving,
-                            because the barrier rows are constraints and the
-                            braking is only an objective.
+notice      >= d_notice     low bandwidth: engages early (larger k1/k0) and gently
+active      d_active..      the shipped gains
+priority    d_priority..    high bandwidth and a slack multiplier < 1 (the QP can no longer buy its way out)
+hold        < d_hold        priority gains, and the task is faded into braking
 ==========  ==============  ====================================================
 
-THE BOUNDARIES SCALE WITH d_safe
---------------------------------
-The rungs are configured as MULTIPLES of ``d_safe`` (``zone_r_*`` in
-fr3_control.yaml), never in metres. With absolute boundaries, lowering
-``d_safe`` moved the barrier but left the ladder where it was: at
-``d_safe = 0.03`` the task was still halved from 0.12 m and suspended at
-0.05 m, i.e. the hold rung sat OUTSIDE the barrier and the robot could not be
-brought any closer whatever ``d_safe`` said. The shipped ratios
-``1.5 / 1.0 / 0.5 / 0.25`` put ``d_safe`` at 2/3 of the outermost boundary and
-reproduce the original hardware ladder (0.30 / 0.20 / 0.10 / 0.05 m) exactly
-at ``d_safe = 0.20``. :class:`ZoneLadder` itself still takes metres; only
-:func:`ladder_from_params` knows about the ratios.
+Boundaries are MULTIPLES of d_safe (``zone_r_*`` in fr3_control.yaml; :func:`ladder_from_params`), so the ladder
+follows the barrier; 1.5 / 1.0 / 0.5 / 0.25 give 0.30 / 0.20 / 0.10 / 0.05 m at d_safe = 0.20.
 
-WHY "HOLD" IS NOT A FREEZE, AND WHY THAT MATTERS
-------------------------------------------------
-The obvious reading of "below 5 cm the robot stops" is a latch that zeroes the
-command. Three measurements from the same hardware log say that would be worse
-than useless:
+Hold is not a freeze: the boundary lies inside the depth calibration error, so a latch would fire on noise, and a
+frozen arm is the wrong answer to a limb still closing. The TASK fades to −k_brake·q̇ while every row keeps full
+authority, and fades back in over ``resume_s``.
 
-* the calibration residual reported 4.2 cm with 4.2 cm of spread, so the 5 cm
-  boundary sits INSIDE the calibration error of the sensor that defines it;
-* the depth pipeline dropped a control point from 0.242 m to 0.077 m and back
-  to 0.253 m in three consecutive frames, and the approach-jump limiter still
-  passed 67 mm of that through;
-* ``h_unc``, the filter's own admission of what it does not know, ranges from
-  0.032 to 0.092 m.
-
-A latch at 5 cm would therefore fire on noise, repeatedly, and each firing is a
-hard stop of a moving arm — itself a violent event. Worse, a freeze is the
-WRONG answer to the one case that matters: an obstacle still closing at 0.3 m/s
-onto a frozen arm makes contact in 130 ms, whereas a retreating arm does not.
-
-So the hold rung suppresses the TASK and leaves the SAFETY. The nominal fades
-to ``−k_brake·q̇`` (the arm sheds its speed and holds station), while every CBF
-row keeps its full authority to push it away. When the obstacle leaves, the
-task fades back in over ``resume_s`` rather than snapping — see
-:meth:`ZoneLadder.task_weight`, which is deliberately asymmetric.
-
-WHY SMOOTHSTEP AND NOT A SWITCH
--------------------------------
-A hard switch between rungs would put a step of ``Δk0·h̄ + Δk1·ḣ`` into the
-right-hand side, and the measured correlation between the commanded radial
-acceleration and ``−h_qp`` is 0.9999 — whatever moves the right-hand side comes
-straight out of the joints. With the defaults below, switching from active to
-priority at d = 0.10 would be a step of 25·h̄, and the whole point of the
-exercise is to stop putting steps there. Every weight in here is a smoothstep,
-which is C¹ at both ends of its band, and the weights form a partition of unity
-so the blended gain is always a convex combination of the rung values and can
-never overshoot outside ``[min, max]``.
-
-Pure numpy. No ROS. Every decision this module makes is a function of one
-scalar gap and the configured numbers, so it is fully testable headless.
+Every weight is a smoothstep (C¹) and the weights form a partition of unity, so the blended gain is a convex
+combination of the rung values: a hard switch would put a Δk0·h̄ + Δk1·ḣ step into the row bound, which comes straight
+out of the joints. Pure numpy.
 """
 
 from __future__ import annotations
@@ -118,15 +39,8 @@ ZONE_HOLD, ZONE_PRIORITY, ZONE_ACTIVE, ZONE_NOTICE = 0, 1, 2, 3
 
 
 def smoothstep(x: float, lo: float, hi: float) -> float:
-    """Hermite 3t²−2t³ ramp from 0 at ``lo`` to 1 at ``hi``.
-
-    Chosen over a linear ramp for one reason: its DERIVATIVE vanishes at both
-    ends. A linear ramp is continuous but its slope jumps at each end, and a
-    slope jump in a gain that multiplies h̄ is a jerk in the command. Over a
-    4 cm band with k0 stepping 25 → 50 that difference is not cosmetic.
-
-    ``hi <= lo`` degenerates to a step at ``lo``, which is what a caller that
-    configures a zero-width blend band has asked for.
+    """Hermite 3t²−2t³ ramp from 0 at ``lo`` to 1 at ``hi`` (zero slope at both ends: no jerk from a gain kink).
+    ``hi <= lo`` is a step at ``lo``.
     """
     if hi <= lo:
         return 0.0 if x < lo else 1.0
@@ -151,33 +65,13 @@ class ZoneLadder:
     """Boundaries and per-rung values; answers "what should this gap cost me".
 
     Args:
-        d_notice / d_active / d_priority / d_hold: [m] rung boundaries on the
-            SURFACE gap, strictly descending. ``d_notice`` is where the ladder
-            starts having an opinion at all; above it the notice values apply
-            unchanged, which is harmless because the row is nowhere near
-            binding out there.
-        k0 / k1: sequences of four gains, ordered as :data:`ZONE_NAMES`
-            (hold, priority, active, notice).
-        slack_m: (4,) slack-column multipliers, ordered the same way. The row
-            reads ``aᵀq̈ + m·s_g >= b``, so m is how much relief one unit of
-            paid slack buys: m < 1 means the QP must pay MORE slack — and
-            ``½ρs²`` grows with the square — to violate the row by the same
-            amount. m = 0.25 is a 16x more expensive violation. This is the
-            "maximum priority" lever, and it is preferred over changing ρ
-            because ρ lives in the OSQP cost matrix, and touching that forces a
-            refactorization on a 100 Hz thread that already starves its own IO.
-        blend_m: [m] width of the transition band centred on each boundary.
-            Must be no wider than the narrowest gap between boundaries or the
-            bands would overlap and the weights would stop being a partition of
-            unity; the constructor clamps it and says so via
-            :attr:`blend_clamped`.
-        task_priority_cut: fraction of the nominal REMOVED at full priority
-            weight. 1.0 there would make the priority rung indistinguishable
-            from hold.
-        resume_s: [s] time for the task weight to climb back from 0 to 1 once
-            the gap recovers. Only the climb is rate limited; the fall is
-            instant. Same asymmetry as every other estimate in this filter:
-            tightening is immediate, relaxing is earned.
+        d_notice / d_active / d_priority / d_hold: [m] rung boundaries on the SURFACE gap, strictly descending.
+        k0 / k1: four gains each, ordered as :data:`ZONE_NAMES` (hold, priority, active, notice).
+        slack_m: (4,) slack-column multipliers, same order: the row reads ``aᵀq̈ + m·s_g >= b``, so m < 1 makes a
+            violation dearer (m = 0.25: 16x). Preferred over changing ρ, which would refactor the OSQP cost matrix.
+        blend_m: [m] width of the band around each boundary, clamped to the narrowest rung (:attr:`blend_clamped`).
+        task_priority_cut: fraction of the nominal REMOVED at full priority weight.
+        resume_s: [s] climb of the task weight from 0 to 1 once the gap recovers (the fall is instant).
     """
 
     def __init__(
@@ -222,14 +116,8 @@ class ZoneLadder:
     # ── The ladder ──────────────────────────────────────────────────────────
 
     def weights(self, d: float) -> np.ndarray:
-        """(4,) partition of unity over the rungs at surface gap ``d``.
-
-        Built from the three cumulative ramps and differenced, rather than from
-        four independent bumps: differencing GUARANTEES the sum is exactly 1.0
-        in floating point for any boundary layout, where four bumps would only
-        approximately do so and would drift where two bands nearly touch.
-        A non-unit sum would show up as a gain that is not a convex combination
-        of the rungs, i.e. a gain nobody configured.
+        """(4,) partition of unity over the rungs at surface gap ``d``, from three cumulative ramps differenced (the sum
+        is exactly 1.0 for any boundary layout).
         """
         half = 0.5 * self.blend_m
         # t[j] rises through the j-th boundary: 0 below it, 1 above it.
@@ -255,13 +143,7 @@ class ZoneLadder:
                          float(w @ self.slack_m), w, int(np.argmax(w)))
 
     def gains_array(self, d: np.ndarray):
-        """Vectorised :meth:`gains` for a whole row block.
-
-        Returns ``(k0 (n,), k1 (n,), slack_m (n,), zone (n,))``. The obstacle
-        rows are scheduled INDIVIDUALLY and never off the global minimum gap:
-        a control point half a metre from anything has no business being driven
-        at priority bandwidth because a different control point is at 6 cm.
-        """
+        """Vectorised :meth:`gains` for a row block: ``(k0, k1, slack_m, zone)``, each row scheduled on its OWN gap."""
         d = np.atleast_1d(np.asarray(d, dtype=np.float64))
         W = np.empty((d.size, 4), dtype=np.float64)
         for i, di in enumerate(d):
@@ -272,19 +154,9 @@ class ZoneLadder:
     # ── The task switch ─────────────────────────────────────────────────────
 
     def task_weight(self, d: float, dt: float) -> float:
-        """How much of the commander's q̈_nom survives, in [0, 1].
-
-        ``0`` means the arm is no longer pursuing the path; the caller fades the
-        nominal into a braking command, NOT into zero. Zero nominal minimises
-        ‖q̈‖², whose solution is q̈ = 0 — constant velocity, i.e. the arm coasts
-        into the obstacle at whatever speed it had. That is the opposite of what
-        "stop" means and it is the trap this docstring exists to mark.
-
-        Falls instantly, climbs no faster than ``1/resume_s`` per second. The
-        fall is a safety decision made on this frame's measurement; the climb is
-        a claim that the danger has passed, and a 5 cm boundary read by a sensor
-        with 4 cm of calibration spread will cross itself repeatedly on noise.
-        Rate limiting only the climb turns that chatter into a single decision.
+        """Fraction of the commander's q̈_nom that survives, in [0, 1]; the caller fades the rest into BRAKING (a zero
+        nominal would hold the velocity and coast into the obstacle). Falls instantly, climbs at most ``1/resume_s``
+        per second, so noise around a boundary becomes one decision.
         """
         w = self.weights(d)
         target = 1.0 - (self.task_priority_cut * float(w[ZONE_PRIORITY])
@@ -316,22 +188,10 @@ class ZoneLadder:
 
 
 def ladder_from_params(P, log=None):
-    """Build a :class:`ZoneLadder` from a parameter object, or ``None``.
-
-    ``None`` whenever ``enable_zone_ladder`` is off, and every caller treats
-    ``None`` as "no ladder" rather than as "a ladder of ones" — that is what
-    keeps a flags-off build byte-for-byte identical instead of merely
-    numerically equal.
-
-    One factory rather than two construction sites because the ladder is used
-    from two threads at two rates: the 50 Hz constraint builder schedules the
-    ROWS, and the 100 Hz QP tick runs the TASK SWITCH, whose resume ramp is
-    stateful and must advance once per control tick. They are separate objects
-    on purpose (sharing one would put a 100 Hz mutation behind a 50 Hz lock for
-    no benefit) and they must not be allowed to drift apart in configuration.
-
-    Boundaries and blend width are ``zone_r_* · d_safe``, so the whole ladder
-    follows the barrier when ``d_safe`` is retuned (see the module docstring).
+    """Build a :class:`ZoneLadder` from a parameter object, or ``None`` when ``enable_zone_ladder`` is off (callers
+    treat ``None`` as "no ladder", keeping flags-off builds bit-identical). One factory for the two instances: the
+    50 Hz builder schedules the rows, the QP tick runs the stateful task switch. Boundaries and band are
+    ``zone_r_* · d_safe``.
     """
     if not getattr(P, 'enable_zone_ladder', False):
         return None

@@ -45,6 +45,7 @@ class MpcRobot:
         self.robot_cfg, self.distance_cfg = robot_cfg['robot'], robot_cfg['distance']
         self.link_frame_ids = {frame.name: self.model.getFrameId(frame.name)
                                for frame in self.model.frames if frame.name.startswith('fr3_link')}
+        self._points_data, self._points_q = self.model.createData(), pin.neutral(self.model)   # control_points_at
         # Self-collision: the CBF's capsules and pairs, each capsule placed on its link of this model through the
         # fixed offset of its *_sc frame
         self.sc_caps, self.sc_pairs = [], []
@@ -107,6 +108,16 @@ class MpcRobot:
             workspace = (np.array(positions), point_jacobians([self.flange_id, self.ee_frame_id], positions))
         self_collision = self.self_collision_rows(point_jacobian) if self.cfg.sc_rows > 0 else None
         return tcp.translation.copy(), tcp.rotation.copy(), J_tcp, control_points, None, workspace, self_collision
+
+    def control_points_at(self, q):
+        """(positions (P, 3), radii (P,)) of the control points at q, as kinematics() gives them, without the
+        Jacobians and on data of their own (the linearisation's left untouched)."""
+        self._points_q[self.arm_q_idx] = q
+        pin.framesForwardKinematics(self.model, self._points_data, self._points_q)
+        transforms = {name: (self._points_data.oMf[fid].rotation, self._points_data.oMf[fid].translation)
+                      for name, fid in self.link_frame_ids.items()}
+        points = define_control_points(transforms, self.robot_cfg, self.distance_cfg)
+        return np.array([cp['position'] for cp in points]), np.array([cp['radius'] for cp in points])
 
     def self_collision_geometry(self, control_cfg):
         """([(frame id here, p1, p2 in that link's frame, radius)], [(i, j) pairs]): the *_sc capsules of

@@ -3,13 +3,15 @@ and the known spheres (MpcObstacles), the tracked arms and their forecast (MpcHu
 robot's own rows; the task preview sampled on the plan's grid and the summary lines (numpy, no ROS but the
 message types it reads)."""
 
+from collections import deque
+
 import numpy as np
 from rclpy.time import Time
 from scipy.spatial.transform import Rotation, Slerp
 
 from franka_experiments.utils.capsule_geometry import CAPSULE_KEYPOINTS, points_to_capsules
 from franka_experiments.utils.constants import NUM_JOINTS
-from franka_experiments.utils.arm_forecast import sigma_along_horizon
+from franka_experiments.utils.arm_forecast import FRAME_DT, sigma_along_horizon
 from franka_experiments.utils.human_utils import ee_trajectory_arrays, extract_human_covariances, extract_human_keypoints
 from franka_experiments.utils.kinematics import so3_log
 
@@ -151,8 +153,16 @@ class MpcHumans:
     """The tracked arms (human_tracker's HumanArmState per side), their forecasters (utils/arm_forecast.py) and branch
     weights, and what a build and a fast tick take from them."""
 
-    def __init__(self, active_sides, forecasters, branch_weights, param, capsule_radii, dt, input_delay_s):
+    ROBOT_HISTORY_S = 1.0                   # [s] of joint states kept for robot_at (an arm state's age is < 0.2 s)
+
+    def __init__(self, active_sides, forecasters, branch_weights, param, capsule_radii, dt, input_delay_s,
+                 robot_points=None):
+        """robot_points: q -> (control points (P, 3), radii (P,)), for a forecast model that reads the robot."""
         self.active_sides, self.forecasters, self.branch_weights = active_sides, forecasters, branch_weights
+        self.robot_points = robot_points
+        self.reads_robot = robot_points is not None and any(
+            getattr(f.model, 'robot', False) for f in forecasters.values())
+        self.robot_states = deque()          # (time [s], q), oldest first
         self.capsule_radii, self.dt, self.input_delay_s = capsule_radii, dt, input_delay_s
         self.d_activate = float(param('d_activate'))
         self.k_sigma = float(param('k_sigma'))
@@ -164,11 +174,37 @@ class MpcHumans:
         self.fresh_max_m = float(param('fresh_max_m'))
         self.latest_arm_states = {side: None for side in active_sides}   # (msg, receipt time)
 
-    def arm_state(self, msg, side, now):
-        """Every state, not only the one a cycle reads: the conformal margin scores them all."""
+    def robot_state(self, t, q):
+        """A joint state at the node's time t [s] (kept only for a model that reads the robot)."""
+        if not self.reads_robot:
+            return
+        if self.robot_states and t < self.robot_states[-1][0]:
+            self.robot_states.clear()        # the time went back: a bag looped
+        self.robot_states.append((float(t), np.array(q, dtype=float)))
+        while self.robot_states[0][0] < t - self.ROBOT_HISTORY_S:
+            self.robot_states.popleft()
+
+    def robot_at(self, stamp):
+        """The robot at an image's capture stamp [s], as the forecast model reads it: (control points (P, 3),
+        radii (P,), TCP velocity (3,) over the tracker's period before); None without joint states or model."""
+        if not self.reads_robot or not self.robot_states:
+            return None
+        times = np.array([t for t, _ in self.robot_states])
+        q_at = lambda s: self.robot_states[int(np.argmin(np.abs(times - s)))][1]
+        points, radii = self.robot_points(q_at(stamp))
+        before, _ = self.robot_points(q_at(stamp - FRAME_DT))
+        return points, radii, (points[-1] - before[-1]) / FRAME_DT
+
+    def arm_state(self, msg, side, now, robot=None):
+        """Every state, not only the one a cycle reads: the conformal margin scores them all. robot: robot_at the
+        state's stamp (computed here when None)."""
         self.latest_arm_states[side] = (msg, now)
-        self.forecasters[side].update(Time.from_msg(msg.header.stamp).nanoseconds * 1e-9,
-                                      *extract_human_keypoints(msg), np.array(msg.measured, dtype=bool))
+        stamp = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9
+        if robot is None:
+            robot = self.robot_at(stamp)
+        self.forecasters[side].update(stamp, *extract_human_keypoints(msg), np.array(msg.measured, dtype=bool),
+                                      robot=robot)
+        return robot
 
     def body(self, msg):
         """The person's body points of a frame (utils/arm_forecast.py BODY_POINTS, NaN: not seen), to every arm's

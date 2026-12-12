@@ -1,4 +1,4 @@
-"""Condensed QP of the FR3 MPC: double integrator in joint space, input q̈.
+"""Condensed QP of the MPC: double integrator in joint space, input q̈.
 
 Pure NumPy + DAQP, no ROS and no Pinocchio: the node computes the kinematics,
 the human forecast and the distances, and passes numbers in. Notation and
@@ -70,8 +70,8 @@ One cycle (the node calls them in this order):
     U = solve(U_bar)                       None if the QP was not solved
     diag                                   MPCDiagnostics of that solve
 
-Solver: DAQP (dense active set). OSQP (ADMM) was dropped on 6/12/2026: with several distance rows
-active together it needed up to ~10000 iterations (100+ ms) where DAQP solves the same QPs in ~1.5 ms.
+Solver: DAQP (dense active set): with several distance rows active it solves in ~1.5 ms what OSQP (ADMM, removed)
+needed 100+ ms for.
 """
 
 import copy
@@ -90,7 +90,8 @@ DAQP_EQUALITY = 5     # DAQP sense of a row with l = u
 SCREEN_ROUNDS = 6     # row screening: at most this many solves (each round adds the rows the last one violated)
 SCREEN_TOL = 1e-8     # a row left out counts as violated beyond this (relative to its bound)
 DAQP_STATUS = {1: 'solved', 2: 'solved soft', -1: 'primal infeasible', -2: 'cycling',
-               -3: 'unbounded', -4: 'iteration limit', -5: 'nonconvex', -6: 'overdetermined'}
+               -3: 'unbounded', -4: 'iteration limit', -5: 'nonconvex', -6: 'overdetermined',
+               -7: 'time limit'}
 SHIELD_FAMILIES = 8   # slack columns of the shield rows: one per CBF row family (cbf_state_rows.N_SLACK)
 BINDING_TOL = 1e-3    # [m] a human row within this of its bound counts as binding
 
@@ -119,31 +120,20 @@ class MPCSettings:
     # robot's own approach speed): the robot slows down T·|ḣ| before the distance, as the shield's
     # HOCBF does with T = k1_cbf/k0_cbf. Only tighter, never looser. 0 = the position rows only
     human_lookahead_s: float = 0.0
-    # Early push (16/11/2026): a soft cost w_push·(d_safe + δ + m + push_band − d_k)² on every human pair
-    # whose distance at q̄_k is inside the band above the hard row, so the plan starts moving away
-    # gradually before the row binds instead of deferring the dodge to a late 6-8 rad/s² burst (real
-    # run mpc/C2_mpc_human: 94 % of the |q̈| > 3 ticks with rows binding). Against the task's pull,
-    # a hand held still in the path still brings the arm to the hard row: the kept distance does not grow.
-    # 0 = off
+    # Early push: a soft cost w_push·(d_safe + δ + m + push_band − d_k)² on every human pair inside the band above the
+    # hard row, so the plan moves away gradually instead of a late 6-8 rad/s² burst when the row binds. 0 = off
     push_band: float = 0.0        # [m]
     w_push: float = 0.0           # [cost/m²], same units as w_position
-    # Speed-dependent band (20/11/2026, as ISO/TS 15066's v_h·T term): a pair closing at −d_rate > 0 (a moving sphere, an
-    # arm with arm_d_rate) pushes from push_band + push_speed_s·(−d_rate), at most push_speed_band_max more: the robot
-    # starts to give way earlier only to what is coming at it fast, still things keep the narrow band. Twin strikes
-    # (.s20_strike.py): a constant push_band 0.15 cut the contacts at 0.5 m/s 5/48 -> 1/48 but is the 'too shy' c2g.
-    # 0 = off
+    # Speed-dependent band (ISO/TS 15066's v_h·T term): a pair closing at −d_rate > 0 pushes from
+    # push_band + push_speed_s·(−d_rate), at most push_speed_band_max more: the robot gives way earlier only to what
+    # comes at it fast. 0 = off
     push_speed_s: float = 0.0          # [s]
     push_speed_band_max: float = 0.25  # [m]
-    # The push of the depth points (18/11/2026), on a band of its own: push_band on them lifted the tool
-    # 2-3.5 cm for good over a still object (their distance carries the blind band, sim s17_cam2), none at
-    # all left the bare hard row, switching on and off 1.7 times a second while the arm skirted a bottle
-    # (real run C1f, 18/11: TCP oscillation 4.3 mm p95 vs 0.7). A narrow band gives the row a slope just
-    # where it switches. Measured offline (.s18_push_static.py): a still object on the row's edge holds the
-    # tool off by ~45 % of the band whatever the band (9 mm at 2 cm), so the depth points get, inside
-    # push_band_depth, a distance push of their own weight (w_push_depth, 0 = none) and a DAMPING of their
-    # approach speed, w_depth_damping·ρ·ḣ_k² with ḣ_k = a·q̇_k and ρ = (b − d̄)/push_band_depth ramping in
-    # from the band's edge: zero at rest, so it moves no equilibrium, but it brakes the in-and-out motion
-    # against the row. 0 band = nothing on depth points
+    # Depth points on a band of their own: on push_band (their distance carries the blind halo) a still object held
+    # the tool off the task for good, with no band the row switched on and off while the arm skirted it. Inside
+    # push_band_depth they get a distance push (w_push_depth, 0 = none) and a DAMPING of their approach speed,
+    # w_depth_damping·ρ·ḣ_k² with ḣ_k = a·q̇_k and ρ = (b − d̄)/push_band_depth ramping in from the band's edge (zero at
+    # rest: it moves no equilibrium, it brakes the in-and-out motion). 0 band = nothing on depth points
     push_band_depth: float = 0.0  # [m]
     w_push_depth: float = 0.0     # [cost/m²]
     w_depth_damping: float = 0.0  # [cost·s²/m²]
@@ -172,13 +162,10 @@ class MPCSettings:
     # limits kept the arm off itself. 0 = no self-collision rows
     sc_rows: int = 0
     sc_margin: float = 0.02            # [m] as the CBF's self_collision_row_margin
-    # The task's side of the singularities (3/12/2026): two rows per node, m_j(q_k) ≥ floor_j linearised at q̄_k, for
-    # the shoulder (m = the wrist centre's distance in front of the joint_1 axis) and the wrist (m = joint_5); the
-    # caller sets them (mpc_commander.sing_rows: only while the arm is on the task's side). Signed and smooth across
-    # the singularity, unlike σ_min (a V there: its linearisation is blind once the plan has crossed). Real runs: the
-    # MPC alone took the wrist centre behind the joint_1 axis in dodges, 4-30 % of the time of every run with a
-    # person, 0.4-0.9 m off the task; behind the CBF (its σ_min row) the same crossing trapped the arm (real run
-    # mpc_cbf/20261203_135307). False = no rows
+    # The task's side of the singularities: two rows per node, m_j(q_k) ≥ floor_j linearised at q̄_k, for the shoulder
+    # (m = the wrist centre's distance in front of the joint_1 axis) and the wrist (m = joint_5); the caller sets them
+    # (mpc_commander.sing_rows, only while the arm is on the task's side). Signed and smooth across the singularity,
+    # unlike σ_min. Without them dodges took the wrist centre behind the joint_1 axis, far off the task. False = none
     sing_rows: bool = False
     # rho must stay above the multipliers of the human rows (~450 with w_position 1000:
     # they grow with the task weights) for the penalty to be exact.
@@ -191,14 +178,10 @@ class MPCSettings:
     slack_scale_sing: float = 1.0
     slack_quadratic: float = 1e3  # sigma: keeps the slack block strictly convex
 
-    # Recovery of a distance row already violated (2/12/2026): its bound at step k is relaxed to
+    # Recovery of an already violated distance row: its bound at step k is relaxed to
     #   d_k ≥ d_safe + δ + m + min(0, h_0 + ½·a_rec·(k·dt)²),   h_0 = d̄ + a·(q_0 − q̄_k) − (d_safe + δ + m)
-    # h_0: the row's margin if the arm stayed at q_0 (the obstacle where the row puts it at step k), ½·a_rec·(k·dt)²
-    # what the arm can win back by then. Before, a violated row asked for the whole gap at k = 1, which no q̈ can
-    # give in 50 ms (1 cm ~ 16 rad/s²): the slack took it at its L1 price and the plan sat on the q̈ bounds,
-    # chasing every flicker of the distance (2/12/2026, MPC twin on real bags, scripts/mpc_perception_replay.py:
-    # all plan jumps come from the distance rows, ~70 % with their slack in use, the rows of k = 1 the most).
-    # Rows not violated: unchanged. 0 = off (the whole gap at once)
+    # (what the arm can win back by then). Asking the whole gap at k = 1 needs q̈ no arm has: the slack took it and the
+    # plan sat on the q̈ bounds, chasing every flicker of the distance. Rows not violated: unchanged. 0 = off
     human_recover_accel: float = 0.0   # [m/s²] rows of the tracked arms and the known spheres
     depth_recover_accel: float = 0.0   # [m/s²] depth rows (they carry real_time_distance's blind band, ~10 cm)
     # Slew rate of the command (16/11/2026): |u_0 − u_prev| ≤ slew_max·dt per joint, on its own slack priced
@@ -224,6 +207,12 @@ class MPCSettings:
     # branched plan. screen_margin [rad/s²]: a row within this distance in U of binding at the shifted plan is in
     screen_rows: bool = True
     screen_margin: float = 0.5
+    # DAQP time budget [ms] per QP (9/12/2026, 0 = none): with with the person on the robot every human row of a 3-branch
+    # plan binds with slack and DAQP took ~1000 iterations, 40-110 ms a build (the 100 ms watchdog braked) and
+    # 20-40 ms a fast tick (the 250 Hz loop stalled up to 0.4 s). Over budget the QP counts as failed: a build runs
+    # the previous plan (max_failures), a fast tick the plan in force
+    build_time_limit_ms: float = 0.0          # config/mpc.yaml sets the node's
+    fast_time_limit_ms: float = 0.0
 
     # Task weights (used by the caller to build the tracking terms)
     w_position: float = 1000.0
@@ -415,6 +404,8 @@ class MPCProblem:
         self.fast = False                                # True after refresh(): the diagnostics skip the cost parts
         self._daqp_model = None                   # daqp.Model of the fast re-solves (fast_hot_start)
         self._build_lam = None                    # the last build's multipliers: the next build's warm start
+        self._hot_lam = None                      # the last fast tick's: the start of a workspace set up again
+        self.build_time_scale = 1.0               # × build_time_limit_ms for this build (the caller's, after failures)
         self._daqp_sense = None
         self.diag = MPCDiagnostics()
 
@@ -626,6 +617,7 @@ class MPCProblem:
         self.l_fresh = np.zeros(self.n_rows)
         self.fresh = None
         self._daqp_model, self._daqp_sense = None, None     # a new H and A: the fast ticks set it up again
+        self._hot_lam = None
         self.cost_constant = 0.0
         self._stage_terms, self._terminal_terms = [], []
         self._add_regularisation(tick)
@@ -800,28 +792,16 @@ class MPCProblem:
             'qd'   -v_max,k − qd_free,k            ≤ V_k U          ≤  v_max,k − qd_free,k
             'stop' los_k − q_free,k − c·qd_free,k  ≤ (G_k + c V_k) U ≤  his_k − q_free,k − c·qd_free,k
             'term' V_N U = q̇_b,N − qd_free,N   (l = u; q̇_b,N = 0 whenever the joint can stop by N)
-        with lo = q_min + margin, hi = q_max − margin and v_max,k = max(qdot_scale·q̇_max, |q̇_0| − k·dt·q̈_max)
-        (from a q̇_0 above qdot_scale·q̇_max, q̇_k can only come down by k·dt·q̈_max).
+        with lo = q_min + margin, hi = q_max − margin and v_max,k = max(qdot_scale·q̇_max, |q̇_0| − k·dt·q̈_max).
 
-        'q' only looks at the samples. 'stop' holds the arm, at every step, where it can still stop
-        inside the limits: heading for one at q̇_k it must be c·|q̇_k| inside it, with
-        c = max(v_max,1 / q̈_max, dt/2) per joint. That is
-          - an inner bound of the stopping distance q̇²/(2 q̈_max), as |q̇_k| ≤ v_max,1;
-          - a bound on the motion BETWEEN samples: q̈ constant over a step, the joint can only peak
-            past q_k if q̇ reverses inside the step, and then by less than |q̇_k|·dt/2 ≤ c·|q̇_k|
-            (otherwise it is monotone and its extreme is a sample, held by 'q');
-          - kept by the hardest braking from one cycle to the next: from a plan that holds every row,
-            the shifted plan plus one braking step holds them all again (c ≥ v_max/q̈_max).
-        So while the arm does what the plan says the limits hold in continuous time, and never
-        have to be given up. Only a state the plan did not foresee (the CBF's q̈, a hand on the arm,
-        a restart) can make a limit unavoidable: then the rows are relaxed to the hardest braking
-        (braking_profile) and only where it crosses them, lo_k = min(q_min + margin, q_b,k),
-        hi_k = max(q_max − margin, q_b,k), and the same for 'stop' with q_b,k + c·q̇_b,k: the plan
-        must brake at least that hard, and the overshoot is the least possible.
-        Earlier versions relaxed 'q' to "no worse than the free motion" q_free,k = q_0 + k·dt·q̇_0
-        and had no 'stop': with the coasting arm past the limit within the horizon the rows held
-        with no braking at all, and on the iisy joint_1 ran 20° past its task limit
-        (mpc/20261112_145008).
+        'stop' keeps the arm, at every step, where it can still stop inside the limits: heading for one at q̇_k it must
+        be c·|q̇_k| inside it, c = max(v_max,1 / q̈_max, dt/2) per joint. That bounds the stopping distance, the motion
+        BETWEEN samples (a joint can peak past q_k only if q̇ reverses inside the step, by less than |q̇_k|·dt/2), and is
+        kept from cycle to cycle by the hardest braking. So while the arm follows the plan the limits hold in
+        continuous time. Only an unforeseen state (the CBF's q̈, a hand on the arm, a restart) can make a limit
+        unavoidable: then the rows are relaxed to the hardest braking (braking_profile), only where it crosses them,
+        lo_k = min(q_min + margin, q_b,k), hi_k = max(q_max − margin, q_b,k), the same for 'stop' with
+        q_b,k + c·q̇_b,k: the plan must brake at least that hard.
         """
         cfg, R, n = self.cfg, self.rows, self.n_joints
         self.A[R['u'], self.iU] = np.eye(self.nu)
@@ -838,34 +818,44 @@ class MPCProblem:
             self.A[np.ix_([R['q'].start + r for r in rows], cols)] = G
             self.A[np.ix_([R['qd'].start + r for r in rows], cols)] = V
             self.A[np.ix_([R['stop'].start + r for r in rows], cols)] = G + c[:, None] * V
+        self._limit_c, self._limit_steps = c, steps
+        # refresh: the derivatives below move the bounds with the free motion; refresh then sets them exactly
+        # (_limit_bounds at its state, the braking relaxation included)
+        Dq = self._Dq[steps - 1].reshape(-1, self.n_x)              # (nodes·7, 3·7)
+        Dqd = np.tile(self._Dqd, (len(steps), 1))
+        self.dl[R['q']] = self.du[R['q']] = -Dq
+        self.dl[R['qd']] = self.du[R['qd']] = -Dqd
+        self.dl[R['stop']] = self.du[R['stop']] = -(Dq + np.tile(c, len(steps))[:, None] * Dqd)
+        if 'term' in R:
+            for branch in range(self.n_branches):
+                first = R['term'].start + n * branch
+                self.A[np.ix_(range(first, first + n), self.inputs[branch].ravel())] = self.V[-1]
+                self.dl[first:first + n] = self.du[first:first + n] = -self._Dqd
+        self._limit_bounds()
+
+    def _limit_bounds(self) -> None:
+        """The bounds of 'q', 'qd', 'stop' (and 'term') at the current state (q_free, q̇_free, the braking profile), at
+        every build and every fast tick (refresh): with the build's relaxation kept, a tick whose state had moved toward
+        a limit (the CBF pushing joints there) became primal infeasible."""
+        cfg, R, n = self.cfg, self.rows, self.n_joints
+        c, steps = self._limit_c, self._limit_steps
         q_b, qd_b = self.braking_profile()
         lo, hi = self.q_min + cfg.joint_margin, self.q_max - cfg.joint_margin
         q_free, qd_free = self.q_free[steps - 1], self.qd_free[steps - 1]
         q_b, qd_b_nodes = q_b[steps - 1], qd_b[steps - 1]
         self.l[R['q']] = (np.minimum(lo, q_b) - q_free).ravel()
         self.u[R['q']] = (np.maximum(hi, q_b) - q_free).ravel()
-        # refresh: the braking relaxation (q_b, v_max, c) stays as built, the free motion moves
-        Dq = self._Dq[steps - 1].reshape(-1, self.n_x)              # (nodes·7, 3·7)
-        Dqd = np.tile(self._Dqd, (len(steps), 1))
-        self.dl[R['q']] = self.du[R['q']] = -Dq
-
         reachable = np.abs(self.qd0) - steps[:, None] * self.dt * self.qddot_max
         v_max = np.maximum(cfg.qdot_scale * self.qdot_max, reachable)
         self.l[R['qd']] = (-v_max - qd_free).ravel()
         self.u[R['qd']] = (v_max - qd_free).ravel()
-        self.dl[R['qd']] = self.du[R['qd']] = -Dqd
-
         g_free, g_b = q_free + c * qd_free, q_b + c * qd_b_nodes
         self.l[R['stop']] = (np.minimum(lo, g_b) - g_free).ravel()
         self.u[R['stop']] = (np.maximum(hi, g_b) - g_free).ravel()
-        self.dl[R['stop']] = self.du[R['stop']] = -(Dq + np.tile(c, len(steps))[:, None] * Dqd)
-
         if 'term' in R:
             for branch in range(self.n_branches):
                 first = R['term'].start + n * branch
-                self.A[np.ix_(range(first, first + n), self.inputs[branch].ravel())] = self.V[-1]
                 self.l[first:first + n] = self.u[first:first + n] = qd_b[-1] - self.qd_free[-1]
-                self.dl[first:first + n] = self.du[first:first + n] = -self._Dqd
 
     def _reset_human_rows(self) -> None:
         """Every human row starts inert: a = 0, lower bound -inf, the slack coefficient kept."""
@@ -1191,25 +1181,20 @@ class MPCProblem:
         d_bar   (m,)    distance at q̄_k from the human capsule predicted at τ_k
         margin  (m,)    m(τ_k) of each pair (prediction uncertainty)
         q_bar_k (7,)    linearisation point (the shifted plan)
-        push    (m,)    bool, optional: True = push on push_band (people, known spheres; default all),
-                        False = a depth point: push_band_depth, w_push_depth, w_depth_damping. Their distance carries
-                        real_time_distance's blind band (~10 cm on the tool), so on push_band a still
-                        object 30 cm below the tool held the arm 2-3 cm off the task for good (sim
-                        mpc/s17_cam2, 17/11/2026)
-        d_rate  (m,)    optional ∂d̄/∂t from the obstacle's own motion (−n̂ᵀv of a moving sphere / depth point, 0 for the
-                        arms): the fast re-solve moves d̄ by d_rate·Δt (refresh t_shift)
+        push    (m,)    bool, optional: True = push on push_band (people, known spheres; default all), False = a depth
+                        point (push_band_depth, w_push_depth, w_depth_damping: its distance carries the blind halo)
+        d_rate  (m,)    optional ∂d̄/∂t from the obstacle's own motion (−n̂ᵀv of a moving sphere / depth point, 0 for
+                        the arms): the fast re-solve moves d̄ by d_rate·Δt (refresh t_shift)
         with m ≤ K; the caller keeps the K pairs with the smallest d_bar.
 
         Pair j holds d_k ≥ d_safe + δ + m_j ('human' block) and, with T = human_lookahead_s > 0,
-        d_k + T·ḣ_k ≥ d_safe + δ + m_j ('lookahead' block), with the linearised distance
-        d_k = d̄_j + a_j·(q_k − q̄_k) and ḣ_k = a_j·q̇_k, the robot's own approach speed (as the
-        shield's ḣ: the human's motion is in d̄_j). Both rows have index (i·N + k-1)·K + j in their
-        block (branch i) and share the slack s_jk (t = 0 in the 'human' block, T in 'lookahead'):
+        d_k + T·ḣ_k ≥ d_safe + δ + m_j ('lookahead' block), d_k = d̄_j + a_j·(q_k − q̄_k) and ḣ_k = a_j·q̇_k (the robot's
+        own approach speed; the human's motion is in d̄_j). Both rows have index (i·N + k-1)·K + j in their block
+        (branch i) and share the slack s_jk (t = 0 in 'human', T in 'lookahead'):
             A[row, U] = a_j (G_k + t V_k),   A[row, s_jk] = 1
             l[row]    = d_safe + δ + m_j - d̄_j + a_j·(q̄_k - q_free,k) - t a_j·qd_free,k,   u[row] = +inf
-        The whole row is then divided by ‖a_j (G_k + t V_k)‖: the same constraint, with the slack
-        still in metres. Unscaled, the U entries (dt²-sized, 1e-3 at k = 1) next to the
-        slack's 1 stalled OSQP for thousands of iterations (scripts/mpc_problem_demo.py).
+        Each row is divided by ‖a_j (G_k + t V_k)‖ (same constraint, slack still in metres): unscaled, the dt²-sized U
+        entries next to the slack's 1 stalled the solver.
         """
         if not 1 <= k <= self.n_steps:
             raise IndexError(f'step k must be in 1..{self.n_steps}, got {k}')
@@ -1351,8 +1336,8 @@ class MPCProblem:
         between two geometry rebuilds): H and A as built, and with x = (q_0, q̇_0, u_prev)
             g = g_built + ∂g/∂x·(x − x_built) + Σ_k ∂g/∂target_k·(target_k − target_k,built)
             l, u likewise (finite bounds), and the slew rows at the tick's size, slew_max·tick.
-        Exact for every term and row of the build: they are affine in x and in the targets. Kept as built:
-        the braking relaxation of the limit rows, the linearisation (Jacobians, distances, q̄_k) and the weights.
+        Exact for every term and row of the build: they are affine in x and in the targets. The limit rows' bounds
+        are set again at this state (_limit_bounds). Kept as built: the linearisation (Jacobians, distances, q̄_k) and the weights.
         targets (N, 3): the TCP target of each step; None = as built. t_shift [s]: how much later than the build's the
         nodes now are: the rows (and pushes) of moving obstacles move by their d_rate·t_shift (set_human_rows)."""
         if self._snapshot is None:
@@ -1370,6 +1355,7 @@ class MPCProblem:
         with np.errstate(invalid='ignore'):          # ±inf + 0 stays ±inf
             self.l = np.where(np.isfinite(l), l + self.dl @ dx + self.dl_t * t_shift + self.l_fresh, l)
             self.u = np.where(np.isfinite(u), u + self.du @ dx, u)
+        self._limit_bounds()          # exact at this state, its braking included (not the build's)
         self._set_slew_rows(tick)
         self.fast = True
 
@@ -1402,6 +1388,16 @@ class MPCProblem:
         self.l[R], self.u[R] = lo, hi
 
         x, duals, status, solved, iterations, solve_time = self._solve_daqp(U_bar)
+        if not solved and status == 'primal infeasible' and self.u0_box is not None:
+            # The shield's slew box can leave out the braking the limit rows were relaxed to (braking_profile): the
+            # CBF dodging near a joint limit or fast, the MPC must brake harder than the CBF's slew allows. Solved
+            # again with that braking inside the box, as the trust region keeps it (9/12/2026, MPC+CBF robot run
+            # 13:01: 370 builds of 3263 primal infeasible, j1 within 3° of its limit at 28 % of them, 19 brakes)
+            c = self.inputs[0, 0]
+            lo[c], hi[c] = np.minimum(lo[c], self.u_brake[0]), np.maximum(hi[c], self.u_brake[0])
+            self.l[R], self.u[R] = lo, hi
+            x, duals, status, solved, it2, t2 = self._solve_daqp(U_bar)
+            iterations, solve_time = iterations + it2, solve_time + t2
         solved = solved and x is not None and bool(np.all(np.isfinite(x)))
         self.diag = self._diagnose(x, duals, status, solved, iterations, solve_time)
         if solved:
@@ -1415,18 +1411,15 @@ class MPCProblem:
         return x[:self.nu].copy() if solved else None
 
     def _solve_daqp(self, U_bar):
-        """Dense active set on the same H, g, A, l, u (rows with l = u as equalities). The first rows,
-        'u' and 's', are the identity on z: DAQP takes them as simple bounds, far cheaper than rows.
-        Fast re-solves with fast_hot_start: one daqp.Model per build (H and A are the build's), updated with g and
-        the bounds, warm from the previous tick's active set; set up again if the equality pattern changes.
+        """Dense active set on the same H, g, A, l, u (rows with l = u as equalities); the first rows, 'u' and 's', are
+        the identity on z and go to DAQP as simple bounds. Fast re-solves with fast_hot_start: one daqp.Model per build,
+        updated with g and the bounds, warm from the previous tick's active set (set up again if the equality pattern
+        changes).
 
-        Row screening (screen_rows, 6/12/2026): DAQP's setup is dense, O(rows·vars²), and most rows are far from
-        binding (a branched plan: 1268 rows and 374 columns, ~20 rows active at most; 19 ms per setup, at every build
-        and again at the first fast tick after it). DAQP gets only the rows within screen_margin of binding at
-        the shifted plan Ū (distance in U: the row's slack over the norm of its U part), and the slack columns
-        of those rows (a slack with no row is 0 at the optimum). The solution is then checked on every row left out:
-        one violated joins the set and the QP is solved again. A solution of the reduced QP feasible for every row
-        is the optimum of the full one: the same answer, ~0.6 ms instead of 19."""
+        Row screening (screen_rows): DAQP's setup is dense, O(rows·vars²), and most rows are far from binding. DAQP gets
+        only the rows within screen_margin of binding at the shifted plan Ū (and their slack columns); the solution is
+        checked on every row left out, and a violated one joins the set for another solve. A reduced solution feasible
+        for every row is the full optimum: the same answer, ~0.6 ms instead of 19."""
         lower, upper = np.maximum(self.l, -DAQP_INF), np.minimum(self.u, DAQP_INF)
         nz, nu = self.nz, self.nu
         A = self.A[nz:]
@@ -1444,7 +1437,18 @@ class MPCProblem:
                 slack = np.minimum(np.where(lo > -DAQP_INF, Az - lo, np.inf), np.where(up < DAQP_INF, up - Az, np.inf))
             keep = live & ((slack < self.cfg.screen_margin * np.linalg.norm(A[:, :nu], axis=1)) | (lo == up))
         iterations, solve_time = 0, 0.0
+        # Warm start (9/12/2026): every QP DAQP sets up (a screening round, a fast workspace set up again with rows the
+        # last one left out) starts from the latest multipliers instead of from nothing: this solve's previous round,
+        # else the last fast tick's, else the build's. The optimum is the same; on the QPs of a person on the robot
+        # (test_hard, 3 branches) a build 27 -> 20 ms, a fast tick set up again 26 -> 14 ms (p50)
+        lam_prev = None
+        budget = 1e-3 * (self.cfg.fast_time_limit_ms if self.fast else self.cfg.build_time_limit_ms * self.build_time_scale)
+        flag, xr = 0, None
         for _ in range(SCREEN_ROUNDS):
+            limit = budget - solve_time if budget > 0.0 else 0.0
+            if budget > 0.0 and limit <= 0.0:
+                flag, xr = -7, None                           # DAQP's 'time limit reached'
+                break
             cols = np.ones(nz, dtype=bool)
             cols[nu:] = np.any(A[keep][:, nu:] != 0.0, axis=0)
             ci, ri = np.flatnonzero(cols), np.flatnonzero(keep)
@@ -1455,24 +1459,33 @@ class MPCProblem:
                 key = self._daqp_sense
                 if (self._daqp_model is None or not np.array_equal(keep, key[0]) or not np.array_equal(sense, key[2])):
                     self._daqp_model = daqp.Model()
-                    self._daqp_model.setup(self.H[np.ix_(ci, ci)], g, A[np.ix_(ri, ci)], up_k, lo_k, sense)
+                    start = next((lam for lam in (lam_prev, self._hot_lam, self._build_lam)
+                                  if lam is not None and len(lam) == len(lower)), None)
+                    dual = {} if start is None else {'dual_start': np.concatenate((start[ci], start[nz + ri]))}
+                    self._daqp_model.setup(self.H[np.ix_(ci, ci)], g, A[np.ix_(ri, ci)], up_k, lo_k, sense, **dual)
                     self._daqp_sense = (keep, cols, sense)
                 else:
                     self._daqp_model.update(f=g, bupper=up_k, blower=lo_k)
+                self._daqp_model.settings = {'time_limit': limit}
                 xr, _, flag, info = self._daqp_model.solve()
             else:
                 # A build: same row layout every cycle, so the last build's multipliers are a good first active set
                 # (DAQP only uses them as the starting guess; the optimum is the same)
                 warm = {}
-                if self.cfg.fast_hot_start and self._build_lam is not None and len(self._build_lam) == len(lower):
-                    warm['dual_start'] = np.concatenate((self._build_lam[ci], self._build_lam[nz + ri]))
-                xr, _, flag, info = daqp.solve(self.H[np.ix_(ci, ci)], g, A[np.ix_(ri, ci)], up_k, lo_k, sense, **warm)
+                start = lam_prev if lam_prev is not None else self._build_lam
+                if self.cfg.fast_hot_start and start is not None and len(start) == len(lower):
+                    warm['dual_start'] = np.concatenate((start[ci], start[nz + ri]))
+                xr, _, flag, info = daqp.solve(self.H[np.ix_(ci, ci)], g, A[np.ix_(ri, ci)], up_k, lo_k, sense,
+                                               time_limit=limit, **warm)
             iterations += int(info['iterations'])
             solve_time += float(info['solve_time'])
             if flag not in (1, 2) or xr is None:
                 break
             x = np.zeros(nz)
             x[ci] = xr
+            lam_prev = np.zeros(len(lower))
+            lam_r = np.asarray(info['lam'], dtype=np.float64)
+            lam_prev[ci], lam_prev[nz + ri] = lam_r[:len(ci)], lam_r[len(ci):]
             Ax = A @ x
             tol = SCREEN_TOL * (1.0 + np.abs(np.where(Ax < lo, lo, up)))
             out = live & ~keep & ((Ax < lo - tol) | (Ax > up + tol))
@@ -1481,10 +1494,10 @@ class MPCProblem:
             keep = keep | out
         lam = None
         if flag in (1, 2) and xr is not None:
-            lam = np.zeros(len(lower))
-            lam_r = np.asarray(info['lam'], dtype=np.float64)
-            lam[ci], lam[nz + ri] = lam_r[:len(ci)], lam_r[len(ci):]
-            if not hot:
+            lam = lam_prev
+            if hot:
+                self._hot_lam = lam.copy()
+            else:
                 self._build_lam = lam.copy()
         else:
             x = xr

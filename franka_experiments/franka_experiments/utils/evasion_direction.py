@@ -1,52 +1,21 @@
 """Escape direction when the obstacle cannot be outrun: retreat, or step aside.
 
-WHY THIS EXISTS
----------------
-Every obstacle row asks for the same thing — accelerate the control point along
-n̂, away from the obstacle — and the retreat cap shapes how fast. That is the
-right answer as long as the point CAN move along n̂ faster than the obstacle
-closes. The joint velocity box says exactly how fast it can, in closed form
+The joint velocity box bounds how fast a control point can separate along n̂, in closed form
 (:func:`cbf_state_rows.retreat_speed_available`):
 
-    v_avail = max{ n̂ᵀJ_p q̇ : |q̇ᵢ| ≤ q̇max,ᵢ } = Σᵢ |(n̂ᵀJ_p)ᵢ|·q̇max,ᵢ
+    v_avail = Σᵢ |(n̂ᵀJ_p)ᵢ|·q̇max,ᵢ        (2-3 m/s at the flange, 0.1-0.2 m/s on link_4 points along their weak normal)
 
-and on this arm it is 2-3 m/s at the flange but 0.1-0.2 m/s on the link4
-control points along their weak normal (measured, Phase 0). An obstacle closing
-at n̂ᵀv_obs > v_avail is NOT outrun, whatever the gains: the barrier row pays
-slack and the arm backs off into a contact it cannot prevent.
+An obstacle closing faster is NOT outrun whatever the gains. So:
 
-"Cannot outrun" is not "cannot avoid". A person who cannot back away from a
-moving object steps SIDEWAYS, out of its path — and sideways is usually far
-cheaper for the arm as well. So:
+    outrunnable  ⇔  n̂ᵀv_obs ≤ margin · v_avail  →  escape = +n̂ and NO bias (the barrier's retreat is the response)
+    otherwise    →  the unit e ⟂ v̂_obs the arm moves along FASTEST, Σᵢ max((eᵀJ_p)ᵢ·q̇min,ᵢ, (eᵀJ_p)ᵢ·q̇max,ᵢ)
 
-    outrunnable  ⇔  n̂ᵀv_obs ≤ margin · v_avail
-    outrunnable  →  escape = +n̂   (today's behaviour, and NO bias: the barrier's
-                                   normal retreat is the whole response)
-    otherwise    →  escape = the direction ⟂ v_obs the arm can move along
-                    FASTEST, i.e. the unit e ⟂ v̂_obs maximising the achievable
-                    speed Σᵢ max((eᵀJ_p)ᵢ·q̇min,ᵢ, (eᵀJ_p)ᵢ·q̇max,ᵢ)
+blended with a smooth ramp on r = n̂ᵀv_obs / (margin·v_avail), never a switch, and added to the objective as
 
-blended with a smooth ramp on r = n̂ᵀv_obs / (margin·v_avail), never a switch:
-a hard threshold on a 30 Hz vision quantity chatters, and what is switched here
-is a bias on q̈_nom — the arm would jerk sideways and back at the noise rate.
+    q̈_nom += gain · J_p⁺ · (accel · m · w · ê_escape),   m = ramp in the closing speed (0 at v_obs = 0)
 
-HOW IT ENTERS THE QP
---------------------
-As a bias on the objective, exactly like ``cbf_evasion``:
-
-    q̈_nom += gain · J_p⁺ · (accel · m · w · ê_escape)
-
-with ``m`` a ramp in the closing speed (0 at v_obs = 0, so the flag-off and
-zero-velocity paths are bit-identical) and ``w`` the blend weight. Every safety
-row is untouched, so this cannot loosen a barrier or make the QP infeasible; a
-wrong direction costs tracking error and nothing else.
-
-SIGN CONVENTION (this repository's): n̂ points OBSTACLE → CONTROL POINT and
-``n̂ᵀJ_p q̇ > 0`` is separating, so the normal retreat is +n̂. A spec written
-with n̂ pointing the other way calls the same direction −n; the vector is the
-same.
-
-Pure numpy, no ROS, no Pinocchio.
+Rows untouched: a wrong direction costs tracking error only. n̂ points OBSTACLE → CONTROL POINT (n̂ᵀJ_p q̇ > 0 is
+separating). Pure numpy.
 """
 
 from __future__ import annotations
@@ -60,21 +29,10 @@ from franka_experiments.utils.cbf_state_rows import retreat_speed_available
 
 def outrun_ratio(v_close: float, v_avail: float, *, margin: float,
                  v_avail_floor: float = 0.0) -> float:
-    """``r = n̂ᵀv_obs / (margin·max(v_avail, v_avail_floor))``: how far the
-    closing speed exceeds what the point can outrun. ``r ≤ 1`` is outrunnable.
-
-    ``v_close ≤ 0`` (receding or static) is 0.0: nothing to outrun. A closing
-    obstacle against a point with NO retreat authority is ``inf`` — the most
-    urgent case there is, not a division error.
-
-    ``v_avail_floor`` is what keeps that limit from swallowing the whole
-    robot. ``v_avail`` collapses with the leverage of the row, and on this arm
-    the link4 control points have as little as 0.10 m/s along their weak
-    normal — so an UNFLOORED ratio makes 0.15 m/s of estimation noise read as
-    "cannot be outrun" on 2-4 % of directions there, and 0.30 m/s on a third
-    of them (measured). A point that cannot retreat at 0.3 m/s cannot escape
-    sideways at 0.3 m/s either: its problem is leverage, not direction, and
-    swerving it is noise with a unit vector attached. The floor says so.
+    """``r = n̂ᵀv_obs / (margin·max(v_avail, v_avail_floor))``; ``r ≤ 1`` is outrunnable. 0.0 for a receding or static
+    obstacle, ``inf`` for a closing one against no retreat authority. The floor keeps low-leverage points (0.1 m/s on
+    link_4's weak normal) from reading estimation noise as "cannot be outrun": their problem is leverage, not
+    direction.
     """
     v = float(v_close)
     if v <= 0.0:
@@ -126,23 +84,10 @@ def lateral_direction(
 ) -> Optional[np.ndarray]:
     """(3,) unit direction ⟂ v_obs the arm can move along fastest, or ``None``.
 
-    The achievable speed along a unit ``e`` over the joint velocity box is the
-    same separable maximum the retreat authority uses,
-    ``Σᵢ max((eᵀJ_p)ᵢ·q̇min,ᵢ, (eᵀJ_p)ᵢ·q̇max,ᵢ)``, which is convex in ``e``. On
-    the circle ⟂ v̂ it is maximised by sampling ``n_samples`` directions — 5°
-    at the default, deterministic, and the objective is piecewise linear so a
-    finer grid buys nothing a control loop can use.
-
-    The maximum is the same for ``±e`` (a symmetric box). The sign is resolved
-    toward ``d_⊥ = d − (d·v̂)v̂`` with ``d = p_robot − p_obs``: the side of the
-    obstacle's line of travel the point is ALREADY on, so the escape grows the
-    miss distance instead of crossing the path. Head-on (``‖d_⊥‖ ≈ 0``) every
-    side is equal and the sign is fixed deterministically, so it cannot flip
-    frame to frame and shake the arm.
-
-    ``None`` when the obstacle is not meaningfully moving (``‖v_obs‖ < v_min``:
-    "perpendicular to its velocity" would be a direction fitted to noise) or
-    when no direction in the plane has any leverage.
+    The achievable speed along e over the velocity box (convex in e) is maximised by sampling ``n_samples``
+    directions on the circle ⟂ v̂ (deterministic). The sign goes toward d_⊥ = d − (d·v̂)v̂, d = p_robot − p_obs (the side
+    the point is already on: the miss distance grows); head-on it is fixed deterministically, so it cannot flip.
+    ``None`` when ‖v_obs‖ < v_min (direction = noise) or no direction has leverage.
     """
     v = np.asarray(v_obs_vec, dtype=np.float64).ravel()
     d = np.asarray(d_vec, dtype=np.float64).ravel()
@@ -189,21 +134,10 @@ def escape_direction(
 ) -> Tuple[np.ndarray, float, float]:
     """``(ê_escape, w, r)`` for one control point.
 
-    ``v_close`` overrides the closing speed taken from ``v_obs_vec``. The
-    caller passes the CONDITIONED estimate — the one the barrier and the
-    retreat cap consume, after the deadband and the median — so the trigger
-    cannot fire on a number the rest of the filter has already decided is
-    noise. Without it this read the raw track vector and swerved the arm on a
-    static obstacle while ``v_obs`` reaching the QP was exactly zero. The
-    VECTOR is still used, for the direction: a lateral escape needs one, and
-    only the track has it.
-
-    ``ê_escape = normalise((1 − w)·n̂ + w·ê_lat)`` with ``w = blend_weight(r)``
-    and ``r = outrun_ratio(n̂ᵀv_obs, v_avail)``. Continuous in everything: as
-    the closing speed rises through the ramp the direction rotates smoothly
-    from the normal retreat to the lateral escape. When no lateral direction
-    exists (obstacle not moving, or no leverage) the answer is ``(n̂, 0, r)`` —
-    today's behaviour, with the ratio still reported for diagnostics.
+    ``v_close`` is the CONDITIONED closing speed the barrier uses (on the raw track vector the trigger fired on a
+    static obstacle); the track VECTOR gives only the direction. ``ê_escape = normalise((1 − w)·n̂ + w·ê_lat)`` with
+    ``w = blend_weight(r)``: the direction rotates smoothly from the normal retreat to the lateral escape. Without a
+    lateral direction: ``(n̂, 0, r)``.
     """
     n = np.asarray(n_hat, dtype=np.float64).ravel()
     n = n / max(float(np.linalg.norm(n)), 1e-12)
@@ -237,18 +171,12 @@ def evasion_bias(
     max_bias: float,
     damping: float = 0.05,
 ) -> np.ndarray:
-    """(nv,) acceleration bias to ADD to q̈_nom, or an exact zero vector.
+    """(nv,) acceleration bias to ADD to q̈_nom, or exact zeros:
 
         q̈_bias = gain · J_p⁺ · (accel · m · w · ê_escape),   m = clip(v_close/v_ref, 0, 1)
 
-    ``m`` makes the bias vanish continuously as the obstacle stops closing,
-    so a zero or receding v_obs yields EXACTLY zeros and the path is
-    bit-identical to the flag being off. ``w`` makes it vanish while the
-    obstacle is outrunnable: there the barrier's own retreat is the whole
-    response and nothing is added on top of it (no fight with the retreat
-    cap). ``J_p⁺`` is the damped pseudo-inverse ``J_pᵀ(J_pJ_pᵀ + λ²I)⁻¹`` so a
-    near-singular point cannot turn a modest Cartesian request into an
-    unbounded joint command; ``max_bias`` caps the norm on top of that.
+    Zero for a zero or receding v_obs (m) and while outrunnable (w). ``J_p⁺`` is damped,
+    ``J_pᵀ(J_pJ_pᵀ + λ²I)⁻¹``, and ``max_bias`` caps the norm.
     """
     m = min(max(float(v_close) / float(v_ref), 0.0), 1.0) if v_ref > 0.0 else (1.0 if v_close > 0 else 0.0)
     Jp = np.asarray(Jp, dtype=np.float64)

@@ -158,3 +158,34 @@ def test_u0_box_is_the_shields_slew_box():
     p.u0_box = (np.full(7, 6.0), np.full(7, 7.0))      # beyond the accel box (5): the box edge nearest
     U = p.solve(np.zeros(p.nu))
     assert np.allclose(U[:7], 5.0, atol=1e-3)
+
+
+def test_u0_box_that_leaves_out_the_limit_braking_is_widened_to_it():
+    """9/12/2026: the CBF's slew box on u_0 accelerating a joint that must brake hard for its limit (the limit rows
+    relaxed to the hardest braking) made the QP primal infeasible: solved again with that braking in the box."""
+    p = _problem(shield_rows=2)
+    q0, qd0 = np.zeros(7), np.zeros(7)
+    q0[0], qd0[0] = 2.2, 1.6                         # stopping distance 0.256 rad: past q_max − margin even braking
+    p.begin_cycle(q0, qd0, np.zeros(7))
+    _goal(p, q0)
+    p.u0_box = (np.zeros(7), np.full(7, 0.5))      # the CBF speeding joint 1 up toward its limit
+    U = p.solve(np.zeros(p.nu))
+    assert U is not None and p.diag.status == 'solved'
+    assert U[0] == pytest.approx(p.u_brake[0, 0], abs=1e-3)   # the hardest braking, below the slew box
+    assert np.all(U[1:7] >= -1e-6) and np.all(U[1:7] <= 0.5 + 1e-6)   # the other joints still in it
+
+
+def test_a_fast_tick_pushed_toward_a_limit_since_the_build_stays_solvable():
+    """9/12/2026: refresh sets the limit rows at the tick's state with its own braking (it kept the build's): a joint
+    the CBF pushed fast toward its limit after the build is braked, not left with an infeasible QP."""
+    p = _problem(shield_rows=2)
+    p.begin_cycle(np.zeros(7), np.zeros(7), np.zeros(7))
+    _goal(p, np.zeros(7))
+    assert p.solve(np.zeros(p.nu)) is not None
+    q0, qd0 = np.zeros(7), np.zeros(7)
+    q0[0], qd0[0] = 2.2, 1.6                         # past what even the hardest braking keeps inside
+    p.refresh(q0, qd0, np.zeros(7))
+    p.u0_box = (np.zeros(7), np.full(7, 0.5))
+    U = p.solve(np.zeros(p.nu))
+    assert U is not None
+    assert U[0] == pytest.approx(p.u_brake[0, 0], abs=1e-3) and p.u_brake[0, 0] < -4.9

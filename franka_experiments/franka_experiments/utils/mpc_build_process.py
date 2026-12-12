@@ -8,16 +8,7 @@ import time
 
 from rclpy.time import Time
 
-
-def parse_cpus(spec: str):
-    """'0-5' / '0,2,4' / '0-3,8' -> sorted list of CPU indices; '' -> []."""
-    cpus = set()
-    for part in str(spec).replace(' ', '').split(','):
-        if not part:
-            continue
-        lo, _, hi = part.partition('-')
-        cpus.update(range(int(lo), int(hi or lo) + 1))
-    return sorted(cpus)
+from franka_experiments.utils.config import parse_cpus
 
 
 def apply_cpu_policy(cpus, nice, logger=None, who='mpc', rt_priority=0):
@@ -105,9 +96,9 @@ def build_worker_main(conn, overrides):
         if item[0] == 'stop':
             break
         if item[0] == 'arm':
-            _, side, msg, recv_ns = item
+            _, side, msg, recv_ns, robot = item
             clock_now[0] = recv_ns
-            node.arm_state_cb(msg, side)
+            node.arm_state_cb(msg, side, robot)
             continue
         if item[0] == 'body':
             node.body_cb(item[1])

@@ -1,34 +1,12 @@
-"""Hard state-limit shielding for the acceleration-level CBF filter.
+"""Hard state-limit shielding for the acceleration-level CBF filter (pure numpy).
 
-Pure-numpy helpers (no ROS, no Pinocchio) used by ``cbf_safety_filter``:
-
-* :func:`hard_accel_box` — per-joint q̈ bounds that keep BOTH the joint
-  velocity AND the joint position inside their limits, built as an
-  intersection of three boxes:
-
-    1. static accel/decel authority  ±q̈_max
-    2. one-step velocity bound       |q̇ + q̈·Δt| ≤ v_cap
-    3. position-aware velocity cap   v_cap shrinks near q_min/q_max with the
-       trapezoid braking curve  v = √(2·η·a·h)  (h = distance to the limit)
-
-  The braking-curve cap is the classical viability bound: approaching a
-  position limit at speed v is admissible only if v² ≤ 2·η·a_max·h, i.e. the
-  joint can still stop before the limit using a fraction η of its decel
-  authority.  Riding the curve demands exactly η·a_max of deceleration, so
-  with η < 1 the demanded braking never exceeds the static box and the two
-  bounds cannot structurally conflict.
-
-* :func:`apply_slew_limit` — intersects a box with the accel-continuity box
-  |q̈ − q̈_prev| ≤ Δ.  Guarantees the returned box is non-empty: if the safety
-  box lies entirely outside the slew box, the output pins q̈ to the nearest
-  slew edge — i.e. the command moves toward the safety box at the maximum
-  rate the continuity limit allows.  This is the deliberate priority order:
-  continuity (firmware `torque_discontinuity` reflex) > instantaneous
-  saturation of the state bound, with the position/velocity margins sized to
-  absorb the (one/two tick) transient.
-
-* :func:`workspace_face_rows` — HOCBF row ingredients for a Cartesian
-  axis-aligned box on one robot point (the EE): one row per near face.
+* :func:`hard_accel_box`: per-joint q̈ bounds keeping BOTH velocity and position inside their limits, the
+  intersection of (1) the static authority ±q̈_max, (2) the one-step velocity bound |q̇ + q̈·Δt| ≤ v_cap, (3) a
+  position-aware cap v = √(2·η·a·h) near q_min/q_max (h = distance to the limit). With η < 1 riding the braking curve
+  never demands more than the static box.
+* :func:`apply_slew_limit`: intersect a box with |q̈ − q̈_prev| ≤ Δ; never empty (disjoint boxes pin q̈ to the slew
+  edge nearest the safety box: continuity first, the margins absorb the transient).
+* :func:`workspace_face_rows`: HOCBF row ingredients for an axis-aligned Cartesian box on one robot point.
 """
 
 from __future__ import annotations
@@ -146,45 +124,17 @@ def hard_accel_box(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Per-joint q̈ box enforcing velocity AND position limits. Returns (lb, ub).
 
-    Feasibility guard: if lb > ub (conflicting demands, e.g. diving toward the
-    lower position limit while already at −v_cap), the box collapses onto lb —
-    the bound that encodes "brake away from the lower limit / don't exceed
-    −q̈_max" — matching the pre-existing velocity-box guard semantics.
+    Feasibility guard: when lb > ub (conflicting demands) the box collapses onto lb ("brake away from the lower
+    limit"). ``clip_to_limits`` closes the other side: a joint past its braking curve gets lb = (v_lb − q̇)/dt far
+    above acc_ub, a box the controller cannot deliver; clipped into the acceleration limits after the guard, the
+    demand is everything the joint has. Off = the previous arithmetic.
 
-    ``clip_to_limits`` (Phase 3b). The guard has a hole on the OTHER side: a
-    joint closing on a position limit faster than its braking curve allows
-    gets ``lb = (v_lb − q̇)/dt``, which can be far ABOVE ``acc_ub`` — measured
-    in the regression test at 189 rad/s² on joint 7 against a 17 rad/s²
-    limit — and the guard then hands the QP the box ``[189, 189]``. The
-    solver obeys it, the controller cannot, and the firmware answers the
-    torque it sees with a reflex. With the flag on the box is clipped into
-    the physical acceleration limits AFTER the guard, so the demand becomes
-    ``[acc_ub, acc_ub]``: everything the joint has, and nothing it does not.
-    Off reproduces the previous arithmetic bit for bit.
+    ``relax_dt``: below a cap the allowed q̈ is (v_bound − q̇)/relax_dt, acting well before the cap (the one-step form
+    engages only in the last q̈_max·dt, too late against the controller's checks); past it the one-step dt applies, so
+    braking is never softened. ``None`` = one-step.
 
-    ``relax_dt`` decouples APPROACHING a cap from being OVER it:
-
-    * below the cap the allowed q̈ is ``(v_bound − q̇)/relax_dt``. A longer
-      horizon means a smaller allowed acceleration, so the bound starts acting
-      well before the cap instead of only in the final ``q̈_max·dt`` sliver.
-      With dt = 10 ms that sliver is 0.17 rad/s on joint5 — measured on
-      hardware, joint5 ramped from 39% to 70% of its limit with the box never
-      once engaging (``vbite`` empty on every log line) and the firmware
-      aborted on ``joint_velocity_violation`` before it ever bit.
-    * once past the cap the one-step ``dt`` is used again, so braking authority
-      is never softened when it is actually needed.
-
-    ``None`` reproduces the legacy one-step behaviour exactly.
-
-    ``firmware_envelope`` (default ON) intersects the velocity bound with
-    :func:`fr3_velocity_envelope` — the curve the `joint_velocity_violation`
-    reflex actually applies. It is NOT a duplicate of the braking curve below:
-    that one is built from ``q_min``/``q_max`` and ``brake_eta``, i.e. from what
-    WE think the joint needs in order to stop, and on joint6 it comes out 1.9x
-    looser than the firmware's (0.841 rad/s admitted at q6 = 4.464 against
-    0.435) — the gap that aborted run 20260915_080040. Taking the min of the two
-    costs one extra pair of sqrt per tick and closes it. Pass False only to
-    reproduce the pre-fix arithmetic.
+    ``firmware_envelope`` (default on) intersects the velocity bound with :func:`fr3_velocity_envelope`, the firmware's
+    own curve, which can be tighter than the brake_eta curve built from q_min/q_max.
     """
     # Distance to the (margin-shrunk) position limits, floored at 0 so a
     # config already past the margin yields v_cap = 0 (full stop demand),
@@ -192,13 +142,8 @@ def hard_accel_box(
     h_up = np.maximum(q_max - q_margin - q, 0.0)
     h_lo = np.maximum(q - q_margin - q_min, 0.0)
 
-    # Decel authority available for the braking curve (symmetric authority =
-    # min of the two static bounds, scaled by η < 1 so riding the curve never
-    # saturates the static box).
-    # ``brake_acc`` decouples it from the box: the box is what the QP may
-    # COMMAND, the braking curve is what the joint is assumed to have for
-    # STOPPING at a limit, and the latter stays at Franka's deceleration_limit
-    # (the number its own velocity envelope is built from) when the box grows.
+    # Decel authority of the braking curve: min of the static bounds scaled by η < 1, or ``brake_acc`` when given
+    # (the box is what the QP may COMMAND, the curve what the joint has for STOPPING at a limit).
     base = (np.minimum(np.abs(acc_lb), np.abs(acc_ub)) if brake_acc is None
             else np.asarray(brake_acc, dtype=float))
     a_auth = brake_eta * base
@@ -249,27 +194,13 @@ def position_velocity_accel_box(
     firmware_envelope: bool = True,
     brake_acc: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """:func:`hard_accel_box` with the calling convention the QP loop needs.
-
-    Same box, but written into the caller's pre-allocated buffers and returning
-    the ``(ratio, bite)`` diagnostics that :func:`velocity_accel_box` returned —
-    so ``cbf_safety_filter`` can swap one for the other without touching its
-    CBFDIAG / VELHI logging.
-
-    The math is NOT duplicated here: this delegates to :func:`hard_accel_box`,
-    which is the version covered by test_cbf_hard_constraints. It therefore
-    allocates a handful of (n,) temporaries per call — negligible next to the
-    sparse matrix ``build_osqp_A`` builds on the same tick, and worth it to keep
-    a single tested implementation of the braking curve.
+    """:func:`hard_accel_box` written into the caller's pre-allocated buffers, with the ``(ratio, bite)`` diagnostics
+    the CBFDIAG / VELHI logging reads. Delegates to :func:`hard_accel_box` (one tested braking curve).
 
     Returns:
-        ``(ratio, bite)``. *ratio* is ``|q̇|`` over the bound in the direction of
-        travel — the FR3 position-based envelope with ``firmware_envelope``, the
-        flat ``q̇_max`` without it. *bite* marks
-        joints whose box was tightened by the position or velocity bound rather
-        than by the static accel box — note this is BROADER than the velocity-
-        only *bite* it replaces, since a joint approaching a position limit now
-        also lights up.
+        ``(ratio, bite)``: *ratio* = ``|q̇|`` over the bound in the direction of travel (the envelope with
+        ``firmware_envelope``, else the flat q̇_max); *bite* = joints whose box was tightened by the position or
+        velocity bound rather than the static accel box.
     """
     lb, ub = hard_accel_box(
         q, qdot, acc_lb=acc_lb, acc_ub=acc_ub, qdot_max=qdot_max,
@@ -299,17 +230,9 @@ def apply_slew_limit(
     qddot_prev: np.ndarray,
     delta: float,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Intersect (lb, ub) with the continuity box qddot_prev ± delta.
-
-    LIVE in cbf_safety_filter._qp_tick since the command-discontinuity failure:
-    the QP solution can jump when the 50 Hz constraint snapshot moves, and the
-    arm cannot track a step (measured trk_err ~9.5 rad/s² after a 2.4x jump in
-    dnorm inside one 60 ms window).
-
-    Always returns a non-empty box: where the two boxes are disjoint the
-    result is pinned to the slew edge nearest to the safety box, so the
-    command approaches the (temporarily unreachable) safety bound at the
-    maximum admissible accel rate instead of jumping.
+    """Intersect (lb, ub) with the continuity box q̈_prev ± delta (a 50 Hz snapshot can jump the QP solution by more
+    than the arm can track). Never empty: disjoint boxes pin the result to the slew edge nearest the safety box, so
+    a temporarily unreachable bound is approached at the maximum admissible rate.
     """
     lo_s = qddot_prev - delta
     hi_s = qddot_prev + delta
@@ -334,13 +257,9 @@ def workspace_face_rows(
     margin: float,        # [m] barrier zero this far inside each face
     horizon: float,       # [m] emit a row only when h < horizon
 ) -> list[tuple[np.ndarray, float, float, str]]:
-    """HOCBF row ingredients for an axis-aligned Cartesian box.
-
-    For each of the 6 faces, barrier h = distance inside the (margin-shrunk)
-    box along that axis.  Only faces with h < horizon yield a row (the linear
-    HOCBF self-deactivates at large h anyway; the horizon merely caps row
-    count).  Returns tuples ``(a_row (nv,), h, jdq, label)`` with the same
-    semantics as the obstacle rows:  a·q̈ + jdq ≥ −k1·(a·q̇) − k0·h.
+    """HOCBF row ingredients for an axis-aligned Cartesian box: per face, h = distance inside the (margin-shrunk) box;
+    only faces with h < horizon yield a row. Returns ``(a_row (nv,), h, jdq, label)`` tuples with the obstacle-row
+    semantics a·q̈ + jdq ≥ −k1·(a·q̇) − k0·h.
     """
     rows: list[tuple[np.ndarray, float, float, str]] = []
     axes = ('x', 'y', 'z')
@@ -369,46 +288,24 @@ def velocity_accel_box(
     out_lb: np.ndarray,      # (n,) OUTPUT buffer, written in place
     out_ub: np.ndarray,      # (n,) OUTPUT buffer, written in place
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Tighten the per-joint qddot box so |qdot| cannot exceed v_margin*qdot_max.
-
-    MOVED here from ``CBFSafetyFilter._update_velocity_box`` in Phase 3. The
-    arithmetic and its ordering are unchanged; only the destination of the two
-    box arrays became an explicit output-buffer argument, so the node keeps
-    owning its pre-allocated storage and this stays allocation-neutral on the
-    100 Hz path (the two diagnostic arrays were freshly allocated before and
-    still are).
-
-    One-step bound: after one dt the velocity qdot + qddot*dt must stay within
-    +/-v_margin*qdot_max, intersected with the static decel box::
+    """Tighten the per-joint q̈ box so |q̇| cannot exceed v_margin*qdot_max after one step:
 
         qddot_ub = min( +decel,  (+v_margin*qdot_max - qdot)/dt )
         qddot_lb = max( -decel,  (-v_margin*qdot_max - qdot)/dt )
 
-    Anti-asymmetry (by design): near +qdot_max the upper bound collapses toward
-    0 while the lower bound stays at -decel, so full braking authority AWAY from
-    an obstacle is always retained; only the velocity-increasing direction is
-    curtailed.
-
-    SUPERSEDED in cbf_safety_filter by position_velocity_accel_box, which adds
-    the position-limit braking curve on top of this. Kept: it is the
-    velocity-only box, still the right choice for a caller that has no position
-    limits to enforce, and franka_sim carries its own copy of both.
+    Only the velocity-increasing direction is curtailed: full braking authority is kept. Superseded in the filter by
+    position_velocity_accel_box (adds the position braking curve); kept for callers without position limits.
 
     Args:
         qdot: (n,) measured joint velocities [rad/s].
-        acc_lb: (n,) static lower acceleration bound (negative).
-        acc_ub: (n,) static upper acceleration bound (positive).
-        qdot_max: (n,) official per-joint velocity limit [rad/s].
-        v_margin: Fraction of *qdot_max* actually allowed, in (0, 1].
-        dt: One-step horizon [s] (the nominal QP period, not the measured one).
-        out_lb: (n,) buffer receiving the lower qddot bound; written in place.
-        out_ub: (n,) buffer receiving the upper qddot bound; written in place.
+        acc_lb, acc_ub: (n,) static acceleration bounds.
+        qdot_max: (n,) per-joint velocity limit [rad/s].
+        v_margin: fraction of *qdot_max* allowed, in (0, 1].
+        dt: one-step horizon [s] (the nominal QP period).
+        out_lb, out_ub: (n,) buffers receiving the bounds, written in place.
 
     Returns:
-        ``(ratio, bite)`` diagnostics: *ratio* is ``|qdot| / qdot_max`` per
-        joint, *bite* is a boolean mask marking joints whose box was tightened
-        by the velocity bound rather than by the static decel box. Both are
-        DIAGNOSTIC ONLY and are never read by the QP.
+        ``(ratio, bite)`` diagnostics: ``|q̇| / qdot_max`` per joint, and the joints tightened by the velocity bound.
     """
     vmax   = v_margin * qdot_max
     ub_vel = (vmax - qdot) / dt

@@ -51,12 +51,13 @@ from franka_experiments.utils import shield_rows as shield_util
 from franka_experiments.utils.arm_forecast import ArmForecaster, ArmForecastModel, ConformalMargin
 from franka_experiments.utils.branch_weights import BranchWeights, BranchWeightsParams
 from franka_experiments.utils.capsule_geometry import HumanArmGeometry
+from franka_experiments.utils.config import parse_cpus
 from franka_experiments.utils.constants import AUTO_SENTINEL, FR3_JOINT_NAMES, NUM_JOINTS
 from franka_experiments.utils.distance_utils import load_robot_config
 from franka_experiments.utils.human_utils import (
     braking_qddot, fill_ee_trajectory_msg, format_topic, make_ee_trajectory_msg, mpc_diagnostics_msg)
 from franka_experiments.utils.logging_utils import ThrottledLogger, format_mpc_summary
-from franka_experiments.utils.mpc_build_process import apply_cpu_policy, build_worker_main, parse_cpus
+from franka_experiments.utils.mpc_build_process import apply_cpu_policy, build_worker_main
 from franka_experiments.utils.mpc_model import MpcRobot
 from franka_experiments.utils.mpc_problem import MPCProblem, MPCSettings
 from franka_experiments.utils.mpc_rows import (
@@ -158,7 +159,7 @@ class MPCCommander(Node):
                           if bw_params.enabled and self.problem.n_branches > 1 and model is not None else None)
         # The tracked arms, their forecast and the human rows (utils/mpc_rows.py)
         self.humans = MpcHumans(self.active_sides, forecasters, branch_weights, param, self.capsule_radii, self.dt,
-                                self.input_delay_s)
+                                self.input_delay_s, robot_points=self.robot.control_points_at)
 
         js_topic = param('joint_state_topic')
         if js_topic == AUTO_SENTINEL:
@@ -257,6 +258,12 @@ class MPCCommander(Node):
             raise ValueError('build_process needs the fast re-solve (fast_rate_hz > 0): it publishes the commands')
         self.fast_ready = False     # the QP of the last build may be re-solved
         self.t_build = None         # when that build ran
+        # The fast ticks re-solve a build up to the build watchdog's time plus one period (9/12/2026). It was 2·dt:
+        # at contact on the robot (3 branches, 25 Hz) a build took 50-78 ms there and back, the next one was sent
+        # only then, so the one in force passed 100 ms before its successor arrived and the ticks stopped, the last
+        # q̈ held meanwhile (MPC run 12:58: down to 49 ticks/s, gaps up to 81 ms, 'MPC command too slow'). A build
+        # lost for good is the watchdog's (dispatch_build brakes after max(3·period, 2·dt))
+        self.fast_max_build_age_s = max(3.0 * self.build_period, 2.0 * self.dt) + self.build_period
         self.t0_build = None        # its t0 (the time of its node 0)
         self.t_solve = None         # when the plan in force was solved (fast or build): Ū is shifted from there
         self.t_fast = None          # the last fast tick, for its period
@@ -288,15 +295,18 @@ class MPCCommander(Node):
                 return
             self._js_index, self._js_len = [index[name] for name in FR3_JOINT_NAMES], len(msg.name)
         idx = self._js_index
-        self.latest_q = (np.array([msg.position[i] for i in idx]), np.array([msg.velocity[i] for i in idx]))
-        self.latest_joint_state = (msg, self.get_clock().now())
-
-    def arm_state_cb(self, msg: HumanArmState, side: str):
         now = self.get_clock().now()
+        self.latest_q = (np.array([msg.position[i] for i in idx]), np.array([msg.velocity[i] for i in idx]))
+        self.latest_joint_state = (msg, now)
+        self.humans.robot_state(now.nanoseconds * 1e-9, self.latest_q[0])
+
+    def arm_state_cb(self, msg: HumanArmState, side: str, robot=None):
+        now = self.get_clock().now()
+        robot = self.humans.arm_state(msg, side, now, robot)
         if self.worker is not None:
-            # every state, in order, to the build process's forecaster (as here, the conformal margin scores them all)
-            self._send_worker(('arm', side, msg, now.nanoseconds))
-        self.humans.arm_state(msg, side, now)
+            # every state, in order, to the build process's forecaster (as here, the conformal margin scores them
+            # all), with the robot at its capture: the joint states are here
+            self._send_worker(('arm', side, msg, now.nanoseconds, robot))
 
     def body_cb(self, msg: PoseArray):
         if self.worker is not None:
@@ -368,7 +378,7 @@ class MPCCommander(Node):
         """One fast re-solve (fast_rate_hz) of the last build's QP: the state predicted to t0 = now + input_delay_s
         as in control_loop, the preview resampled at t0 + k·dt, MPCProblem.refresh, Ū = the plan in force shifted
         by the time since it was solved, and u_0 published. Nothing is done (the command in force stays, the build
-        loop brakes or falls back) without a solved build of less than 2·dt ago, a fresh joint state and preview,
+        loop brakes or falls back) without a solved build of less than fast_max_build_age_s ago, a fresh joint state and preview,
         or when the solve fails."""
         if self.worker is not None:
             self._poll_worker()
@@ -377,7 +387,7 @@ class MPCCommander(Node):
         started = time.perf_counter()
         now = self.get_clock().now()
         now_s = now.nanoseconds * 1e-9
-        if (now - self.t_build).nanoseconds * 1e-9 > 2.0 * self.dt:
+        if (now - self.t_build).nanoseconds * 1e-9 > self.fast_max_build_age_s:
             self.fast_ready = False
             return
         msg, received = self.latest_joint_state
@@ -406,9 +416,15 @@ class MPCCommander(Node):
         problem.refresh(q0, qd0, self.u_prev, tcp_targets(self.robot, p_all, q0, self.settings.rejoin_speed, self.dt, fast=True),
                         tick=1.0 / self.fast_rate_hz,
                         t_shift=t0 - self.t0_build)
-        U = problem.solve(problem.shift_plan(self.U, (t0 - self.t_plan) / self.dt))
+        U_shifted = problem.shift_plan(self.U, (t0 - self.t_plan) / self.dt)
+        U = problem.solve(U_shifted)
         if U is None:
+            # Not solved (over fast_time_limit_ms, 9/12/2026): the plan in force at this tick, not silence
             self.stats.fast_failures += 1
+            u = problem.first_input(U_shifted)
+            self.qddot_msg.data = u.tolist()
+            self.pub.publish(self.qddot_msg)
+            self.u_prev = u
             return
         if self.settings.shield_rows > 0:
             self.stats.shield.append((problem.shield_in_use, problem.shield_violation(U)))
@@ -541,6 +557,11 @@ class MPCCommander(Node):
             self.shield_slew_box(problem, now, 1.0 / self.fast_rate_hz if self.fast_rate_hz > 0.0 else self.dt)
 
             # ── 6. Solve. A failed solve keeps running the previous plan, then brakes
+            # After a failed build the next one gets more time (9/12/2026): braking, the scene barely changes and the
+            # same QP came back each time just over build_time_limit_ms (MPC robot run 13:34: 576 iterations, 26 ms
+            # against 25, 33 builds in a row, 2.3 s braked with the hand in the arm). 1, 2, 3 × the limit (75 ms at
+            # 25 ms: with the build's ~30 ms of the rest, under the 120 ms watchdog at 25 Hz)
+            problem.build_time_scale = 1.0 + min(self.failures, 2)
             U = problem.solve(U_bar)
             fallback = U is None
             self.failures = 0 if U is not None else self.failures + 1
@@ -553,8 +574,12 @@ class MPCCommander(Node):
                 self.fast_problem = (None if self.fast_rate_hz <= 0.0 else problem if self.fast_takes_command
                                      else copy.deepcopy(problem))
             else:
-                self.fast_ready = False
-            self.U = U if U is not None else U_bar
+                # A failed build (9/12/2026: over build_time_limit_ms with the person on the robot) leaves the fast
+                # ticks re-solving the last solved QP from the new state, up to max_failures builds; it used to stop
+                # them, and the previous plan then went out once per build (jerks at the build rate)
+                self.fast_ready = self.fast_ready and self.failures <= self.max_failures
+            # with the fast ticks on, self.U is theirs (planned from self.t_plan): kept; else the shifted plan
+            self.U = U if U is not None else (self.U if self.fast_ready else U_bar)
             self.diag_pub.publish(mpc_diagnostics_msg(problem.diag, now.to_msg(), fallback, self.input_delay_s))
             self.diag_window.append(problem.diag)
             self.fallbacks += int(fallback)
@@ -649,7 +674,8 @@ class MPCCommander(Node):
             self.proc_window.append(((now - self.t_sent).nanoseconds * 1e-6, res['build_ms']))
         self.failures = res['failures']
         self.t_build = Time(nanoseconds=res['t_build_ns'], clock_type=now.clock_type)
-        self.U = res['U']
+        if res['problem'] is not None or not res['fast_ready']:
+            self.U = res['U']        # a failed build with the fast ticks on: their plan (self.U, self.t_plan) stays
         if res['problem'] is not None:
             # the build's arrays on this process's static members (MPCProblem.transfer_state / from_transfer)
             self.fast_problem = self.problem.from_transfer(res['problem'])

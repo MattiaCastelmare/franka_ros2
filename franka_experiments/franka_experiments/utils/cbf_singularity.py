@@ -1,54 +1,23 @@
 """HOCBF row keeping the arm away from kinematic singularities.
 
-WHY THIS EXISTS
----------------
-The obstacle rows constrain a *Cartesian* quantity, ``aᵀq̈`` with ``a = n̂ᵀJ``.
-Near a singularity ``‖a‖`` collapses in some directions, so the QP has to ask
-for a huge ``q̈`` to move the control point at all — the joint velocities blow
-up while the Cartesian retreat stays modest. On hardware that is the "fast
-obstacle → avoidance sends the arm through a singularity → the joints saturate
-their velocity limit → ``joint_velocity_violation``" chain. The velocity box
-underneath can only truncate the command once it is already asking for too
-much; it cannot steer the pose away from the ill-conditioned region.
+Near a singularity ‖n̂ᵀJ‖ collapses in some directions and the obstacle rows ask for huge q̈: joint speeds blow up
+while the Cartesian retreat stays modest. The velocity box can only truncate; this barrier steers the pose away.
 
-This module supplies the missing barrier, in exactly the row format the rest of
-the filter already uses.
+    h = σ_min(J̃) − σ_floor
 
-THE BARRIER
------------
-``h = σ_min(J̃) − σ_floor``, with ``σ_min`` the SMALLEST SINGULAR VALUE of the
-frame Jacobian. Chosen over Yoshikawa's ``w = √det(J Jᵀ)`` deliberately:
+σ_min, not Yoshikawa's w = √det(J Jᵀ) (a product that stays healthy with one direction already degenerate): for the
+worst direction ‖q̇‖ = ‖ẋ‖ / σ_min, so a floor on σ_min caps the joint-speed amplification. J̃ is the frame Jacobian
+with its rotational rows scaled by ``rot_scale`` [m/rad] (a characteristic arm length), so all rows are in metres.
 
-* ``w`` is the PRODUCT of the singular values, so it stays healthy while one
-  direction is already degenerate — precisely the case that hurts here;
-* ``σ_min`` is the amplification bound the failure is made of: for any task
-  velocity ``ẋ``, ``‖q̇‖ ≥ ‖ẋ‖ / σ_max`` and, for the worst direction,
-  ``‖q̇‖ = ‖ẋ‖ / σ_min``. A floor on ``σ_min`` is *literally* a ceiling on how
-  much the avoidance can amplify joint speed.
+Relative degree 2, the usual HOCBF row:
 
-``J̃`` is the 6×7 Jacobian with its rotational rows scaled by ``rot_scale``
-[m/rad], so that all six rows carry the same units and the SVD is not comparing
-metres with radians. ``rot_scale`` is a characteristic arm length: with the
-default 0.3 m a 1 rad/s spin counts like a 0.3 m/s translation.
+    a = ∇σ,   ċ = (d∇σ/dt)ᵀ q̇,   aᵀq̈ + s ≥ −k1·(aᵀq̇) − k0·h − ċ
 
-RELATIVE DEGREE 2 → SAME HOCBF CONVENTION AS EVERY OTHER ROW
-------------------------------------------------------------
-    ḣ = ∇σᵀ q̇                    ⇒  a = ∇σ
-    ḧ = ∇σᵀ q̈ + (d∇σ/dt)ᵀ q̇     ⇒  ċ = (d∇σ/dt)ᵀ q̇
-    aᵀq̈ + s ≥ −k1·(aᵀq̇) − k0·h − ċ
+∇σ by forward finite differences over the joints (one Jacobian per joint per rebuild, ~0.2 ms at 50 Hz), ċ by
+differencing ∇σ between rebuilds; ċ is clamped to ≤ 0 by default (``drift_relaxes=False``), so the noisiest term can
+only tighten the row.
 
-``∇σ`` has no closed form here (it would need the derivative of an SVD through
-Pinocchio), so it is a FORWARD FINITE DIFFERENCE over the 7 joints: 8 Jacobian
-evaluations per rebuild, ~0.2 ms at the 50 Hz constraint rate. ``ċ`` differences
-``∇σ`` between two rebuilds.
-
-That drift estimate is the noisiest term in the row, and its sign matters: ``ċ``
-enters ``h_qp`` additively, so a positive ``ċ`` RELAXES the constraint. It is
-therefore clamped to ``≤ 0`` by default (``drift_relaxes=False``) — the estimate
-can then only ever tighten the row, never open it on the strength of a numerical
-artefact. Same conservative asymmetry the obstacle rows use for ``v_obs``.
-
-No ROS here; pure numpy + Pinocchio, so it is unit-testable headless.
+Pure numpy + Pinocchio, no ROS.
 """
 
 from __future__ import annotations
@@ -64,24 +33,18 @@ Row = Tuple[np.ndarray, float, float, str]
 class SingularityRowBuilder:
     """Builds the (at most one) singularity HOCBF row for a frame.
 
-    Owns a PRIVATE ``pin.Data``: the finite differences evaluate the Jacobian at
-    perturbed configurations, and doing that on the node's shared ``CBFKinematics``
-    data would clobber the snapshot the obstacle and self-collision rows are
-    built from in the same pass.
+    Owns a PRIVATE ``pin.Data``: the finite differences evaluate perturbed configurations, which would clobber the
+    shared kinematics the other rows are built from.
 
     Args:
-        model: Pinocchio model whose ``nv`` is the arm's (the hand-less FR3
-            model the filter already carries — ``nv == 7``).
-        frame_id: Frame whose Jacobian defines the barrier (the EE/flange).
-        sigma_floor: [m/rad] barrier zero. ``h = σ_min − sigma_floor``.
+        model: Pinocchio model whose ``nv`` is the arm's.
+        frame_id: Frame whose Jacobian defines the barrier (the flange).
+        sigma_floor: [m/rad] barrier zero, ``h = σ_min − sigma_floor``.
         horizon: [m/rad] emit a row only while ``h < horizon``.
         eps: [rad] forward-difference step for ``∇σ``.
-        rot_scale: [m/rad] weight applied to the three rotational Jacobian rows
-            before the SVD, so the singular values are all in metres.
-        min_leverage: drop the row when ``‖∇σ‖`` is below this — no leverage on
-            q̈ means the row can only inject numerical noise into the QP.
-        drift_relaxes: allow the finite-difference ``ċ`` to be positive (i.e. to
-            LOOSEN the row). Default False — see the module docstring.
+        rot_scale: [m/rad] weight of the three rotational Jacobian rows before the SVD.
+        min_leverage: drop the row when ``‖∇σ‖`` is below this.
+        drift_relaxes: allow a positive (loosening) ``ċ``; default False.
         label: diagnostic row label.
     """
 

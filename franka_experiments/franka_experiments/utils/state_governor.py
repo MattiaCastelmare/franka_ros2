@@ -1,65 +1,18 @@
 """Task attenuation keyed on the robot's OWN state, not on the obstacle.
 
-WHY THIS EXISTS
----------------
-The filter already had one task switch — :class:`~.cbf_zones.ZoneLadder`, which
-fades the trajectory as an OBSTACLE closes. It has no opinion about the arm
-itself. Three of the arm's own states can make a command infeasible with no
-obstacle anywhere near, and for each of them the filter's only answer was a
-constraint that fights the trajectory locally:
+The zone ladder fades the task as an obstacle closes. Three states of the arm itself can make a command infeasible
+with nothing near: a joint approaching its velocity envelope (the box clamps one joint and the QP dumps the demand on
+the others), a collapsing σ_min of the task Jacobian, an imminent self-collision (slack-backed rows the QP can buy
+its way out of while the task keeps asking). Here the answer is to stop asking: one scalar in [0, 1] multiplies the
+nominal and the rest goes to ``−k_brake·q̇`` (not zero: q̈ = 0 holds the velocity and the arm coasts).
 
-* a joint approaching the FR3 **velocity envelope** (see
-  :func:`~.cbf_hard_limits.fr3_velocity_envelope`). The hard box clamps it, but
-  a box clamps ONE joint: the QP then dumps the rest of the tracking demand on
-  the others, which is the ``dq_ort`` blowup the joint-limit rows were added to
-  fix, one layer down.
-* a **singularity**: σ_min of the task Jacobian collapsing means a bounded
-  Cartesian demand becomes an unbounded joint demand. The singularity row
-  pushes σ back up, but it is a slack-backed row, and the QP can buy its way
-  out of it while the trajectory keeps asking.
-* an imminent **self-collision**: same shape, same slack.
+No deadlock: the velocity margin is measured in the DIRECTION OF TRAVEL (a joint parked on its envelope has full
+margin; one creeping into it is braked by the fade itself), and σ_min and the self-collision gap are pushed back up
+by their own rows, which the fade never touches.
 
-All three are cases where the honest answer is not "push harder against the
-constraint" but "stop asking for so much". That is what this does, and it is
-the same lever the zone ladder pulls: one scalar in [0, 1] multiplying the
-nominal, with the remainder going to a braking command.
-
-WHY IT FADES TO BRAKING AND NOT TO ZERO
----------------------------------------
-``q̈_nom = 0`` minimises ‖q̈‖², whose solution is q̈ = 0 — "hold this velocity".
-The arm coasts into whatever it was heading for at the speed it already had.
-Every fade in this filter goes to ``−k_brake·q̇`` for this reason, and this one
-is no exception. See :meth:`~.cbf_zones.ZoneLadder.task_weight`.
-
-WHY IT DOES NOT DEADLOCK
-------------------------
-A task switch that keys on a state the robot cannot leave is a trap. All three
-terms here are SELF-HEALING, and deliberately so:
-
-* the velocity margin is measured only in the DIRECTION OF TRAVEL. A joint
-  sitting on its envelope with q̇ = 0 has full margin (the bound that matters is
-  the one ahead of it), so the governor releases the moment the joint stops. A
-  joint still creeping INTO the wall is braked by the fade itself, which
-  reverses q̇ and restores the margin within a tick or two.
-* σ_min and the self-collision gap are both pushed back up by their own CBF
-  rows, whose authority this never touches — the fade is applied to the TASK,
-  before the biases and rows, exactly like the zone ladder's.
-
-WHY THE COMMANDER IS NOT TOLD
------------------------------
-``cbf_status`` carries ``d_obs`` so the commander's phase governor can hold the
-reference on genuine proximity. This weight is deliberately NOT published there.
-The reason is in ``_publish_status``: freezing the phase on something that is
-not obstacle proximity deadlocks — error grows, phase freezes, the reference
-parks on the blocked pose, and the blocking state never clears. A joint pinned
-against its position limit is precisely such a state: parking the reference
-there is permanent. So the trajectory keeps running, the arm falls behind, and
-if it falls far enough the commander does its own HARD reset and re-plans from
-where the arm actually is. A controlled re-plan is a much better outcome than a
-firmware abort, which is what happened instead in every run this was written
-for.
-
-Pure numpy. No ROS. Every decision is a function of the four scalars passed in.
+Not published to the commander: freezing the phase on anything but obstacle proximity deadlocks (a reference parked
+on a blocked pose never clears); the trajectory keeps running and the commander re-plans if the arm falls behind.
+Pure numpy.
 """
 
 from __future__ import annotations
@@ -91,26 +44,16 @@ class StateGovernor:
     """How much of the task survives the arm's own state.
 
     Args:
-        qdot_band: [rad/s] headroom below the velocity envelope over which the
-            task fades from full to zero. The margin is measured per joint in
-            the direction that joint is travelling, and the worst joint wins.
-            Sized against what one tick of authority can add: at 10 rad/s² and
-            a 100 Hz QP a joint gains 0.1 rad/s per tick, so a band under that
-            cannot act before the box does and the governor is decoration.
-        sigma_floor: σ_min at which the task is fully suspended. Pass the same
-            value as ``singularity_sigma_floor`` so the governor and the
-            singularity row agree on where the wall is.
+        qdot_band: [rad/s] headroom below the velocity envelope over which the task fades from full to zero, per
+            joint in its direction of travel, worst joint wins (wider than one tick of authority, or the box acts
+            first).
+        sigma_floor: σ_min at which the task is fully suspended (= ``singularity_sigma_floor``).
         sigma_band: width of the σ_min fade above *sigma_floor*.
         sc_margin: [m] self-collision gap at which the task is fully suspended.
         sc_band: [m] width of the self-collision fade above *sc_margin*.
-        resume_s: [s] time to climb back from 0 to 1 once the margins recover.
-            Only the climb is rate limited. Same asymmetry as everything else
-            in this filter: tightening is a measurement, relaxing is a claim.
-        envelope_margin: fraction of the firmware velocity envelope the
-            governor measures against. Keep it at or below the hard box's
-            ``velocity_box_margin`` so the governor starts fading BEFORE the box
-            starts clamping — a governor that engages after the clamp has
-            already bitten has nothing left to prevent.
+        resume_s: [s] climb back from 0 to 1 once the margins recover (the fall is instant).
+        envelope_margin: fraction of the velocity envelope measured against; at or below the box's
+            ``velocity_box_margin`` so the governor fades BEFORE the box clamps.
     """
 
     def __init__(
@@ -140,16 +83,8 @@ class StateGovernor:
     # ── the three margins ────────────────────────────────────────────────
 
     def velocity_margin(self, q: np.ndarray, qdot: np.ndarray) -> float:
-        """[rad/s] worst per-joint headroom to the envelope, ahead of the joint.
-
-        ``bound − |q̇|`` where *bound* is the envelope on the side the joint is
-        MOVING TOWARD. Direction matters: a joint parked on its lower envelope
-        has no headroom downward and all of it upward, and treating that as
-        "zero margin" would suspend the task on a stationary arm that is in no
-        danger at all — and keep it suspended, since nothing would move.
-
-        Negative when a joint is already outside the envelope, which the caller
-        maps to a fully suspended task.
+        """[rad/s] worst per-joint headroom to the envelope on the side the joint is MOVING TOWARD (a joint parked on
+        a bound has no headroom that way and all of it the other way). Negative when already outside the envelope.
         """
         up, lo = fr3_velocity_envelope(np.asarray(q, dtype=float),
                                        margin=self.envelope_margin)
@@ -161,16 +96,12 @@ class StateGovernor:
 
     def weight(self, *, q, qdot, sigma=None, d_sc=None, dt: float = 0.0
                ) -> GovernorState:
-        """Fold the three margins into one weight, and advance the ramp.
+        """Fold the three margins into one weight and advance the ramp.
 
         Args:
-            q: (7,) joint positions [rad].
-            qdot: (7,) joint velocities [rad/s].
-            sigma: σ_min of the task Jacobian, or None/NaN when the singularity
-                rows are off. A term with no measurement has no opinion — it
-                contributes weight 1.0 rather than 0.0, because a governor that
-                suspends the task whenever a diagnostic is missing is a governor
-                that will be switched off within a day.
+            q, qdot: joint positions [rad] and velocities [rad/s].
+            sigma: σ_min of the task Jacobian, or None/NaN when the singularity rows are off (no measurement = weight
+                1.0, no opinion).
             d_sc: [m] closest self-collision capsule gap, or None/inf.
             dt: [s] tick period, for the resume ramp.
         """

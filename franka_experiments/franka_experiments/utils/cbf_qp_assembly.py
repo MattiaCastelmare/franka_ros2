@@ -1,28 +1,12 @@
-"""Assembling the OSQP problem matrices for the acceleration-level CBF filter.
+"""The OSQP problem matrices of the acceleration-level CBF filter.
 
-OWNS
-----
-The translation from CBF constraint rows into the exact sparse structures the
-native OSQP interface expects:
+* :func:`build_osqp_A` / :func:`build_osqp_bounds`: ``A = [G ; I]`` and its ``(l, u)``
+* :func:`build_row_rhs`: the right-hand side of every row for one QP tick
+* :func:`pad_rows_to_block`: row-count quantisation (one OSQP pattern for many n_c)
+* :func:`tangential_bias`: nudge the QP target sideways around a close row
+* the fallback ladder (:func:`accept_iterate`, :func:`box_only_solve`, :func:`braking_command`)
 
-* :func:`build_osqp_A`      — the constraint matrix ``A = [ G ; I ]``
-* :func:`build_osqp_bounds` — the matching ``(l, u)`` bound vectors
-* :func:`tangential_bias`   — nudges the QP's target sideways around a close
-  obstacle/self-collision row instead of only backing straight off it
-
-DOES NOT OWN
-------------
-* Where the CBF rows come from (barrier values, Jacobians) — the node builds
-  those from perception and Pinocchio.
-* The cost matrix ``P`` / linear term ``q`` — owned by the node, which
-  pre-allocates them once.
-* Solving, warm-starting, or interpreting the solution.
-
-Hot-path note: :func:`build_osqp_A` allocates a sparse matrix per call and runs
-on the QP tick, exactly as it did as a node static method — the Phase 3 move is
-allocation-neutral. :func:`build_osqp_bounds` returns the caller's own box
-arrays unchanged when there are no CBF rows, so the ``n_c == 0`` path stays
-allocation-free.
+The rows themselves come from utils.cbf_state_rows; the cost matrix and the solve belong to the node.
 """
 
 from __future__ import annotations
@@ -39,35 +23,18 @@ def build_osqp_A(G: Optional[np.ndarray], nv: int,
                  n_slack: int = 1) -> sparse.csc_matrix:
     """Build the native-OSQP constraint matrix ``A = [ G ; I ]``.
 
-    MOVED here from ``CBFSafetyFilter._osqp_A`` in Phase 3; body unchanged
-    except that the joint count is now an argument instead of a module global.
-
-    Rows ``0..n_c-1`` are the CBF constraints (``[-A | -e_group]``, the slack
-    column being the one belonging to that row's family); the trailing
-    ``nv + n_slack`` rows are the identity block carrying the box bounds (joint
-    qddot limits plus ``slack >= 0`` for each family). The CBF block is stored with a FULL (dense)
-    sparsity pattern — every entry is an explicit structural nonzero, including
-    zeros — so the pattern is invariant for a given ``n_c``. That is what lets
-    ``prob.update(Ax=...)`` stay valid across ticks even when a Jacobian entry
-    passes through zero; a plain ``csc_matrix(G)`` would drop those zeros and
-    silently change the pattern.
+    Rows ``0..n_c-1`` are the CBF rows (``[-A | -e_group]``, the slack column of the row's family); the trailing
+    ``nv + n_slack`` identity rows carry the box (joint q̈ limits, ``slack >= 0``). The CBF block keeps a FULL dense
+    sparsity pattern (explicit zeros included), so ``prob.update(Ax=...)`` stays valid when a Jacobian entry passes
+    through zero.
 
     Args:
-        G: ``(n_c, nv + 1)`` CBF row block, or ``None`` when no CBF row is
-            active (``n_c == 0``), in which case only the identity block is
-            returned.
+        G: ``(n_c, nv + n_slack)`` CBF row block, or ``None`` when ``n_c == 0`` (identity block only).
         nv: Number of joint variables.
-        n_slack: Number of slack variables appended after them, so the decision
-            vector is ``nv + n_slack`` long. One slack per CONSTRAINT FAMILY,
-            not one overall: a single shared slack lets a badly-violated row of
-            one kind relax every row of every other kind. Measured on hardware —
-            a joint-limit row drove s to 3.37, which relaxed the self-collision
-            rows by the same 3.37 until the firmware had to fire
-            self_collision_avoidance_violation itself.
+        n_slack: Number of slack variables after them (one per constraint FAMILY).
 
     Returns:
-        The CSC constraint matrix. ``l <= A x <= u`` is set by
-        :func:`build_osqp_bounds`, which uses the same row order.
+        The CSC constraint matrix, in the row order of :func:`build_osqp_bounds`.
     """
     n_x = nv + n_slack
     box = sparse.identity(n_x, format='csc')
@@ -89,25 +56,15 @@ def build_osqp_bounds(
     box_lb: np.ndarray,
     box_ub: np.ndarray,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Build the ``(l, u)`` bounds for ``l <= A x <= u``.
-
-    MOVED here from ``CBFSafetyFilter._osqp_lu`` in Phase 3; body unchanged
-    except that the two box arrays are now arguments instead of node attributes.
-
-    CBF rows are one-sided (``-inf <= G x <= h_qp``); the identity block carries
-    the box (``box_lb <= x <= box_ub``). Row order matches :func:`build_osqp_A`.
+    """``(l, u)`` for ``l <= A x <= u``: CBF rows one-sided (``-inf <= G x <= h_qp``), then the box.
 
     Args:
-        G: ``(n_c, nv + 1)`` CBF row block, or ``None`` when ``n_c == 0``.
-        h_qp: ``(n_c,)`` upper bounds for the CBF rows, or ``None`` when
-            ``n_c == 0``.
-        box_lb: ``(nv + 1,)`` lower box bound, owned by the caller.
-        box_ub: ``(nv + 1,)`` upper box bound, owned by the caller.
+        G: ``(n_c, nv + n_slack)`` CBF row block, or ``None`` when ``n_c == 0``.
+        h_qp: ``(n_c,)`` upper bounds of the CBF rows, or ``None``.
+        box_lb, box_ub: box bounds, owned by the caller.
 
     Returns:
-        ``(l, u)``. When ``G is None`` these are the caller's own ``box_lb`` /
-        ``box_ub`` arrays returned by reference — not copies — exactly as
-        before, so the no-constraint path allocates nothing.
+        ``(l, u)``; without rows the caller's own box arrays, by reference (no allocation).
     """
     if G is None:
         return box_lb, box_ub
@@ -122,55 +79,26 @@ def build_row_rhs(con, qdot, qdot_cbf, *, k0: float, k1: float,
                   zoned: bool = True):
     """The right-hand side ``h_qp`` of every CBF row, for one QP tick.
 
-    Three kinds of row share one array, and they do NOT share a formula:
-
-    * BARRIER rows (obstacle, self-collision, joint-limit, singularity) —
-      the HOCBF ``h_qp = k1·ḣ + k0·h̄ + ċ``, with ``ḣ = aᵀq̇ − v_obs``. ``aᵀq̇``
-      is refreshed here at the QP rate; ``ċ`` and ``h̄`` are carried from the
-      50 Hz snapshot. The velocity feeding ``k1`` is the lightly smoothed
-      ``qdot_cbf``, because it is a DERIVATIVE of a measured signal that k1
-      multiplies straight into the bound — unfiltered it accounted for 159 % of
-      this term's whole swing on hardware and the command oscillated.
-    * the Phase-1 feedforward ``b_ff``, added only when the flag put it in the
-      snapshot; ``None`` there means the expression is bit-identical to the
-      pre-Phase-1 build, which is what the regression asserts.
-    * RATE-CAP rows (retreat caps, then task-space speed caps) — these are not
-      barriers at all. They are stored with a negated ``a`` so the generic
-      ``G = [−A | −e]`` turns them into UPPER bounds, and their RHS is the
-      one-step ``(v_cap − aᵀq̇)/T``. They occupy the TRAILING ``n_cap`` rows,
-      retreat first, which is the only reason the snapshot pins their position:
-      it lets this address them by slice (a view) instead of by mask (a copy).
-      They use the RAW ``qdot`` — a measured velocity, not a noisy derivative.
-
-    Positive indices throughout. Negative-index slices read more naturally but
-    have a trap: with no speed rows the retreat slice would end at index 0 and
-    silently select nothing, leaving those rows on the barrier's RHS.
+    * BARRIER rows (obstacle, self-collision, joint limit, singularity): ``h_qp = k1·ḣ + k0·h̄ + ċ`` with
+      ``ḣ = aᵀq̇_cbf − v_obs``; aᵀq̇ is refreshed at the QP rate, ċ and h̄ come from the 50 Hz snapshot. k1 takes the
+      lightly smoothed ``qdot_cbf`` (a derivative multiplied straight into the bound).
+    * the velocity feedforward ``b_ff`` when the snapshot carries it (None = bit-identical expression).
+    * RATE-CAP rows (retreat caps, then speed caps), the TRAILING ``n_cap`` rows: stored negated (upper bounds),
+      RHS ``(v_cap − aᵀq̇)/T`` on the RAW q̇. Positive indices: with no speed rows a negative slice would select nothing.
 
     Args:
         con: the :class:`~franka_experiments.utils.cbf_state_rows.ConstraintSnap`.
-        qdot: (nv,) measured joint velocity, fresh this tick.
-        qdot_cbf: (nv,) lightly smoothed velocity, for the ``k1`` term only.
-        k0, k1: linear class-K gains, shared by every barrier family — UNLESS
-            the snapshot carries per-row gains (``con.k0_row``/``k1_row``, set
-            by the zone ladder), in which case these are the fallback only.
-        zoned: honour the snapshot's per-row gains when it has them. False
-            forces the scalar expression, which is how the regression proves
-            that a flags-off build is bit-identical: it evaluates BOTH and
-            compares, so the two paths must be selectable on one snapshot.
-        retreat_horizon, speed_horizon: [s] enforcement horizons of the two
-            rate-cap families.
+        qdot: (nv,) measured joint velocity.
+        qdot_cbf: (nv,) smoothed velocity, for the ``k1`` term only.
+        k0, k1: class-K gains (fallback when the snapshot carries per-row zone-ladder gains).
+        zoned: honour the per-row gains; False forces the scalar expression (the regression compares both).
+        retreat_horizon, speed_horizon: [s] enforcement horizons of the two rate-cap families.
 
     Returns:
-        ``(h_qp, (retreat_rate, retreat_cap, link_speed, link_speed_cap))`` —
-        the bound vector, and the four numbers CBFDIAG reports about the caps
-        (0.0 when that family has no rows this tick, never a stale value).
+        ``(h_qp, (retreat_rate, retreat_cap, link_speed, link_speed_cap))``: the bounds and the four CBFDIAG figures
+        of the caps (0.0 when a family has no rows).
     """
-    # Per-row gains when the zone ladder put them in the snapshot, scalars
-    # otherwise. Both branches are the SAME expression: numpy broadcasts a
-    # length-n_c vector against the length-n_c operands elementwise exactly as
-    # it broadcasts a scalar, so this is a change of gain schedule and not a
-    # change of formula. That matters for the bit-identity claim — there is no
-    # second code path to keep in sync, only a different multiplicand.
+    # Per-row gains (zone ladder) or scalars: the same expression either way (numpy broadcasts both).
     kk0, kk1 = k0, k1
     if zoned:
         if getattr(con, 'k0_row', None) is not None:
@@ -205,11 +133,8 @@ def build_row_rhs(con, qdot, qdot_cbf, *, k0: float, k1: float,
     return h_qp, (rtr, rtr_cap, spd, spd_cap)
 
 
-# Shape constants for tangential_bias's two internal blends. Not exposed as
-# ROS parameters: they set the WIDTH of a smoothing transition, not a gain —
-# retuning them changes how far into "nominal has no sideways intent" the
-# blend starts, not how hard the steering pushes. cbf_tangential_gain and
-# cbf_tangential_filter_alpha are the knobs meant for hardware tuning.
+# Shape constants of tangential_bias's two blends: the WIDTH of a transition, not a gain (cbf_tangential_gain and
+# cbf_tangential_filter_alpha are the tuning knobs).
 _TB_BLEND_FRAC = 0.15   # q̈_nom's orthogonal part must reach this fraction of
                         # ‖q̈_nom‖ before it alone drives the bias direction —
                         # below it the qdot fallback is blended in smoothly.
@@ -224,40 +149,18 @@ def pad_rows_to_block(G: Optional[np.ndarray], h_qp: Optional[np.ndarray],
                                            Optional[np.ndarray]]:
     """Round the CBF row block up to a multiple of ``block`` with inert rows.
 
-    OSQP's sparsity pattern is a function of the ROW COUNT, so every change in
-    ``n_c`` forces the node to build a new ``osqp.OSQP()`` and factorize from
-    scratch — and n_c changes constantly: perception publishes a varying number
-    of control points, and rows engage and disengage as the arm moves (22 → 29
-    → 30 → 34 → 36 → 37 across a few hundred ms of one hardware log). At 100 Hz
-    in a Python node that is a per-tick allocation plus factorization spike and
-    the GC pressure that comes with it, which is how the QP thread ends up
-    starving the executor's IO thread — the "joint state stale → braking on
-    last known q̇" that immediately preceded a ``joint_velocity_violation`` on
-    hardware.
-
-    Quantising the row count to a block absorbs that churn: n_c anywhere in
-    33..48 becomes 48, one pattern, one ``setup()``, ``update()`` thereafter,
-    and the warm start survives. Only crossing a block boundary re-setups.
-
-    The padding rows are INERT by construction: all-zero on the joint columns
-    with a single ``−1`` in the LAST slack column and ``+inf`` on the right,
-    i.e. ``−s <= +inf`` for a slack that is already constrained ``>= 0``.
-    Always satisfied, never active, contributes nothing to the KKT system —
-    and non-zero, so it raises no zero-row question in OSQP's scaling. Which
-    slack it leans on is arbitrary precisely because the row is never active.
-    It cannot change the solution, only the shape of the problem the solver is
-    handed.
+    OSQP's sparsity pattern depends on the ROW COUNT, and n_c changes almost every rebuild: a new ``osqp.OSQP()`` +
+    factorization per change starved the executor's IO thread. With blocks, n_c in 33..48 is one pattern, one
+    ``setup()``, warm start kept. Padding rows are zero on the joint columns with −1 on the last slack column and
+    +inf on the right (``−s <= +inf``): always satisfied, never active.
 
     Args:
-        G: ``(n_c, nv + n_slack)`` row block, or ``None`` when ``n_c == 0``.
+        G: ``(n_c, nv + n_slack)`` row block, or ``None``.
         h_qp: ``(n_c,)`` right-hand side, or ``None``.
-        block: quantisation step. ``<= 1`` disables padding and returns the
-            caller's own arrays unchanged.
+        block: quantisation step (``<= 1`` disables).
 
     Returns:
-        ``(G, h_qp)`` — the caller's arrays by reference when no padding is
-        needed (already a multiple, ``block <= 1``, or ``n_c == 0``), so the
-        common case allocates nothing.
+        ``(G, h_qp)``: the caller's arrays by reference when no padding is needed.
     """
     if G is None or h_qp is None or block <= 1:
         return G, h_qp
@@ -277,77 +180,29 @@ def pad_rows_to_block(G: Optional[np.ndarray], h_qp: Optional[np.ndarray],
 def tangential_bias(qddot_nom: np.ndarray, qdot: np.ndarray, con, *,
                     gain: float, engage_margin: float,
                     max_bias: float = None) -> np.ndarray:
-    """The sideways nudge to ADD to q̈_nom, so the QP steers AROUND a close
-    obstacle/self-collision instead of only backing straight off it.
+    """The sideways nudge to ADD to q̈_nom, so the QP steers AROUND a close obstacle/self-collision row instead of
+    only backing off it.
 
-    The QP itself already guarantees safety: every row's hard inequality
-    ``aᵢᵀq̈ >= h_qpᵢ`` is untouched by this function. What it does not
-    guarantee is that the FREE part of q̈ — the part orthogonal to every active
-    ``aᵢ``, which the barrier has no opinion about — actually gets used to go
-    AROUND the obstacle rather than sitting at zero while the normal component
-    is clipped to the barrier. That reads as "the arm only ever backs
-    straight off", because ``argmin ‖q̈ − q̈_nom‖`` under a single active
-    constraint is exactly the projection of ``q̈_nom`` onto the constraint
-    hyperplane — no tangential term in the objective, no tangential motion in
-    the solution, however open the sideways direction is.
+    The rows stay untouched. With one active row, argmin ‖q̈ − q̈_nom‖ is the projection of q̈_nom onto the row's
+    hyperplane: no tangential term, no tangential motion. For each OBSTACLE/SELF-COLLISION row inside
+    ``engage_margin`` two sources of "sideways", both orthogonal to â by construction (v − (v·â)â), are blended:
+    q̈_nom's own orthogonal component (amplify the existing intent) and, as a fallback, the filtered q̇'s.
 
-    For each OBSTACLE/SELF-COLLISION row inside ``engage_margin`` this blends
-    two sources of "which way is sideways", both built as ``v − (v·â)â`` so
-    BOTH are orthogonal to ``â`` BY CONSTRUCTION (up to float rounding): the
-    result can only ever ADD tangential motion, never reduce the
-    normal-direction retreat the barrier demands.
-
-    * q̈_nom's OWN component orthogonal to â — amplifying the sideways intent
-      the nominal command already has near that obstacle, not inventing one.
-    * q̇'s (filtered) component orthogonal to â, as a fallback for when q̈_nom
-      has none — "keep curving the way the arm is already drifting" rather
-      than inventing an arbitrary left/right choice.
-
-    Both blends are SMOOTHSTEPS, not hard switches, on purpose — a hard
-    ``if perp_norm < eps`` branch measured as the dominant source of the
-    "oscillates too much" report: 100 Hz noise straddling the threshold made
-    the bias FLIP between two unrelated directions tick to tick, and
-    normalising a near-zero, mostly-noise ``qdot`` component to a full-scale
-    direction turned tiny drift into a full-strength kick in a near-random
-    direction. Here:
-
-    * the q̈_nom-vs-qdot blend ramps over ``_TB_BLEND_FRAC · ‖q̈_nom‖`` instead
-      of snapping at one point;
-    * the qdot fallback carries its own CONFIDENCE, ``‖q̇_perp‖ / _TB_DRIFT_REF``
-      clamped to ``[0, 1]`` — a barely-moving arm contributes a barely-there
-      bias instead of a full-scale one in whatever direction rounding error
-      happens to point.
-
-    Rows accumulate additively (a row's tangent plane may have a nonzero
-    component along a DIFFERENT row's â when two obstacles are close
-    together), and the total is norm-clamped to ``max_bias`` — bounding the
-    worst case where several rows reinforce each other, independent of how
-    large ``q̈_nom`` itself gets during a tracking-error spike.
-
-    This function is STATELESS and re-evaluated fresh every call: it does not
-    smooth across ticks. Tick-to-tick smoothing (the other half of "too
-    oscillatory") is the CALLER's job — see the EMA in
-    ``CBFSafetyFilter._qp_tick`` / ``cbf_tangential_filter_alpha`` — kept out
-    of this function so it stays a pure, unit-testable map from one snapshot
-    to one bias vector.
+    Both blends are SMOOTHSTEPS (a hard switch flipped the bias between unrelated directions on noise): the q̈_nom /
+    q̇ blend ramps over ``_TB_BLEND_FRAC · ‖q̈_nom‖``, and the q̇ fallback is weighted by ``‖q̇_perp‖ / _TB_DRIFT_REF``
+    clamped to [0, 1]. Rows add up and the total is norm-clamped to ``max_bias``. Stateless: the smoothing across
+    ticks is the caller's EMA (cbf_tangential_filter_alpha).
 
     Args:
-        qddot_nom: (nv,) the tracking command this bias will be added to.
-        qdot: (nv,) joint velocity — pass the FILTERED copy
-            (``CBFSafetyFilter._qdot_cbf``), not the raw measurement: this
-            function normalises it to extract a direction, which amplifies
-            noise even more than the k1 term ``_qdot_cbf`` already exists for.
+        qddot_nom: (nv,) the tracking command the bias is added to.
+        qdot: (nv,) the FILTERED joint velocity (``CBFSafetyFilter._qdot_cbf``): it is normalised into a direction.
         con: the :class:`~franka_experiments.utils.cbf_state_rows.ConstraintSnap`.
-        gain: dimensionless multiplier on the accumulated tangential term.
-            0.0 (or no engaged row) returns an exact zero vector.
-        engage_margin: [m] a row only contributes once its barrier value
-            ``h̄ᵢ`` is below this — far rows add no bias and no cost.
-        max_bias: [rad/s²] cap on ``‖bias‖``, or ``None``/``<= 0`` for no cap.
+        gain: multiplier on the tangential term (0 → exact zeros).
+        engage_margin: [m] a row contributes only below this barrier value.
+        max_bias: [rad/s²] cap on ``‖bias‖`` (``None``/``<= 0``: none).
 
     Returns:
-        (nv,) the bias to ADD to ``q̈_nom`` — NOT ``q̈_nom`` itself. Exactly
-        ``np.zeros_like(qddot_nom)`` whenever nothing is engaged, so a caller
-        EMA-ing this return value decays cleanly to zero on disengagement.
+        (nv,) the bias to add (zeros when nothing is engaged, so an EMA decays cleanly).
     """
     if gain <= 0.0 or con is None or con.A.shape[0] == 0:
         return np.zeros_like(qddot_nom)
@@ -393,36 +248,12 @@ def tangential_bias(qddot_nom: np.ndarray, qdot: np.ndarray, con, *,
 # ═════════════════════════════════════════════════════════════════════════════
 #  Never "no solution": the fallback ladder
 # ═════════════════════════════════════════════════════════════════════════════
-#
-# Every CBF row in this filter carries a slack column — obstacle, self-
-# collision, joint-limit, singularity, retreat-cap and speed-cap families all
-# have one — so the row block can never make the problem infeasible on its own.
-# The only hard constraints are the identity block: the joint acceleration box
-# (velocity- and position-tightened) and ``s >= 0``. That box is built with a
-# feasibility guard (``hard_accel_box`` collapses onto ``lb`` when the demands
-# conflict) and the slew box is pinned to a non-empty interval, so ``lb <= ub``
-# always holds and the QP always HAS a solution.
-#
-# What can still happen is that OSQP does not FIND it within its budget — an
-# ill-scaled instance after a Jacobian degenerates, a max_iter hit, a
-# "solved inaccurate" — and until now that was reported upward as "QP not
-# solved" and answered with open-loop braking. The controller must never see
-# that as the first resort, so the failure is walked down a ladder, each rung
-# strictly simpler and the last one closed-form:
-#
-#   level 0  the full problem, accepted when solved; a SOLVED_INACCURATE
-#            iterate is also accepted, clipped into the hard box (it is a
-#            feasible-up-to-tolerance point of the same problem, and clipping
-#            can only move it INTO the box)
-#   level 1  the same objective with every CBF row DROPPED — box only, a
-#            throwaway OSQP on an identity constraint matrix, which is a
-#            projection onto a box and converges in a handful of iterations
-#   level 2  pure braking inside the box, ``clip(-k_brake * qdot, lb, ub)``,
-#            which needs no solver at all
-#
-# Level 1 is "the barrier is off for this tick" and level 2 is "brake", and
-# both are reported as a safety-chain fault upstream — but both are FINITE
-# commands inside every hard limit, which is the property B4 asks for.
+# Every CBF row has a slack, and the hard box is built non-empty (feasibility guard, non-empty slew interval), so the
+# QP always HAS a solution; what can fail is OSQP FINDING it within its budget. Then:
+#   level 0  the full problem; a SOLVED_INACCURATE iterate is accepted too, clipped into the hard box
+#   level 1  the same objective over the box alone (rows dropped this tick): a projection, a few iterations
+#   level 2  clip(-k_brake * qdot, lb, ub), no solver
+# Levels 1-2 are reported as a safety-chain fault, but both are finite commands inside every hard limit.
 
 OSQP_LEVEL_FULL, OSQP_LEVEL_BOX, OSQP_LEVEL_BRAKE = 0, 1, 2
 LEVEL_NAMES = ('full', 'box-only', 'brake')
@@ -430,24 +261,15 @@ LEVEL_NAMES = ('full', 'box-only', 'brake')
 
 def accept_iterate(x, status_val: int, box_lb: np.ndarray, box_ub: np.ndarray,
                    nv: int, *, solved: int, inaccurate: int):
-    """The decision vector to use from one OSQP solve, or ``None``.
-
-    ``solved`` and ``inaccurate`` are both taken, with the joint block clipped
-    into the hard box (see the comment in the body: OSQP's constraint
-    tolerance is not zero, and the box is the one constraint that must hold
-    exactly). Anything else — max_iter, primal/dual infeasible, non-finite —
-    is ``None`` and the caller walks down the ladder.
+    """The decision vector to use from one OSQP solve, or ``None`` (max_iter, infeasible, non-finite: next rung).
+    Solved and inaccurate iterates are accepted with the joint block clipped into the hard box.
     """
     if x is None or not np.all(np.isfinite(x)):
         return None
     if status_val not in (solved, inaccurate):
         return None
-    # Clip the joint block into the hard box in BOTH accepted cases. OSQP
-    # satisfies its constraints only to eps_abs (1e-3 by default), so even a
-    # SOLVED iterate can sit a hair outside the box; the box is the one
-    # constraint that must hold exactly (it is what keeps the firmware reflex
-    # from firing), and clipping can only move the point INTO it. The rows
-    # are soft, so nothing is lost by it.
+    # Clip into the hard box in both accepted cases: OSQP meets constraints only to eps_abs, and the box is the one
+    # constraint that must hold exactly (the rows are soft).
     y = np.array(x, dtype=np.float64, copy=True)
     np.clip(y[:nv], box_lb[:nv], box_ub[:nv], out=y[:nv])
     return y
@@ -455,12 +277,8 @@ def accept_iterate(x, status_val: int, box_lb: np.ndarray, box_ub: np.ndarray,
 
 def box_only_solve(P_csc, qvec: np.ndarray, box_lb: np.ndarray, box_ub: np.ndarray,
                    *, max_iter: int):
-    """Level 1: the same objective over the hard box alone.
-
-    A fresh OSQP instance every time — this rung fires rarely and must not
-    share state with the warm-started full problem, whose iterate is exactly
-    what just failed. Returns the decision vector or ``None`` (which, with a
-    consistent box, does not happen — but the caller still has level 2).
+    """Level 1: the same objective over the hard box alone, on a fresh OSQP instance (no state shared with the warm
+    start that just failed). Returns the decision vector or ``None``.
     """
     import osqp
     n = qvec.size

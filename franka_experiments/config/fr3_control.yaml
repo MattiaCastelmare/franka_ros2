@@ -880,6 +880,23 @@ params:
   # a row.
   link_speed_activate_frac: 0.5
 
+  # ── Workspace rows (cbf_state_rows.workspace_rows, slack family G_WS) ────────
+  # A geometric box for the flange and the hand's TCP, independent of perception and priced above
+  # everything, so no obstacle can push the gripper into the table:
+  #   floor z >= workspace_z_min, ceiling z <= workspace_z_max, reach sqrt(x² + y²) <= workspace_reach_max
+  # (base frame, point centres). OFF on the FR3 until the bench height is measured (kuka-thales: on, z_min
+  # 0.20 over a table at -0.04).
+  workspace_rows_enabled: false
+  workspace_z_min: 0.05
+  workspace_z_max: 1.20
+  workspace_reach_max: 0.85   # [m] FR3 reach
+  workspace_horizon: 0.15     # [m] a face emits a row only closer than this
+  rho_slack_workspace: 50000.0
+
+  # true = publish the rows once per rebuild on /cbf/shield_rows (utils/shield_rows.py) for an MPC to hold its
+  # first input to (mpc.yaml shield_rows > 0); set by easy_torque with commander:=mpc.
+  publish_shield_rows: false
+
   self_collision_rows_enabled: true
 
   # DELIBERATELY PERMISSIVE. These rows must not be what stops the robot; they
@@ -1731,6 +1748,16 @@ params:
   # rho/(1 + rho) on a unit-leverage row: 1 = half the push, 1000 = a hard row.
   # The cheapest slack family: below rho_slack_retreat (100) and every hard row.
   rho_slack_prediction: 50.0
+  # Per-row price of the soft rows (kuka-thales offline study, not robot-tested):
+  #   fixed    rho_slack_prediction for every row
+  #   distance rho_far at d >= rho_d_far up to rho_near at d <= rho_d_near (log-linear)
+  #   sigma    UA-PCBF: rho_near * (1 - rho_sigma_drop * margin / margin_max)
+  human_prediction_rho_schedule: fixed
+  human_prediction_rho_near: 100.0
+  human_prediction_rho_far: 5.0
+  human_prediction_rho_d_near: 0.20
+  human_prediction_rho_d_far: 0.40
+  human_prediction_rho_sigma_drop: 0.95
 
   # HOCBF gains of the human_distance rows only (0 = k0_cbf / k1_cbf). A row binds
   # at h < (k1/k0)*v_obs and then asks k1 m/s^2 per m/s of closing speed: 25/10.5

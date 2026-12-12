@@ -1,17 +1,5 @@
-"""Rate-limited logging, formatting, and lightweight profiling.
-
-OWNS
-----
-Observability helpers that any node may use:
-``ThrottledLogger`` (rate-limited log lines), ``vec_to_str``
-(compact vector formatting), ``PerfTimer`` (named-stage
-wall-clock profiler, moved here from ``utils.node_utils`` in Phase 2)
-and ``quiet_stderr`` (silences native libraries that print to stderr).
-
-DOES NOT OWN
-------------
-Anything domain-specific: no distance, no CBF, no message construction.
-"""
+"""Rate-limited logging, formatting and lightweight profiling: ``ThrottledLogger``, ``vec_to_str``, ``PerfTimer``,
+``quiet_stderr`` and the one-line CBF / MPC diagnostic formatters. Nothing domain-specific is computed here."""
 
 from __future__ import annotations
 
@@ -156,20 +144,15 @@ def format_velocity_summary(
     ratio: np.ndarray,
     bite: np.ndarray,
 ) -> str:
-    """Format a compact per-joint velocity-saturation summary for one log line.
-
-    MOVED here from ``CBFSafetyFilter._fmt_vel`` in Phase 3; body unchanged, the
-    two diagnostic arrays it used to read off ``self`` are now arguments.
+    """Compact per-joint velocity-saturation summary for one log line.
 
     Args:
         qdot: (n,) measured joint velocities [rad/s].
         ratio: (n,) ``|qdot| / qdot_max`` per joint.
-        bite: (n,) boolean mask — True where the velocity bound tightened that
-            joint's acceleration box this tick.
+        bite: (n,) True where the velocity bound tightened that joint's acceleration box.
 
     Returns:
-        A single line: the worst joint (signed qdot and its ratio), all ratios
-        in joint order, and an n-character bite mask (``X`` = biting).
+        The worst joint (signed q̇ and ratio), all ratios in joint order, and an n-character bite mask (``X``).
     """
     k     = int(np.argmax(ratio))
     rats  = '/'.join(f'{r:.2f}' for r in ratio)
@@ -181,13 +164,7 @@ def format_velocity_summary(
 # ── CBF episode diagnostic ───────────────────────────────────────────────────
 
 def _zone_field(con, i: int, w_task, n_rot: int) -> str:
-    """The ``zone=``/``nrot=`` fields, or the empty string when the ladder is off.
-
-    Empty rather than a placeholder: a log line that changes WIDTH when a flag
-    is toggled is easier to grep than one whose meaning changes silently, and
-    every downstream parser in scripts/ splits on ``key=`` rather than on
-    position for exactly this reason.
-    """
+    """The ``zone=``/``nrot=`` fields, or '' when the ladder is off (the parsers in scripts/ split on ``key=``)."""
     k0r = getattr(con, 'k0_row', None)
     if k0r is None or w_task is None:
         return ''
@@ -205,29 +182,14 @@ def _zone_field(con, i: int, w_task, n_rot: int) -> str:
 
 
 def _iso_num(x) -> str:
-    """A finite ISO quantity to 3 decimals, or ``inf`` — never ``inf.000``.
-
-    ``vcap`` is legitimately infinite (no SSM cap in force), and ``%.3f`` on an
-    infinity prints ``inf`` on some platforms and a huge number on others. One
-    spelling, so a log parser has one case to handle.
-    """
+    """A finite ISO quantity to 3 decimals, or ``inf`` (one spelling for log parsers)."""
     x = float(x)
     return 'inf' if x == float('inf') else f'{x:.3f}'
 
 
 def _gov_field(gov) -> str:
-    """The ``gov=`` field, or the empty string when the state governor is off.
-
-    ``gov=<w>/<binding>:<margin>`` — the weight the task was multiplied by, the
-    term that set it, and that term's raw margin in its own unit (rad/s for
-    ``vel``, dimensionless for ``sing``, metres for ``sc``). ``-`` as the
-    binding term means every margin was full, which is the normal case and the
-    one that must be visible at a glance so a suspicious ``task=`` can be
-    attributed to the zone ladder rather than to this.
-
-    Empty when the governor is disabled, matching :func:`_zone_field`: a line
-    that changes WIDTH with a flag is greppable, one whose meaning changes
-    silently is not.
+    """The ``gov=<w>/<binding>:<margin>`` field (task weight, the term that set it, its raw margin: rad/s for ``vel``,
+    dimensionless for ``sing``, metres for ``sc``; ``-`` = every margin full), or '' when the governor is off.
     """
     if gov is None:
         return ''
@@ -241,119 +203,25 @@ def format_cbf_diag(*, now, con, rows, caps, h_qp, qdot, qdot_cbf,
                     vel_ratio, vel_bite, slew_bite, cap_age,
                     w_task=None, iso_v_closing=0.0, iso_stop=0.0,
                     gov=None) -> str:
-    """One compact, CSV-like line describing the whole constraint episode.
+    """One compact line describing the whole constraint episode (formatting only, behind the caller's throttle).
 
-    Field guide, in the order they appear. Units in brackets.
-
-    ``n_c``      rows in the QP — every control point inside the horizon, most
-                 of them non-binding.
-    ``n_act``    rows actually VIOLATED (h̄ < 0). More than one is simultaneous
-                 multi-CP activation, expected on an angled approach.
-    ``d_min``    [m] closest OBSTACLE surface gap. NOT ``min(h_bar) + d_safe``:
-                 ``h_bar`` mixes metres (obstacle, self-collision) with radians
-                 (joint limits) and m/rad (singularity), so its argmin is not a
-                 distance at all.
-    ``link``     which row labels this line — the argmin of ``h_bar``, for
-                 LABELLING only. Every row is in the QP regardless.
-    ``hdot``     [m/s] approach rate ``aᵀq̇`` of that row, filtered, with the raw
-                 value in brackets. Filtered ≠ raw is the ``k1`` smoothing
-                 working; filtered == raw to three decimals for many ticks in a
-                 row means q̇ is FROZEN, which is how two hardware aborts were
-                 finally diagnosed.
-    ``h_qp``     [m/s²] that row's bound. More positive ⇒ looser. Negative means
-                 the row is demanding positive ``aᵀq̈``, i.e. retreat.
-    ``hhold``    [m] largest barrier RECOVERY the asymmetric smoothing held back.
-    ``vobs``     [m/s] fastest approaching obstacle this rebuild, over ALL
-                 rows — not this row's. Use ``vel[...]`` for that.
-    ``vel[obs/rob/rel]``  [m/s] the three speeds of the row this line is
-                 about, along its normal n̂, all directly comparable:
-
-                 * ``obs`` — the OBSTACLE's closing speed, the same
-                   (conditioned, clamped) number the barrier and the retreat
-                   cap consume. Positive means closing in.
-                 * ``rob`` — the ROBOT's own speed at that control point,
-                   i.e. how fast it is getting away. Positive means
-                   separating. This is the avoidance speed. Identical to
-                   ``hdot``'s raw value, printed here so the three read as
-                   one balance.
-                 * ``rel`` — their difference ``rob − obs``, which is ḣ, the
-                   rate the gap is ACTUALLY changing. Positive means the gap
-                   is opening. This is the number that says whether the robot
-                   is winning: ``rel`` ≥ 0 with a positive gap means the
-                   situation is under control however alarming ``obs`` looks.
-
-                 The fastest separation over all control points is the first
-                 number of ``retreat``, so a jerk on a point OTHER than the
-                 one labelling the line shows up there.
-    ``dnorm``    [rad/s²] ‖q̈_safe − q̈_nom‖ — how hard the QP bends the nominal.
-    ``s[...]``   the six per-family slacks. One exploding while the others stay
-                 small is exactly what a shared slack used to hide. ``s[cap]``
-                 > 0 is NORMAL: the barrier is overruling the retreat cap.
-    ``d_sc``     [m] closest self-collision capsule gap.
-    ``sigma``    [m/rad] σ_min of the EE Jacobian — the singularity barrier's
-                 argument.
-    ``capage``   [s] SENSING age of the distance frame, ``now − header.stamp``.
-                 The real perception latency, not the transport age the
-                 staleness check uses.
-    ``vapp``     [m/s] largest closing speed the velocity feedforward USED (0
-                 while a track is under its minimum frame count, or flag off).
-    ``hbrake``   [m] largest braking-distance tightening applied. 0 with the
-                 flag off — this is the field that makes that flag visible.
-    ``outr``     Phase-2 outrun test: largest closing/outrunnable ratio this
-                 rebuild (> 1 = some point cannot outrun its obstacle along
-                 n̂) / largest lateral blend weight actually applied.
-    ``zone``     which rung of the gap ladder this row is on, the scheduled
-                 gains it is being driven with, and how much of the TASK
-                 survives — ``zone=active k=25.0/10.5 task=1.00``. Only
-                 present when ``enable_zone_ladder`` is on.
-
-                 The rung name is the argmax of the blend weights and is a
-                 LABEL: every actual decision uses the blended gains printed
-                 next to it, so seeing ``active`` with k = 18.5/8.75 is not a
-                 contradiction, it is the notice/active transition band.
-
-                 ``task`` is the fraction of the commander's q̈_nom that
-                 survived. 1.00 is normal, 0.50 is the priority rung giving
-                 way, 0.00 is the hold rung: the trajectory is suspended and
-                 the nominal has become a braking command, while every barrier
-                 row keeps full authority. It falls instantly and climbs over
-                 ``zone_resume_s``, so a value between 0 and 1 with the gap
-                 already clear is the RESUME ramp, not a fault.
-
-    ``nrot``     count of residual frames discarded because n̂ rotated further
-                 than ``obstacle_velocity_normal_rot_max`` between them, i.e.
-                 the nearest obstacle point hopped to another surface patch and
-                 ``aᵀq̇ − ḋ`` stopped being an obstacle velocity. CUMULATIVE
-                 since the node started. A number that climbs steadily while a
-                 STATIC obstacle is in view is the guard doing its job; one
-                 that never moves means the fabricated closing speed on a
-                 static obstacle comes from somewhere else and the hypothesis
-                 behind the guard is wrong.
-
-    ``hlat``     [m] largest latency-compensation tightening (prediction +
-                 propagated position uncertainty). 0 with the flag off.
-    ``w=[..]``   per-OBSTACLE-row slack weight. 1.00 = relaxes as it does with
-                 the weighting off; ``w_max`` = treated as maximally critical.
-    ``wq=[..]``  per-JOINT-LIMIT-row weight, LABELLED by row because which
-                 joints are present changes tick to tick. Watch this when
-                 ``vbite`` shows a joint stuck on its braking curve: ``-`` means
-                 the row was never emitted and the hard box is acting alone,
-                 which is the case that dumps everything into ``dq_ort``.
-    ``retreat``  [m/s] fastest separation rate / tightest cap applied to it.
-    ``vlink``    [m/s] fastest capped control point / tightest cap. A cap well
-                 under ``link_speed_max`` is the GEOMETRIC term biting.
-    ``dq_rad``/``dq_ort``  split of ``q̈_safe − q̈_nom`` along / ⊥ the labelled
-                 row. Large ``dq_ort`` means the correction is leaking into
-                 UNconstrained joints — the "throws itself backward" signature.
-    ``cart_rad`` [m/s²] Cartesian accel change along n̂ at that control point.
-    ``qdd_cmd_rad``/``qdd_real_rad``/``trk_err``  commanded vs realised, and the
-                 joint-space tracking error. ``qdd_real ≪ qdd_cmd`` while
-                 pushing away ⇒ the command is not being executed.
-    ``slew``     which joints sit on the accel-continuity edge.
-    ``worst``/``vrat``/``vbite``  per-joint velocity saturation summary.
-
-    Every argument is already computed by the caller; this only formats. Runs
-    behind the caller's throttle, so its cost is amortised to nothing.
+    ``n_c`` rows in the QP / ``n_act`` rows VIOLATED (h̄ < 0) / ``d_min`` [m] closest OBSTACLE gap (not from h_bar,
+    which mixes units) / ``link`` the argmin of h_bar, a label only.
+    ``hdot`` [m/s] aᵀq̇ of that row, filtered (raw in brackets; equal for many ticks = a frozen q̇). ``h_qp`` [m/s²] its
+    bound (negative = demanding retreat). ``hhold`` [m] recovery held back by the barrier smoothing.
+    ``vobs`` [m/s] fastest approaching obstacle over ALL rows (``vobs_cp`` which one). ``vel[obs/rob/rel]`` [m/s] along
+    this row's n̂: obstacle closing speed (as fed to the barrier), the robot's own separation speed, and their
+    difference ḣ (rel ≥ 0 with a positive gap = under control).
+    ``dnorm`` [rad/s²] ‖q̈_safe − q̈_nom‖. ``s[...]`` per-family slacks (``s[cap]`` > 0 is normal: the barrier overrules
+    the retreat cap). ``d_sc`` closest self-collision gap, ``sigma`` σ_min of the EE Jacobian.
+    ``capage`` [s] sensing age of the distance frame. ``vapp`` / ``hbrake`` velocity feedforward terms, ``outr``
+    outrun ratio / lateral blend weight, ``zone`` rung, scheduled gains and surviving task fraction (``task`` climbs
+    over zone_resume_s after the gap clears), ``nrot`` cumulative rotation-guard rejections, ``hlat`` latency
+    tightening, ``w`` / ``wq`` slack weights of obstacle / joint-limit rows (``-`` = row not emitted).
+    ``retreat`` / ``vlink`` [m/s] fastest separation / point speed vs its tightest cap. ``dq_rad`` / ``dq_ort`` the
+    correction along / across the labelled row (large dq_ort = leaking into unconstrained joints). ``cart_rad``,
+    ``qdd_cmd_rad`` / ``qdd_real_rad`` / ``trk_err`` commanded vs realised. ``slew`` joints on the slew edge,
+    ``worst`` / ``vrat`` / ``vbite`` velocity saturation.
     """
     from franka_experiments.utils.cbf_state_rows import (
         G_CAP, G_OBS, G_PRED, G_QLIM, G_SC, G_SING, G_SPD)
@@ -392,13 +260,8 @@ def format_cbf_diag(*, now, con, rows, caps, h_qp, qdot, qdot_cbf,
         f'link={link_i} hdot={float(a_i @ qdot_cbf):+.3f}'
         f'(raw{float(a_i @ qdot):+.3f}) h_qp={float(h_qp[i]):+.3f} '
         f'hhold={rows.diag_h_hold:.4f} vobs={rows.diag_v_obs:+.3f} '
-        # WHICH control point reported that maximum. vobs is a max over ALL
-        # rows and vel[obs/...] below belongs to the row holding d_min, so with
-        # two obstacles in the scene the two fields legitimately disagree — and
-        # a line reading `vobs=+1.850 vel[obs/...]=+0.067/...` with no way to
-        # tell which row the 1.850 came from is unreadable. Kept as its own
-        # key rather than appended to vobs= so a parser doing float() on the
-        # value still works. '-' when no row reported an approach.
+        # Which control point reported the vobs maximum (vel[...] belongs to the d_min row); its own key so float()
+        # parsers keep working. '-' when no row reported an approach.
         f'vobs_cp={getattr(rows, "diag_v_obs_link", "") or "-"} '
         # Cumulative count of control points whose closing-speed state was
         # discarded because their nearest obstacle changed identity. Outside
@@ -413,13 +276,8 @@ def format_cbf_diag(*, now, con, rows, caps, h_qp, qdot, qdot_cbf,
         f'd_sc={con.d_sc_min:.3f} sigma={rows.diag_sigma:.3f} '
         f'capage={cap_age:.3f} '
         f'vapp={rows.diag_vapp:.3f} hbrake={rows.diag_hbrake:.4f} '
-        # Phase-3 / evasion terms. hunc is the barrier tightening bought by
-        # the tracker's admitted uncertainty; esc is the largest evasion
-        # urgency in [0, 1], where 1.0 means the acceleration box says this
-        # closing rate CANNOT be nulled before the gap reaches zero. Both
-        # read 0.0000/0.00 with their flags off, which is the whole point:
-        # the line says whether a term is doing anything without needing the
-        # config open next to it.
+        # hunc: tightening from the tracker's admitted uncertainty; esc: largest evasion urgency in [0, 1] (1.0 = the
+        # closing rate cannot be nulled before contact). 0 with their flags off.
         f'hunc={getattr(rows, "diag_hunc", 0.0):.4f} '
         f'esc={getattr(rows, "diag_esc_w", 0.0):.2f} '
         f'outr={getattr(rows, "diag_outrun_r", 0.0):.2f}/{getattr(rows, "diag_outrun_w", 0.0):.2f} '
@@ -442,18 +300,8 @@ def format_cbf_diag(*, now, con, rows, caps, h_qp, qdot, qdot_cbf,
         # how many rows. +0.000/0 with the flag off.
         f'vhd={getattr(rows, "diag_vobs_hdot", 0.0):+.3f}/'
         f'{int(getattr(rows, "diag_vobs_hdot_n", 0))} '
-        # ── ISO 10218 layer (roadmap Step 10) ──────────────────────────────
-        # sp     [m]   separation distance the worst control point NEEDS at the
-        #              speed it is actually travelling (ISO 10218-2:2025 Annex
-        #              L). Read it against d_min on the same line: sp > d_min
-        #              is the bound being crossed.
-        # vcap   [m/s] tightest SSM speed cap over the control points. inf with
-        #              iso_ssm_speed_rows off, which is how the line says the
-        #              ISO rows are not driving anything.
-        # vcls   [m/s] fastest closing speed of any control point. vcls > vcap
-        #              is what iso_safety_monitor trips on.
-        # isostop      1 while the monitor has a NON-SAFETY-RATED stop latched.
-        # All four read 0.000/inf/0.000/0 with the ISO flags off.
+        # ISO layer: sp [m] separation the worst control point needs (sp > d_min = bound crossed), vcap [m/s] tightest
+        # SSM cap (inf with the rows off), vcls [m/s] fastest closing speed (vcls > vcap trips the monitor), isostop.
         f'sp={_iso_num(getattr(rows, "diag_ssm_sp", 0.0))} '
         f'vcap={_iso_num(getattr(rows, "diag_ssm_cap", float("inf")))} '
         f'vcls={_iso_num(iso_v_closing)} '

@@ -22,6 +22,8 @@ scripts/arm_forecast.py trains the model and evaluates all this on tracker repla
 
 A model trained with the body (6/12/2026) also reads the rest of the person: head, hips, knees and ankles as the
 tracker publishes them (BODY_POINTS, NaN where not seen), at BODY_LAG_S before the arm's state (body_features).
+A model trained with the robot (7/12/2026) also reads where the robot is relative to the hand at the state's capture
+(robot_features): how the person moves near it.
 """
 from __future__ import annotations
 
@@ -50,6 +52,10 @@ BODY_TOLERANCE_S = 0.04                # a body sample counts for an instant if 
 BODY_SCALE = 0.5                       # [m]
 N_BODY = len(BODY_LAG_S) * len(BODY_POINTS) * 4
 _OWN_FIRST_RIGHT = [0, 2, 1, 4, 3, 6, 5]   # (head, right hip, left hip, ...): the arm's own side first
+
+# The robot (7/12/2026): its control points (the MPC's, the TCP last) at the arm state's capture
+ROBOT_SCALE = 0.5                      # [m]
+N_ROBOT = 11
 
 
 def kin_features(p, v, v_past, past_ok, valid, xp=np):
@@ -145,6 +151,19 @@ def body_features(points, shoulder, shoulder_ok, mirror):
     seen = np.isfinite(points).all(-1) & bool(shoulder_ok)
     relative = np.where(seen[..., None], (points - shoulder) / BODY_SCALE, 0.0)
     return np.concatenate((relative, seen[..., None].astype(float)), axis=-1).ravel()
+
+
+def robot_features(points, radii, tcp_velocity, hand, hand_ok):
+    """The model's robot input (N_ROBOT,) of one arm, everything in the arm's frame (a left arm mirrored):
+    the control point nearest the hand's surface − the hand, that surface distance, the TCP's velocity, TCP − hand
+    [/ROBOT_SCALE], and 1 (known); all zero with the hand unknown. points (P, 3), radii (P,): the TCP last."""
+    if not hand_ok:
+        return np.zeros(N_ROBOT)
+    points, hand = np.asarray(points, float), np.asarray(hand, float)
+    distance = np.linalg.norm(points - hand, axis=1) - radii
+    j = int(distance.argmin())
+    return np.concatenate(((points[j] - hand) / ROBOT_SCALE, [distance[j] / ROBOT_SCALE],
+                           np.asarray(tcp_velocity, float) / ROBOT_SCALE, (points[-1] - hand) / ROBOT_SCALE, [1.0]))
 
 
 def mode_profiles(n_modes):
@@ -265,15 +284,19 @@ class ArmForecastModel:
             self.kin = bool(data['kin']) if 'kin' in data.files else False
             # 'profiles': mode_profiles × current velocity | 'state': state_anchors (5/12/2026)
             self.anchors = str(data['anchors']) if 'anchors' in data.files else 'profiles'
-            self.body = bool(data['body']) if 'body' in data.files else False   # body_features appended
+            self.robot = bool(data['robot']) if 'robot' in data.files else False   # robot_features appended
+            self.body = bool(data['body']) if 'body' in data.files else False   # body_features after them
             self.n_modes = int(data['n_modes'])
             self.layers = [(data[f'weight{i}'], data[f'bias{i}']) for i in range(int(data['n_layers']))]
             self.profiles = data['profiles'][:, :, None, None]
 
-    def __call__(self, stamps, positions, velocities, valid, body=None):
+    def __call__(self, stamps, positions, velocities, valid, body=None, robot=None):
         """displacement (K, 1 + T, 4, 3) with the zeros of τ = 0 first, probabilities (K,). body: body_features
-        of the arm (a model with the body and none given: nothing of the body seen)."""
+        of the arm (a model with the body and none given: nothing of the body seen); robot: robot_features (none
+        given: not known)."""
         x = arm_features(stamps, positions, velocities, valid, self.lags, self.kin)
+        if self.robot:
+            x = np.concatenate((x, np.zeros(N_ROBOT) if robot is None else robot))
         if self.body:
             x = np.concatenate((x, np.zeros(N_BODY) if body is None else body))
         output = mlp_forward(self.layers, x)
@@ -433,9 +456,11 @@ class ArmForecaster:
                     points[k] = self.body_history[i][1]
         return body_features(points, shoulder, shoulder_ok, mirror=self.flip[1] < 0)
 
-    def update(self, stamp, positions, velocities, valid, measured):
+    def update(self, stamp, positions, velocities, valid, measured, robot=None):
         """A new state of the arm, (4, 3), (4, 3), (4,), (4,). Only measured keypoints score the
-        margin: one the filter just predicts would agree with a constant-velocity forecast."""
+        margin: one the filter just predicts would agree with a constant-velocity forecast. robot: (control points
+        (P, 3), radii (P,), TCP velocity (3,)) in the base frame at the state's capture, for a model that reads it
+        (MpcHumans.robot_at; None: not known)."""
         positions, velocities = np.nan_to_num(positions), np.nan_to_num(velocities)
         if self.history and stamp <= self.history[-1][0]:     # the stamps went back: a bag looped
             self.history.clear()
@@ -449,10 +474,14 @@ class ArmForecaster:
         self.valid = valid
         if self.model is not None:
             history = (np.stack(frames) for frames in zip(*self.history))
+            extra = {}
             if getattr(self.model, 'body', False):
-                displacement, probabilities = self.model(*history, body=self.body_input(stamp, positions[0], valid[0]))
-            else:
-                displacement, probabilities = self.model(*history)
+                extra['body'] = self.body_input(stamp, positions[0], valid[0])
+            if getattr(self.model, 'robot', False) and robot is not None:
+                points, radii, tcp_velocity = robot
+                extra['robot'] = robot_features(points * self.flip, radii, tcp_velocity * self.flip,
+                                                positions[3] * self.flip, valid[3])
+            displacement, probabilities = self.model(*history, **extra)
             kept = np.arange(self.n_modes) if self.stable_order else np.argsort(-probabilities)[:self.n_modes]
             self.modes = kept
             self.raw_probabilities = probabilities[kept] / probabilities[kept].sum()
