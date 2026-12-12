@@ -1,20 +1,21 @@
 # Gripper camera (D405, eye-in-hand): fr3_link8 -> d405_color_optical_frame.
 #
-# From an AprilTag (36h11, 12.35 cm) seen by both cameras, 14/10/2026 lab: fr3_link8 by forward kinematics
-# of the Desk joint angles, the tag in the base from the main camera (camera_extrinsics.yaml), the D405 from
-# the tag (median of 30 frames). The previous self-calibration from the hand was 12.4 cm / 6 deg off (camera
-# on the mirrored side of the flange). Depends on camera_extrinsics.yaml: re-calibrate if either changes.
-
+# 11/12/2026 (the user: "the camera is on the other side of the flange"; asked to put this on the real robot): the hand-eye calibration of
+# 15/9/2026 (camera_EE_extrinsic.yaml, 27 robot poses, eye-in-hand, independent of the D455). The two calibrations from the hand (29/9,
+# 5/10) give the same side and turn; the AprilTag one of 14/10 (one pose, joints read by hand from Desk, second check never done; kept
+# in d405_extrinsics_14-10_vecchia.yaml) had the same position on the OPPOSITE face of the hand. Geometry: 6.0 cm from the flange axis on
+# the hand's broad face, centred, the lens ~3 mm under the hand body's lower edge (6.1 cm under the flange; +-1 cm not fixed by the data).
+# TO CHECK IN THE LAB: the AprilTag seen by the D405 in two robot poses, before relying on it.
 parent_frame: fr3_link8
 child_frame: d405_color_optical_frame
 
 translation:
-  x: -0.0484
-  y: 0.0356
-  z: 0.0734
+  x: 0.034203
+  y: -0.049547
+  z: 0.061205
 
 rotation:
-  x: 0.00649
-  y: 0.00164
-  z: 0.39503
-  w: 0.91864
+  x: 0.000446
+  y: -0.003273
+  z: 0.370363
+  w: 0.928881

@@ -1,0 +1,10 @@
+# 11/12/2026 (the user: "the camera is not on that side, it is on the other side of the flange"): the TWIN's D405 mount (simula.py sets
+# FR3_D405_EXTRINSICS to this file; GRASP_SIM_D405_OLD_SIDE=1: d405_extrinsics.yaml). Values: the hand-eye calibration of 15/9/2026
+# (camera_EE_extrinsic.yaml, 27 robot poses, eye-in-hand, independent of the D455). The two calibrations from the hand (29/9, 5/10) give
+# the same side and the same turn (43 deg); only the AprilTag one of 14/10 (d405_extrinsics.yaml: ONE pose, joints read by hand from
+# Desk, its second check never done) is on the opposite side, with nearly the same turn (47 deg): its position is the odd one out.
+# The real robot's file is unchanged: to be checked in the lab with the tag (two poses) before use.
+parent_frame: fr3_link8
+child_frame: d405_color_optical_frame
+translation: {x: 0.034203, y: -0.049547, z: 0.061205}
+rotation: {x: 0.000446, y: -0.003273, z: 0.370363, w: 0.928881}

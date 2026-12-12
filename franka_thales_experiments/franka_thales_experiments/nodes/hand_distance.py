@@ -71,9 +71,13 @@ class HandoverDistanceEstimator(Node):
     in the tracker's frame thread, computes the gripper from the newest joints and then the distance and the observer, with the
     same code. Same node name, parameters (hand_tracking.yaml, section hand_distance) and topics."""
 
-    def __init__(self, stage_clock=None):
+    def __init__(self, stage_clock=None, host=None):
         super().__init__('hand_distance')
         self.stage_clock = stage_clock
+        # 10/12/2026 twin lockstep (grasp_sim/lockstep_site/lockstep.py): the newest joints from a subscription of the spun host node
+        # (its callbacks run at the tick), not taken from an unspun node's DDS queue (which one is newest depends on the PC)
+        self._ls_host = host if os.environ.get('GRASP_SIM_LOCKSTEP', '0') == '1' else None
+        self._ls_latest = {}
         param = lambda name: self.declare_parameter(  # config/hand_tracking.yaml, passed by the launch
             name, descriptor=ParameterDescriptor(dynamic_typing=True)).value
         self.declare_parameter('robot_config_path', os.path.join(
@@ -154,12 +158,19 @@ class HandoverDistanceEstimator(Node):
             self.joint_subs['fallback'] = self.reader.create_subscription(
                 JointState, fallback, lambda msg: None, newest)
 
+        if self._ls_host is not None:
+            for key, topic in (('primary', primary), ('fallback', fallback)):
+                if key == 'fallback':   # the twin publishes both streams every step: the primary is never late
+                    continue
+                self._ls_host.create_subscription(JointState, topic, lambda m, k=key: self._ls_latest.__setitem__(k, m), 10)
         self.ee_publisher = self.create_publisher(EndEffectorState, '/handover/end_effector_state', 10)
         if self.stage_clock is None:
             self.create_timer(0.01, self.update_gripper)
 
     def _take(self, key):
         """Newest message waiting in a subscription queue, or None."""
+        if self._ls_host is not None:
+            return self._ls_latest.pop(key, None)
         sub, msg = self.joint_subs.get(key), None
         if sub is None:
             return None

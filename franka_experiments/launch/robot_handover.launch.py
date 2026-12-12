@@ -5,9 +5,8 @@ Startup order
   1. franka bringup (rt_torque_controller config: accel_topic = /NS_1/qddot_nom, NO CBF), D455 + D405,
      alias fr3_link0 -> base; after 2 s the perception pipeline (parameters: config/hand_tracking.yaml)
   2. controller_manager up -> qddot_to_torque, rt_torque_controller spawner, gripper_controller
-     (use_gripper / grasp_executor), RT thread pinning (rt_pin_cpu)
-  3. rt_torque_controller active -> handover commander (follow_hand false: hold / test offset),
-     or the grasp cycle with grasp_executor:=true
+     (use_gripper), RT thread pinning (rt_pin_cpu)
+  3. rt_torque_controller active -> handover commander (follow_hand false: hold / test offset)
 """
 
 import os
@@ -65,26 +64,6 @@ def _include(package, launch_file, context, arguments):
         launch_arguments=arguments.items())
 
 
-def _grasp_script(p, role):
-    """grasp_method:=base: scripts/handover_grasp.py; improved: the pose node / executor of handover_grasp_prior.py /
-    handover_grasp_wait.py (simulation 31/10 - 1/11, config/grasp_improved.yaml); rl: the pose node of handover_grasp_rl.py
-    (policy trained in simulation, 1/11), the same executor and parameters."""
-    if p('grasp_method') == 'improved':
-        return 'handover_grasp_prior.py' if role == 'pose' else 'handover_grasp_wait.py'
-    if p('grasp_method') == 'rl':
-        return 'handover_grasp_rl.py' if role == 'pose' else 'handover_grasp_wait.py'
-    if p('grasp_method') == 'hybrid':  # the policy's grasps first, the geometric ones when none passes the node's checks
-        return 'handover_grasp_hybrid.py' if role == 'pose' else 'handover_grasp_wait.py'
-    return 'handover_grasp.py'
-
-
-def _grasp_params(p):
-    if p('grasp_method') not in ('improved', 'rl', 'hybrid'):
-        return []
-    from ament_index_python.packages import get_package_share_directory
-    return ['--params-file', f"{get_package_share_directory('franka_experiments')}/config/grasp_improved.yaml"]
-
-
 def _launch_setup(context):
     def p(key):
         return LaunchConfiguration(key).perform(context)
@@ -93,10 +72,8 @@ def _launch_setup(context):
     cm = resolve_controller_manager_name(ns)
     use_fake = _as_bool(p('use_fake_hardware'))
     timeout_s = p('timeout_s')
-    # grasp cycle (take / release / home) instead of palm following; needs the gripper
-    grasp_executor = _as_bool(p('grasp_executor'))
-    # Franka hand + gripper_controller (open / close service) also without the grasp cycle
-    use_gripper = grasp_executor or _as_bool(p('use_gripper'))
+    # Franka hand + gripper_controller (open / close service)
+    use_gripper = _as_bool(p('use_gripper'))
 
     # ------------------------------------------------------------ robot and cameras
     # NO CBF in handover mode: qddot_to_torque and the rt_torque_controller watchdog use the same
@@ -148,12 +125,6 @@ def _launch_setup(context):
         # object tracking -> /handover/hand_object (needs Hands23)
         pipeline_node('grasp', {'object_detector': p('object_detector')}, yaml=False,
                       condition=IfCondition(LaunchConfiguration('start_grasp'))),
-        # grasp pose -> /handover/grasp_pose (HGGD on the main camera and on the D405)
-        ExecuteProcess(cmd=['python3', SCRIPTS + _grasp_script(p, 'pose'), 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=false', *_grasp_params(p),
-                            *os.environ.get('POSE_ARGS', '').split()],   # 8/12: lab settings (config/grasp_lab_8dic.sh), default none
-                       output='screen', additional_env=PERCEPTION_ENV,
-                       condition=IfCondition(LaunchConfiguration('start_grasp_pose'))),
 
         # visualisation and logging
         pipeline_node('hand_visualizer', yaml=False, condition=IfCondition(LaunchConfiguration('start_rviz'))),
@@ -197,10 +168,9 @@ def _launch_setup(context):
     # the Python class inherits the Pentagon commander, so the ROS node is renamed here
     handover_commander = ExecuteProcess(
         name='handover_qddot_commander_process', output='screen',
-        cmd=['python3', SCRIPTS + (_grasp_script(p, 'executor') if grasp_executor else 'handover_qddot_commander.py'),
-             '--ros-args', '-r', '__node:=handover_qddot_commander', *(_grasp_params(p) if grasp_executor else []),
-             '-p', f'gripper_service:={"/" + ns if ns else ""}/gripper_controller/set_gripper',
-             *(os.environ.get('EXEC_ARGS', '').split() if grasp_executor else [])],   # 8/12: lab settings of the executor
+        cmd=['python3', SCRIPTS + 'handover_qddot_commander.py',
+             '--ros-args', '-r', '__node:=handover_qddot_commander',
+             '-p', f'gripper_service:={"/" + ns if ns else ""}/gripper_controller/set_gripper'],
         additional_env=PERCEPTION_ENV)
 
     # ------------------------------------------------------------ startup gates
@@ -250,14 +220,8 @@ def generate_launch_description():
             # D405 on the gripper as second view of the hand
             DeclareLaunchArgument('gripper_camera', default_value='true'),
             DeclareLaunchArgument('start_grasp', default_value='false'),
-            DeclareLaunchArgument('start_grasp_pose', default_value='false'),
             # object detector of the grasp node: hands23 (default) | yolo (light network, utils/yolo_hands.py)
             DeclareLaunchArgument('object_detector', default_value='hands23'),
-            # grasp pose node and grasp executor: base (handover_grasp.py) | improved (handover_grasp_prior.py /
-            # handover_grasp_wait.py with config/grasp_improved.yaml) | rl (handover_grasp_rl.py, the same executor) | hybrid
-            # (handover_grasp_hybrid.py: policy first, geometric fallback)
-            DeclareLaunchArgument('grasp_method', default_value='base'),
-            DeclareLaunchArgument('grasp_executor', default_value='false'),
             # Franka hand + gripper_controller (open / close) without the grasp cycle
             DeclareLaunchArgument('use_gripper', default_value='false'),
             OpaqueFunction(function=_launch_setup),

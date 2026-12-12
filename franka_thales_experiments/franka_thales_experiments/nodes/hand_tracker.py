@@ -982,7 +982,7 @@ class HandStagesOnly(Node):
             t = yaml.safe_load(file)['translation']
         self.camera_translation = np.array([t['x'], t['y'], t['z']], float)
         from franka_thales_experiments.nodes.hand_distance import HandoverDistanceEstimator
-        self.distance_stage = HandoverDistanceEstimator(stage_clock=self.get_clock())
+        self.distance_stage = HandoverDistanceEstimator(stage_clock=self.get_clock(), host=self)
         self.state_stage = HandStateStage(self, next_stage=self.distance_stage)
         self.kalman_stage = KalmanStage(self, next_stage=self.state_stage)
         self.create_subscription(HandTrackingRaw, raw_topic, self.kalman_stage.callback, 10)

@@ -34,7 +34,13 @@ def align_flip(R_ref, R):
 
 
 class GraspCommit:
-    def __init__(self, n_commit=5, window_s=1.0, agree_deg=20.0, agree_m=0.03, alpha=0.1, keep_s=3.0, n_switch=15, hold_s=0.0):
+    def __init__(self, n_commit=5, window_s=1.0, agree_deg=20.0, agree_m=0.03, alpha=0.1, keep_s=3.0, n_switch=15, hold_s=0.0,
+                 abs_pad=False, abs_pad_s=0.5):
+        # 12/12/2026 (twin RF: 8 of the 11 time-outs had ONE rules decision and 2-7 'grasp switch'; the pads of the switches 1-5 cm apart
+        # with the same heading: the commit keeps the pad as an offset from the D455 palm, 2-4 cm of noise, while the rules' grasps follow
+        # the object): abs_pad: the committed grasp changes only with its heading; its pad is the median of the last abs_pad_s of the
+        # poses with that heading, in the base frame (the grasp node already moves them with the object); without poses, palm + offset
+        self.abs_pad, self.abs_pad_s, self.pads = abs_pad, abs_pad_s, []
         # 25/11 lab (112137, the user: "it looked for a grasp for 40 s though the grasps on the image were there and similar"): the grasp
         # node gives ~55 poses/s now (30 on 8/11) from several families (tilt 0-45 deg, headings 20-50 deg apart); 15 of another family
         # took 0.27 s and the committed grasp switched 39 times in 67 s, the wrist restarting its turn each time, never descending.
@@ -47,9 +53,10 @@ class GraspCommit:
 
     def reset(self):
         self.buf, self.R, self.rel, self.t, self.t_commit, self.keep_t = [], None, None, -1e9, None, -1e9
+        self.pads = []
 
     def _agree(self, a, b):
-        return heading_err(a[1], b[1]) <= self.agree and float(np.linalg.norm(a[2] - b[2])) <= self.agree_m
+        return heading_err(a[1], b[1]) <= self.agree and (self.abs_pad or float(np.linalg.norm(a[2] - b[2])) <= self.agree_m)
 
     def _agreeing(self, xs, g):
         """The poses of xs that agree with g (heading and pad), in one numpy call."""
@@ -57,12 +64,14 @@ class GraspCommit:
             return []
         h = heading_errs(np.array([x[1] for x in xs]), g[1][None])[:, 0]
         d = np.linalg.norm(np.array([x[2] for x in xs]) - g[2], axis=1)
-        return [x for x, ok in zip(xs, (h <= self.agree) & (d <= self.agree_m)) if ok]
+        return [x for x, ok in zip(xs, (h <= self.agree) & ((d <= self.agree_m) | self.abs_pad)) if ok]   # 12/12 abs_pad: heading only
 
     def add(self, t, p, R, palm):
         """A grasp (pad point p, orientation R, base frame) with the palm of the moment. Returns 'commit', 'switch', 'keep' or None."""
         g = (t, np.asarray(R, float), np.asarray(p, float) - np.asarray(palm, float))
         self.buf = [x for x in self.buf if t - x[0] <= self.win] + [g]
+        if self.abs_pad and self.R is not None and self._agree((0, self.R, self.rel), g):
+            self.pads = [x for x in self.pads if t - x[0] <= self.abs_pad_s] + [(t, np.asarray(p, float))]
         if self.R is not None and self._agree((0, self.R, self.rel), g):
             Rg = align_flip(self.R, g[1])
             self.R = (Rotation.from_matrix(self.R) * Rotation.from_rotvec(self.alpha * Rotation.from_matrix(self.R.T @ Rg).as_rotvec())).as_matrix()
@@ -94,6 +103,10 @@ class GraspCommit:
         if self.R is None or now - self.t > self.keep_s:
             self.R = None
             return None
+        if self.abs_pad:
+            ps = [x[1] for x in self.pads if now - x[0] <= self.abs_pad_s]
+            if len(ps) >= 3:
+                return np.median(np.array(ps), axis=0), self.R
         return np.asarray(palm, float) + self.rel, self.R
 
 

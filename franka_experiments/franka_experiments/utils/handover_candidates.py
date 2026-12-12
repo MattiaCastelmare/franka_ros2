@@ -25,7 +25,7 @@ EDGE_CLEAR = float(os.environ.get('EDGE_CLEAR', 0.01))
 PREGRASP_M = 0.12
 _GRIPPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fr3_gripper_points.npy')
 GRIPPER_PTS = np.load(_GRIPPER) if os.path.exists(_GRIPPER) else None   # env2.GRIPPER_PTS: fingers + body, TCP frame
-BONE_R = 0.009   # grasp_pose_hggd.BONE_R: the radius of a finger bone
+BONE_R = 0.009   # grasp_pose_base.BONE_R: the radius of a finger bone
 BONES_21 = [(0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11), (11, 12), (9, 13),
             (13, 14), (14, 15), (15, 16), (13, 17), (0, 17), (17, 18), (18, 19), (19, 20)]
 
@@ -386,6 +386,80 @@ def h2r_candidates(obs, cv, A, hand, RL, up, acts, which, kinds=None):
 
 
 # ------------------------------------------------------------ temporal choice (7/12/2026, H2R bench methods.OursRL._choose_temporal)
+class StableChoice:
+    """11/12/2026 (the user: "the correct grasp is not always from above; so that the grasps do not jump all the time, take the one
+    that on average stays the same or similar"): the choice goes to the FAMILY of grasps that keeps coming back over the last
+    window_s, whatever its direction, not to the best of each single frame.
+      vote      a candidate's support = the mean over the window's frames of its best neighbour there: score x similarity
+                (turn: gaussian sigma_deg, the gripper's 180 deg symmetry removed; position relative to the palm: sigma_m); a frame
+                without a similar grasp counts 0, so one lucky frame cannot win (mode seeking, as mean shift: Comaniciu & Meer,
+                PAMI 2002, on poses); the frames weigh exp(-age / tau_s); mix = the votes' share against this frame's score (the
+                votes alone took grasps of 0.65 where the frame's best was 0.86: the dumps of 11/12)
+      bonus     a soft preference per candidate (the user's tiers: from the side / from above by the object's shape) added to the
+                score in the votes: a shape read wrong in one frame is averaged out, where the hard caps of tier_rule flipped
+      keep      the family chosen before stays unless another has support > its own + margin, or it is gone for lost_s
+    order(): the candidates' new order, the chosen family first; the scores are not raised."""
+
+    def __init__(self, window_s=1.5, sigma_deg=20.0, sigma_m=0.02, margin=0.2, lost_s=0.5, top=24, max_gap_s=1.0, tau_s=0.6, mix=0.3):
+        self.w, self.sr, self.sm = float(window_s), np.radians(float(sigma_deg)), float(sigma_m)
+        self.margin, self.lost, self.top, self.gap = float(margin), float(lost_s), int(top), float(max_gap_s)
+        self.tau, self.mix = float(tau_s), float(mix)
+        self.hist, self.cur, self.t_seen = [], None, None
+        self.switches = 0
+
+    def _sim(self, Pa, Ra, Pb, Rb):
+        """(n, m) similarity of two sets of grasps."""
+        c1 = np.einsum('nij,mij->nm', Ra, Rb)                                  # trace(Ra^T Rb)
+        c2 = np.einsum('nij,mij->nm', Ra, Rb * np.array([-1.0, -1.0, 1.0]))    # turned 180 deg about the approach: the same grasp
+        ang = np.arccos(np.clip((np.maximum(c1, c2) - 1.0) / 2.0, -1.0, 1.0))
+        d = np.linalg.norm(Pa[:, None] - Pb[None], axis=2)
+        return np.exp(-0.5 * (ang / self.sr) ** 2 - 0.5 * (d / self.sm) ** 2)
+
+    def order(self, score, pw, Rw, palm, t, bonus=None):
+        q = np.asarray(score, np.float64)
+        if not len(q):
+            return np.zeros(0, int)
+        v = q + (0.0 if bonus is None else np.asarray(bonus, np.float64))
+        P, R = np.asarray(pw, np.float64) - np.asarray(palm, np.float64), np.asarray(Rw, np.float64)
+        if self.hist and (t < self.hist[-1][0] or t - self.hist[-1][0] > self.gap):   # another offer: start again
+            self.hist, self.cur, self.t_seen = [], None, None
+        k = np.argsort(-v)[:self.top]
+        self.hist = [h for h in self.hist if t - h[0] <= self.w] + [(t, P[k], R[k], v[k])]
+        sup = np.zeros(len(q))
+        wt = np.exp(-(t - np.array([h[0] for h in self.hist])) / self.tau)   # the recent frames (nearer, better seen) count more
+        for w_, (_, Ph, Rh, vh) in zip(wt, self.hist):
+            sup += w_ * (self._sim(P, R, Ph, Rh) * np.maximum(vh, 0.0)[None]).max(1)
+        sup = self.mix * sup / wt.sum() + (1.0 - self.mix) * v   # the votes and this frame's own score
+        best = int(np.argmax(sup))
+        if self.cur is not None:
+            near = self._sim(P, R, self.cur[0][None], self.cur[1][None])[:, 0] >= 0.5
+            if near.any():
+                i = int(np.flatnonzero(near)[np.argmax(sup[near])])
+                self.t_seen = t
+                if sup[best] <= sup[i] + self.margin:
+                    best = i
+            elif self.t_seen is not None and t - self.t_seen < self.lost:
+                # the family is missing from this frame only: the closest to it, not a jump
+                best = int(np.argmax(self._sim(P, R, self.cur[0][None], self.cur[1][None])[:, 0] * 1e3 + sup * 1e-3))
+                fam = self._sim(P, R, P[best][None], R[best][None])[:, 0] >= 0.5
+                return np.lexsort((-sup, ~fam))
+        new = (P[best], R[best])
+        if self.cur is not None and self._sim(new[0][None], new[1][None], self.cur[0][None], self.cur[1][None])[0, 0] < 0.5:
+            self.switches += 1
+        self.cur, self.t_seen = new, t
+        fam = self._sim(P, R, P[best][None], R[best][None])[:, 0] >= 0.5
+        o = np.lexsort((-sup, ~fam))
+        return np.r_[best, o[o != best]]
+
+    @staticmethod
+    def rescore(score, order):
+        """The published scores in that order: never raised, the later ones capped under the ones before."""
+        q = np.asarray(score, np.float64).copy()
+        c = np.minimum.accumulate(q[order]) - 1e-5 * np.arange(len(order))   # no ties (published as float32)
+        q[order] = c
+        return q
+
+
 class TemporalMemory:
     """The grasp choice over the frames of the approach, as the H2R bench's temporal=1 / lockn / fsafe / fslow (7/12): with the
     30 frames the robot really sees (KUKA lab bags: 60-90 D405 masks in the last 3 s), one noisy frame must not decide.

@@ -4,7 +4,7 @@ the handover commander (no robot, no Gazebo).
 
   bag (D455, bag clock) -> human_hand_tracker -> kalman_hand -> hand_state_estimator
                         -> distance_handover_estimator, grasp, hand_visualizer, hand_logger
-  handover commander (or grasp executor) -> qddot_nom -> handover_sim_robot -> joint states, TF
+  handover commander -> qddot_nom -> handover_sim_robot -> joint states, TF
 The simulated robot starts from the pose of the real one at the start of the bag; its gripper tip is
 drawn on /handover/hand_debug_image (cyan) and the robot model is shown in RViz.
 
@@ -14,7 +14,7 @@ taken from the pose of the real robot.
 
   ros2 launch franka_experiments handover_sim.launch.py
   ros2 launch franka_experiments handover_sim.launch.py follow_hand:=false              # hold the start pose
-  ros2 launch franka_experiments handover_sim.launch.py grasp_executor:=true start_grasp:=true start_grasp_pose:=true
+  ros2 launch franka_experiments handover_sim.launch.py start_grasp:=true            # also the object tracking
 Node parameters: config/hand_tracking.yaml, as in hand_tracker.launch.py.
 """
 
@@ -78,11 +78,8 @@ def generate_launch_description():
         DeclareLaunchArgument('rate', default_value='1.0'),
         # true: follow the palm (+ standoff_m in z); false: hold the start pose (+ test_offset_xyz)
         DeclareLaunchArgument('follow_hand', default_value='true'),
-        # grasp cycle (handover_grasp.py executor) instead of the handover commander
-        DeclareLaunchArgument('grasp_executor', default_value='false'),
         DeclareLaunchArgument('pregrasp_m', default_value='0.25'),  # executor standoff
         DeclareLaunchArgument('start_grasp', default_value='false'),
-        DeclareLaunchArgument('start_grasp_pose', default_value='false'),
         DeclareLaunchArgument('arm_bridge_s', default_value='1.0'),
         DeclareLaunchArgument('hand_detector', default_value='rtmw'),
         DeclareLaunchArgument('rtmw_mode', default_value='lightweight'),
@@ -111,17 +108,11 @@ def generate_launch_description():
         pipeline_node('hand_state_estimator'),
         pipeline_node('distance_handover_estimator', name='distance_handover_estimator'),
         pipeline_node('grasp', yaml=False, condition=IfCondition(arg('start_grasp'))),
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp.py', 'pose',  # D405 images: real robot, not sim
-                            '--ros-args', '-p', 'use_sim_time:=true', '-p', 'gripper_camera:=false'],
-                       output='screen', condition=IfCondition(arg('start_grasp_pose'))),
         pipeline_node('hand_visualizer', yaml=False),
         pipeline_node('hand_logger', condition=IfCondition(arg('start_logger'))),
 
         # the same commander scripts as robot_handover.launch.py, on the bag clock
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_qddot_commander.py', *commander_args],
-                       output='screen', condition=UnlessCondition(arg('grasp_executor'))),
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp.py', *commander_args],
-                       output='screen', condition=IfCondition(arg('grasp_executor'))),
+        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_qddot_commander.py', *commander_args], output='screen'),
 
         Node(package='rviz2', executable='rviz2', output='screen', condition=IfCondition(arg('start_rviz')),
              additional_env=x_display_env(),

@@ -24,24 +24,10 @@ Q_HOME = (-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939)  # first jo
 JOINTS = tuple(f'fr3_joint{i}' for i in range(1, 8))
 FINGERS = ('fr3_finger_joint1', 'fr3_finger_joint2')
 FINGER_OPEN_M, GRASP_FORCE_N, GRIPPER_SPEED_M_S = 0.04, 40.0, 0.1  # gripper_controller.yaml: grasp_force 40 N
-# 10/11 night (the user: can it close harder before the object slips?): GRASP_SIM_FORCE_N, the force of each finger (Franka Hand: 70 N continuous)
-GRASP_FORCE_N = float(os.environ.get('GRASP_SIM_FORCE_N', GRASP_FORCE_N))
 
-# GRASP_SIM_OLD_PLACEMENT=1: the watch, hammer and phone placed in the hand as before 10/11 (a sign error, see object_in_hand)
-OLD_PLACEMENT = os.environ.get('GRASP_SIM_OLD_PLACEMENT', '0') == '1'
-SCREWDRIVER_BY_HANDLE = os.environ.get('GRASP_SIM_SCREWDRIVER_BY_HANDLE', '0') == '1'  # the giver holds the handle (before 10/11)
 TABLE = {'pos': (0.5, 0.0, -0.02), 'half': (1.0, 0.45, 0.02)}  # top at z = 0, the robot at its end
 FLOOR_Z = -0.75
 PERSON_XY = (0.55, -0.85)  # where the user stands (palm in the 50 contours: x 0.26-0.71, y -0.53 - 0.0)
-# 12/11/2026 (the user: "the KUKA cell with its cameras and today's hand, the Franka in place of the KUKA"): GRASP_SIM_CELL=kuka puts the
-# FR3 base where the KUKA base is (base_link = base): the cabinet under it instead of the table, the floor 0.9 m down, the person at the
-# robot's right (+x) as in the lab, and the main camera (D455) at the KUKA calibration (Daniele, 12/11: GRASP_SIM_MAIN_EXTRINSICS). The
-# D405 stays on the FR3 hand with its own calibration: it is mounted on the gripper
-CELL = os.environ.get('GRASP_SIM_CELL', 'franka')
-if CELL == 'kuka':
-    TABLE = {'pos': (0.0, -0.05, -0.45), 'half': (0.35, 0.30, 0.45)}  # the cabinet of sim_mujoco/cell_sim.py, top at z = 0
-    FLOOR_Z = -0.9
-    PERSON_XY = (0.90, 0.57)
 
 
 def _quat_matrix(x, y, z, w):
@@ -66,14 +52,9 @@ CAMERAS = {
              'depth_range': (0.4, 6.0), 'noise_at_1m': 0.002, 'hz': 60.0},             # before 1280x720 at 30 Hz; f of the lab D455 camera_info 1/12: 427.6/426.5)
     'd405': {'ns': '/d405/d405', 'frame': 'd405_color_optical_frame', 'parent': 'fr3_link8',
              'size': (640, 480), 'f': 387.3, 'pose': _extrinsics('d405_extrinsics'),
-             'depth_range': (0.07, 1.0), 'noise_at_1m': 0.011, 'hz': float(os.environ.get('GRASP_SIM_D405_HZ', '20.0'))},   # 10/12: 20 Hz = what the lab's D405 delivers (19-23 Hz in the 10/12 lab bags, set to 30: USB)  # 1 mm at 0.3 m; 30 Hz as the lab D405
+             'depth_range': (0.07, 1.0), 'noise_at_1m': 0.011, 'hz': 20.0},   # 10/12: 20 Hz = what the lab's D405 delivers (19-23 Hz in the 10/12 lab bags, set to 30: USB)  # 1 mm at 0.3 m; 30 Hz as the lab D405
 }
 LINK8_IN_LINK7 = np.array([0.0, 0.0, 0.107])
-if CELL == 'kuka':
-    _e = yaml.safe_load(open(os.environ.get('GRASP_SIM_MAIN_EXTRINSICS', '/ros2_ws/src/.hand_tmp/kuka_camera_extrinsics.yaml')))
-    CAMERAS['main']['pose'] = (_quat_matrix(*(_e['rotation'][k] for k in 'xyzw')), np.array([_e['translation'][k] for k in 'xyz']))
-    # the KUKA cell's D455: f 644.5 at 1280x720 (camera_info of 12/11) = 429.7 at 848x480; the lab run of 1/12 has 427.6/426.5
-    CAMERAS['main']['f'] = 427.0
 
 
 def camera_info(name):
@@ -385,13 +366,6 @@ Z_FIST = {'z_mallet': 0.065, 'z_bottle_small': 0.045, 'z_flashlight2': 0.050, 'z
 U_ON_PALM.update(Z_ON_PALM), U_PINCH.update(Z_PINCH), U_FIST.update(Z_FIST)
 FINAL4 = tuple(Z_ON_PALM) + tuple(Z_PINCH) + tuple(Z_FIST)
 
-# 13/11/2026: the object of a lab run, measured from the D405 grasp dumps (KUKA): GRASP_SIM_MEASURED="lx,ly,lz,posture" a box of those
-# full sizes [m] (local z = its long axis), placed in the hand by GRASP_SIM_IN_HAND="lab_measured:..." (franka_replay.sh)
-if os.environ.get('GRASP_SIM_MEASURED'):
-    _m = os.environ['GRASP_SIM_MEASURED'].split(',')
-    _lx, _ly, _lz = (float(x) for x in _m[:3])
-    OBJECTS['lab_measured'] = _u(0.10, _m[3] if len(_m) > 3 else 'pinch', 'SIDE', (_lx, _ly, _lz),
-                                 [('box', (_lx / 2, _ly / 2, _lz / 2), (0, 0, 0), _I, (0.85, 0.55, 0.15, 1.0))])
 FLAT_ON_PALM = FLAT_ON_PALM + ('w_stapler', 'w_lighter', 'w_wallet', 'w_dice', 'w_tee')
 
 
@@ -411,9 +385,6 @@ def lowest_z(name, R):
     low = np.inf
     for kind, size, pos, quat, _ in OBJECTS[name]['parts']:
         c, Rp = R @ np.asarray(pos, float), R @ quat_matrix(quat)
-        if kind == 'mesh':
-            low = min(low, float((MESH_VERTS[size[0]] @ R[2]).min()))
-            continue
         if kind == 'sphere':
             ext = size[0]
         elif kind in ('cylinder', 'capsule'):
@@ -430,30 +401,9 @@ def object_in_hand(name):
     x, y, z = np.eye(3)
     if name in OFFER:  # 2/12: this trial's offer (offer_placement)
         return np.asarray(OFFER[name]['t'], float), np.asarray(OFFER[name]['R'], float)
-    if 'in_hand' in OBJECTS[name]:  # a real scanned object (mesh_objects.py): fixed per object
-        return OBJECTS[name]['in_hand']
     if name == 'ball':  # on the palm (skin ~1.2 cm in front of the landmark plane)
         return np.array([-0.005, 0.0, 0.047]), np.eye(3)
-    # 12/11/2026: GRASP_SIM_IN_HAND="<name>:ox,oy,oz,ax,ay,az" any object placed as measured in a lab run (centre, local z axis, hand frame)
-    spec = dict(x.split(':', 1) for x in os.environ.get('GRASP_SIM_IN_HAND', '').split(';') if ':' in x)
-    if name in spec:
-        v = [float(x) for x in spec[name].split(',')]
-        zl = np.array(v[3:6]) / np.linalg.norm(v[3:6])
-        ref = np.array([1.0, 0.0, 0.0]) if abs(zl[0]) < 0.9 else np.array([0.0, 0.0, 1.0])
-        xl = ref - (ref @ zl) * zl
-        xl /= np.linalg.norm(xl)
-        return np.array(v[:3]), np.column_stack([xl, np.cross(zl, xl), zl])
-    if name == 'screwdriver' and os.environ.get('GRASP_SIM_SCREWDRIVER_IN_HAND'):
-        # 12/11/2026: as measured in a lab run (D405 dumps of the KUKA, sim_mujoco/replay/person_*.json): handle centre and axis (from the
-        # shaft towards the handle end = the object's local z) in the hand frame
-        v = [float(x) for x in os.environ['GRASP_SIM_SCREWDRIVER_IN_HAND'].split(',')]
-        zl = np.array(v[3:6]) / np.linalg.norm(v[3:6])
-        xl = np.cross(np.array([0.0, 1.0, 0.0]), zl)
-        xl /= np.linalg.norm(xl)
-        return np.array(v[:3]), np.column_stack([xl, np.cross(zl, xl), zl])
     if name == 'screwdriver':
-        if SCREWDRIVER_BY_HANDLE:  # until 10/11: handle in the fist, the shaft out on the thumb side
-            return _power_centre() + np.array([0.0, -0.020, 0.0]), np.column_stack([x, -z, y])
         # 10/11 (the user: "offrilo dal lato opposto, tu lo tieni dalla punta"): the shaft in the fist, its tip flush with the
         # little-finger side, the whole handle out on the thumb side (1.5 cm from the fist), free for the robot
         return _power_centre() + np.array([0.0, -0.110, 0.0]), np.column_stack([x, z, -y])
@@ -477,15 +427,11 @@ def object_in_hand(name):
     if name == 'watch':  # held by the end of the strap between thumb and index pads, as the pen, the case out (5 cm along it)
         t, R = object_in_hand('pen')
         R = R @ np.column_stack([x, -z, y])  # the strap (local y) along the pen axis, pointing back to the hand
-        if OLD_PLACEMENT:
-            return t + 0.05 * R[:, 1], R
         # 10/11: R[:, 1] is minus the pen axis, so '+ 0.05 * R[:, 1]' put the case 3 cm BEHIND the pinch, inside the thumb and index
         # (1.3 cm into the hand surface), with a 3 cm stub of strap out: every grasp closed on the stub against the fingers (23/80).
         # As the comment says: the pads on the last 2 cm of the strap, the case 5 cm out from the pinch point (t is 2 cm out)
         return t - 0.03 * R[:, 1], R
     if name == 'banana_lab':  # the fist on one end, the rest out on the thumb side
-        if OLD_PLACEMENT:
-            return _power_centre() + np.array([0.0, 0.06, 0.0]), np.column_stack([x, -z, y])
         return _power_centre() + np.array([0.0, -0.06, 0.0]), np.column_stack([x, z, -y])  # 10/11: the hammer's sign error (it hung under the fist)
     if name == 'mouse_lab':  # along the fingers, in the cupped palm, front raised 20 deg
         a = np.radians(-20.0)
@@ -494,14 +440,10 @@ def object_in_hand(name):
     if name == 'phone_lab':  # by one end between thumb and fingers, as the watch
         t, R = object_in_hand('pen')
         R = R @ np.column_stack([x, -z, y])
-        if OLD_PLACEMENT:
-            return t + 0.06 * R[:, 1], R
         return t - 0.04 * R[:, 1], R  # 10/11, the watch's sign error: the phone out of the hand, its last 2.4 cm between the pads
     if name == 'tape_lab':  # flat on the cupped palm
         return np.array([-0.005, 0.0, 0.032]), np.eye(3)
     if name == 'hammer':  # as the screwdriver, the fist on the lower handle (7 cm below its centre), the head out on the thumb side
-        if OLD_PLACEMENT:
-            return _power_centre() + np.array([0.0, 0.07, 0.0]), np.column_stack([x, -z, y])
         # 10/11: hand +y is the little-finger side (down with the thumb up), so the line above hung the hammer head DOWN, the head
         # 21 cm under the fist (in the table for a palm below 22 cm; 14/80, grasps at z ~0.1 m out of the arm's reach). As the
         # comment says: the centre 7 cm above the fist, the head (local +z) on the thumb side
@@ -516,9 +458,7 @@ def object_distance(name, p):
     best = np.inf
     for kind, size, pos, quat, _ in OBJECTS[name]['parts']:
         q = quat_matrix(quat).T @ (np.asarray(p) - pos)
-        if kind == 'mesh':  # a convex part: the largest signed distance from its faces (exact inside, a lower bound outside)
-            d = float((MESH_EQS[size[0]][:, :3] @ q + MESH_EQS[size[0]][:, 3]).max())
-        elif kind == 'sphere':
+        if kind == 'sphere':
             d = np.linalg.norm(q) - size[0]
         elif kind == 'capsule':
             d = np.linalg.norm(q - [0.0, 0.0, np.clip(q[2], -size[1], size[1])]) - size[0]
@@ -615,9 +555,7 @@ def _object_sdf(name, P):
     best = np.full(len(P), np.inf)
     for kind, size, pos, quat, _ in OBJECTS[name]['parts']:
         q = (np.asarray(P) - pos) @ quat_matrix(quat)
-        if kind == 'mesh':
-            d = (q @ MESH_EQS[size[0]][:, :3].T + MESH_EQS[size[0]][:, 3]).max(1)
-        elif kind == 'sphere':
+        if kind == 'sphere':
             d = np.linalg.norm(q, axis=1) - size[0]
         elif kind == 'capsule':
             d = np.linalg.norm(q - np.c_[np.zeros((len(q), 2)), np.clip(q[:, 2], -size[1], size[1])], axis=1) - size[0]
@@ -690,27 +628,12 @@ def grasp_candidates(name, hand_gap_m=0.015, max_width_m=0.075):
 
 
 
-# 10/11/2026 night: real scanned objects (meshes, mesh_objects.py) asked with GRASP_SIM_MESHES; nothing changes without it
-MESH_VERTS, MESH_EQS, MESH_KEYS = {}, {}, []
-if os.environ.get('GRASP_SIM_MESHES'):
-    import importlib.util as _ilu
-    import sys as _sys
-    _spec = _ilu.spec_from_file_location('mesh_objects', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mesh_objects.py'))
-    mesh_objects = _ilu.module_from_spec(_spec)
-    _spec.loader.exec_module(mesh_objects)
-    MESH_DIR = mesh_objects.MESH_DIR
-    mesh_objects.register(_sys.modules[__name__], os.environ['GRASP_SIM_MESHES'])
-
-
 # ------------------------------------------------------------ offers (2/12/2026)
-# The user: "every object 2 or 3 times, with the left or the right hand, and among those (not the same way twice, once left once right)
-# on the palm, between the fingers, in the fist, by one end ...". GRASP_SIM_OFFERS=<k> (grasp_sim.py): each object offered k times, each
-# time in a different way, the hands alternating. OFFER[name] = dict(posture, palm, t, R, mode, side): this trial's way, read by
+# OFFER[name] = dict(posture, palm, t, R, mode, side): this trial's way, read by
 # hand_posture / object_in_hand in both processes (grasp_sim publishes it on /grasp_sim/offer, mujoco_world applies it).
 OFFER = {}
-OFFERS_K = int(os.environ.get('GRASP_SIM_OFFERS', '0'))
-if OFFERS_K or os.environ.get('GRASP_SIM_LEFT', '1') == '1':   # 2/12: the left hand always available (the person picks the hand)
-    POSTURES.update({k + '_l': v for k, v in list(POSTURES.items()) if not k.endswith('_l')})
+# the left hand always available (the person picks the hand)
+POSTURES.update({k + '_l': v for k, v in list(POSTURES.items()) if not k.endswith('_l')})
 MODE_OF = {'flat': 'palm', 'cup': 'palm', 'power': 'fist', 'pinch': 'pinch'}
 
 
@@ -720,9 +643,6 @@ def object_points(name, n=400):
     out = []
     for kind, size, pos, quat, _ in OBJECTS[name]['parts']:
         Rp, c = quat_matrix(quat), np.asarray(pos, float)
-        if kind == 'mesh':
-            out.append(MESH_VERTS[size[0]] @ Rp.T + c)
-            continue
         u = rng.normal(size=(n, 3))
         u /= np.linalg.norm(u, axis=1, keepdims=True)
         if kind == 'sphere':
@@ -736,72 +656,6 @@ def object_points(name, n=400):
             P[np.arange(n), k] = np.sign(P[np.arange(n), k] + 1e-9) * np.asarray(size, float)[k]
         out.append(P @ Rp.T + c)
     return np.vstack(out)
-
-
-def offer_placement(name, mode, rng):
-    """2/12, 11:00: with the KUKA person (GRASP_SIM_PERSON=kuka, the default) the grips of human/grips.py, on the VISIBLE hand (the palm's
-    skin, the skin's fingers): the object never inside the hand, containers upright, a cup by its handle or around its body.
-    Otherwise (the capsule hand):
-    (posture, palm kind, t, R) of the object held in the RIGHT hand in this way, or None when the object does not allow it:
-    'palm' resting on the open palm on its largest face, 'fist' one end of its long axis in the fist (end 1.2-6 cm thick), 'pinch' one
-    end between thumb and index (end <= 3.5 cm). The object's own way (hand_posture / object_in_hand) is used for its own kind."""
-    if os.environ.get('GRASP_SIM_PERSON', 'kuka') == 'kuka':
-        pl = _grips().place(name, mode, object_points(name, 400), rng)
-        return None if pl is None else (pl['posture'], pl['palm'], pl['t'], pl['R'])
-    natural = OBJECTS[name].get('posture') if name not in OFFER else None
-    if name not in OFFER and MODE_OF.get(hand_posture(name)) == mode:
-        t, R = object_in_hand(name)
-        post = hand_posture(name)
-        return post, ('UP' if mode == 'palm' else 'SIDE'), t, R
-    V = object_points(name)
-    c = V.mean(0)
-    _, Ev = np.linalg.eigh(np.cov((V - c).T))
-    ext = np.ptp((V - c) @ Ev, axis=0)
-    X, Y, Z = np.eye(3)
-    if mode == 'palm':
-        R = _rot(Z, rng.uniform(0, 360)) @ np.column_stack([Ev[:, 2], Ev[:, 1], Ev[:, 0]]).T
-        R = R if np.linalg.det(R) > 0 else R @ np.diag([1.0, 1.0, -1.0])
-        P = (V - c) @ R.T
-        height = float(np.ptp(P[:, 2]))
-        if height > 0.16 or max(ext) > 0.30:
-            return None
-        t = np.array([rng.uniform(-0.015, 0.005), rng.uniform(-0.01, 0.01), 0.012 - float(P[:, 2].min())]) - R @ c + R @ c
-        t = np.array([t[0], t[1], 0.012 - float(P[:, 2].min())]) - R @ c
-        return ('flat' if height < 0.04 else 'cup'), 'UP', t, R
-    long_axis = Ev[:, 2]
-    if ext[2] < 0.06:
-        return None
-    side = rng.choice([-1.0, 1.0])
-    s_ = (V - c) @ long_axis
-    end = s_.max() if side > 0 else s_.min()
-    near = V[np.abs(s_ - end) < 0.03]
-    thick = float(np.ptp((near - c) @ Ev[:, 1])) if len(near) > 3 else ext[1]
-    R_align = np.column_stack([Ev[:, 0], np.cross(long_axis, Ev[:, 0]), long_axis])
-    if mode == 'fist':
-        if not 0.012 <= thick <= 0.065:
-            return None
-        g = c + (end - side * 0.03) * long_axis
-        sg = rng.choice([-1.0, 1.0])
-        R = np.column_stack([X, -sg * Z, sg * Y]) @ R_align.T
-        return 'power', 'SIDE', _power_centre() - R @ g, R
-    if mode == 'pinch':
-        if thick > 0.035:
-            return None
-        g = c + (end - side * (0.015 if thick < 0.012 else 0.02)) * long_axis
-        tp, Rp = object_in_hand('pen') if 'pen' in OBJECTS and 'pen' not in OFFER else (np.zeros(3), np.eye(3))
-        R = Rp @ R_align.T
-        return 'pinch', 'SIDE', tp - R @ g, R
-    return None
-
-
-def offer_plan(name, k, rng):
-    """k different ways for this object (palm / fist / pinch, those it allows), the hands alternating: [(mode, side)]."""
-    allm = _grips().POSES if os.environ.get('GRASP_SIM_PERSON', 'kuka') == 'kuka' else ('palm', 'fist', 'pinch')
-    modes = [m for m in allm if any(offer_placement(name, m, np.random.default_rng(s)) is not None for s in range(8))]
-    rng.shuffle(modes)
-    first = rng.choice(['r', 'l'])
-    other = 'l' if first == 'r' else 'r'
-    return [(m, first if i % 2 == 0 else other) for i, m in enumerate(modes[:k])]
 
 
 def _grips():
@@ -820,33 +674,25 @@ def offer_set(name, mode, side, rng):
     2/12: with the KUKA person, 'skin': the placement is on the visible hand (mujoco_world adds no skin offset), 'grip': where the thumb
     closes (hand frame), 'upright': a container (the world keeps its +z up whatever the wrist does)."""
     OFFER.pop(name, None)
-    gp = None
-    if os.environ.get('GRASP_SIM_PERSON', 'kuka') == 'kuka':
-        pl = _grips().place(name, mode, object_points(name, 400), rng)
-        if pl is None:
-            return None
-        post, palm, t, R, gp = pl['posture'], pl['palm'], pl['t'], pl['R'], pl['grip']
-    else:
-        pl = offer_placement(name, mode, rng)
-        if pl is None:
-            return None
-        post, palm, t, R = pl
+    pl = _grips().place(name, mode, object_points(name, 400), rng)
+    if pl is None:
+        return None
+    post, palm, t, R, gp = pl['posture'], pl['palm'], pl['t'], pl['R'], pl['grip']
     t, R = np.asarray(t, float).copy(), np.asarray(R, float).copy()
     M = np.diag([1.0, -1.0, 1.0])
     if side == 'l':
         t, R, post = M @ t, M @ R @ M, post + '_l'
         gp = None if gp is None else M @ np.asarray(gp, float)
     OFFER[name] = dict(posture=post, palm=palm, t=t.tolist(), R=R.tolist(), mode=mode, side=side)
-    if os.environ.get('GRASP_SIM_PERSON', 'kuka') == 'kuka':
-        OFFER[name].update(skin=True, upright=name in _grips().UPRIGHT, pose=mode,
-                           grip=None if gp is None else np.asarray(gp, float).tolist())
+    OFFER[name].update(skin=True, upright=name in _grips().UPRIGHT and mode not in ('end', 'onfingers', 'fist_neck', 'fist_base'), pose=mode,   # 12/12: a bottle laid in the 'end' pose
+                       grip=None if gp is None else np.asarray(gp, float).tolist())
     return OFFER[name]
 
 
 _OFFER_POSES = None
 
 
-OFFER_R_M = tuple(float(v) for v in os.environ.get('GRASP_SIM_OFFER_R_M', '0.50,0.72').split(','))   # 10/12: the palm's distance from the base (was 0.38-0.68)
+OFFER_R_M = (0.50, 0.72)   # 10/12: the palm's distance from the base (was 0.38-0.68)
 
 
 def offer_pose_person(mode, side, rng, name=None):
@@ -876,9 +722,9 @@ def offer_pose_person(mode, side, rng, name=None):
     for _ in range(400):
         k = -1
         tx = float(rng.uniform(0.30, 0.85 if side == 'l' else 0.60))   # 2/12, 12:40 (the user): across the table, the offer in front of the robot; 10/12: the left hand from further along (OFFER_R_M)
-        # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): GRASP_SIM_FACE_TABLE=1 (default)
-        # the person faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg); 0 = as before
-        f = np.array([0.0, 1.0]) if os.environ.get('GRASP_SIM_FACE_TABLE', '1') == '1' else -np.array([tx, ty]) / np.hypot(tx, ty)
+        # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): the person
+        # faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg)
+        f = np.array([0.0, 1.0])
         fw = np.r_[f, 0.0]
         left = np.cross(up, fw)
         base = np.array([tx, ty, FLOOR_Z])
@@ -921,9 +767,9 @@ def offer_pose_person(mode, side, rng, name=None):
     for _ in range(400):
         k = int(rng.choice(sel))
         tx = float(rng.uniform(0.30, 0.80))
-        # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): GRASP_SIM_FACE_TABLE=1 (default)
-        # the person faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg); 0 = as before
-        f = np.array([0.0, 1.0]) if os.environ.get('GRASP_SIM_FACE_TABLE', '1') == '1' else -np.array([tx, ty]) / np.hypot(tx, ty)
+        # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): the person
+        # faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg)
+        f = np.array([0.0, 1.0])
         fw = np.r_[f, 0.0]
         B = np.column_stack([np.cross(fw, up), fw, up])
         palm = np.array([tx, ty, FLOOR_Z]) + B @ P[k]

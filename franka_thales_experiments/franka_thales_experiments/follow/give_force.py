@@ -1,0 +1,252 @@
+"""Robot-to-human release by force on the FR3 (10/12/2026): GiveForceMixin, a base class of HandoverManager.
+
+The KUKA's gripper was a passive snap gripper: the give could only open it from the cameras (the person's hand still at the object,
+franka_hand.hand_step). The FR3 has torque sensors in every joint and an electric gripper: here the SENSORS decide the release.
+
+  force     libfranka's model-based estimate of the external wrench at the TCP, in the base frame (O_F_ext_hat_K, from the
+            momentum-observer residual of the joint torques: De Luca & Mattone ICRA 2005, Haddadin, De Luca & Albu-Schaeffer T-RO 2017),
+            published by franka_robot_state_broadcaster (external_wrench_in_base_frame); the twin publishes the contact force on the
+            robot on the same topic, with a bias and noise.
+  PRESENT   the arm over the open hand, still:
+            1. bias    the mean force over give_bias_s: the object's weight and the estimate's own offset at this pose; from here on
+                       only the change dF counts (the person's pull, or the person taking the weight).
+            2. yield   admittance on the target (Hogan 1985; the brain's 100 Hz target is the admittance's position): the arm gives way
+                       along dF beyond a dead band, d -> (dF - dead) / K with time constant give_adm_tau_s, at most give_adm_yield_m.
+                       A pulled object moves with the hand, as a person giving lets the arm follow (Medina et al., Humanoids 2016).
+            3. loosen  the first pull over give_soft_n: the Franka Hand grasps again with give_soft_force_n (less than the 40 N of
+                       the grasp): the object can slide out under a firm pull even before the release (the giver lowers the grip force
+                       as the receiver takes the load: Mason & MacKenzie, Exp Brain Res 2005; Chan et al., HRI 2012).
+            4. release the pull over give_pull_n for give_pull_hold_s, or the receiver carrying give_share of the weight (load
+                       transfer: Chan et al., IJRR 2013), or any pull over give_max_n at once: the hand opens at give_open_speed_m_s.
+                       A release needs the person's palm seen within give_need_hand_m in the last give_need_hand_s (a bump on the
+                       arm with no hand at the object is not a take).
+            No pull: the hand gone or give_timeout_s -> home with the object, the grip force back to the grasp's.
+  in flight give_in_flight: after a grasp, while the arm goes home with the object (RETURN), an empty hand held out again (a new
+            reach-out after the grasp, slow for give_flight_wait_s) starts the give at once (OFFER), without going home first.
+"""
+import numpy as np
+from geometry_msgs.msg import WrenchStamped
+from rclpy.qos import qos_profile_sensor_data
+
+
+class GiveForceMixin:
+
+    def _init_give_force(self, par):
+        self.gf_on = bool(par('give_force_release'))
+        self.gf_sign = float(par('ext_wrench_sign'))          # +1: the force ON the robot (the twin); -1 if the estimate is the robot's
+        self.gf_lp = float(par('ext_wrench_lp_s'))
+        self.gf_bias_s = float(par('give_bias_s'))
+        self.gf_k, self.gf_tau = float(par('give_adm_k_n_m')), float(par('give_adm_tau_s'))
+        self.gf_dead, self.gf_yield = float(par('give_adm_dead_n')), float(par('give_adm_yield_m'))
+        self.gf_soft_n, self.gf_soft_force = float(par('give_soft_n')), float(par('give_soft_force_n'))
+        self.gf_grasp_force = float(par('give_grasp_force_n'))   # the grip force given back when the give ends without a release
+        self.gf_pull_hold = float(par('give_pull_hold_s'))
+        self.gf_share, self.gf_share_min = float(par('give_share')), float(par('give_share_min_n'))
+        self.gf_max = float(par('give_max_n'))
+        self.gf_open_speed = float(par('give_open_speed_m_s'))
+        self.gf_hand_m, self.gf_hand_s = float(par('give_need_hand_m')), float(par('give_need_hand_s'))
+        self.gf_in_flight, self.gf_flight_wait = bool(par('give_in_flight')), float(par('give_flight_wait_s'))
+        self.F, self.F_t, self.F_hist, self.F_empty = None, -1e9, [], None
+        self.gf, self.gf_flight_t, self.gf_hand_seen_t = None, None, -1e9
+        self.create_subscription(WrenchStamped, str(par('ext_wrench_topic')), self.on_wrench, qos_profile_sensor_data)
+        self.gf_grasp_cli = self.gf_move_cli = None
+        ns = str(par('gripper_action_ns'))
+        try:   # the Franka Hand's own actions: a grasp with a chosen force, an opening at a chosen speed
+            from rclpy.action import ActionClient
+            from franka_msgs.action import Grasp, Move
+            self.GraspAction, self.MoveAction = Grasp, Move
+            self.gf_grasp_cli = ActionClient(self, Grasp, ns + '/grasp')
+            self.gf_move_cli = ActionClient(self, Move, ns + '/move')
+        except ImportError:
+            self.get_logger().warn('franka_msgs actions not available: the give opens through the gripper service only')
+
+    # -- the force
+    def on_wrench(self, msg):
+        now = self.now()
+        f = self.gf_sign * np.array([msg.wrench.force.x, msg.wrench.force.y, msg.wrench.force.z], float)
+        if self.F is None or now - self.F_t > 0.5:
+            self.F = f
+        else:
+            self.F = self.F + (1.0 - np.exp(-max(now - self.F_t, 0.0) / max(self.gf_lp, 1e-4))) * (f - self.F)
+        self.F_t = now
+        self.F_hist.append((now, self.F.copy()))
+        if len(self.F_hist) > 4000 or (self.F_hist and now - self.F_hist[0][0] > 2.0):
+            self.F_hist = [x for x in self.F_hist if now - x[0] <= 2.0]
+        # the force with the hand open and still at home: the zero of the object's weight (see gf_start)
+        if self.phase == 'HOME' and not getattr(self, 'hand_closed_cmd', False) and now - self.phase_t > 1.0:
+            self.F_empty = self.F.copy() if self.F_empty is None else self.F_empty + 0.02 * (self.F - self.F_empty)
+
+    def force_fresh(self, now):
+        return self.F is not None and now - self.F_t <= 0.3
+
+    # -- the Franka Hand
+    def gf_regrasp(self, force, why):
+        """The fingers grasp again where they are with force N (loosen or tighten the grip)."""
+        w = getattr(self, 'hand_width', None)
+        if self.gf_grasp_cli is None or w is None or not self.gf_grasp_cli.server_is_ready():
+            self.get_logger().warn(f'grip force {force:.0f} N not set (no Franka Hand grasp action): {why}', throttle_duration_sec=2.0)
+            return False
+        g = self.GraspAction.Goal()
+        g.width, g.speed, g.force = float(w), 0.02, float(force)
+        g.epsilon.inner, g.epsilon.outer = 0.01, 0.01
+        self.gf_grasp_cli.send_goal_async(g)
+        self.get_logger().info(f'Franka Hand: grip force {force:.0f} N ({why})')
+        return True
+
+    def gf_open(self, why):
+        """Open the hand at give_open_speed_m_s (the gripper service as fall-back, at its own speed)."""
+        if self.gf_move_cli is not None and self.gf_move_cli.server_is_ready():
+            g = self.MoveAction.Goal()
+            g.width, g.speed = 0.08, float(self.gf_open_speed)
+            self.gf_move_cli.send_goal_async(g)
+            self.hand_closed_cmd, self.hand_cmd_t, self.hand_moving_t = False, self.now(), self.now()
+            self.get_logger().info(f'Franka Hand: open at {self.gf_open_speed:.2f} m/s ({why})')
+        else:
+            self.hand_cmd(False, why)
+
+    # -- PRESENT
+    def gf_start(self, now):
+        """The arm still over the hand: a new give by force (the bias is measured over the next give_bias_s)."""
+        self.gf = {'t0': now, 'F0': None, 'W': None, 'd': np.zeros(3), 'last': now, 'soft': False, 'pull_t': None, 'share_t': None,
+                   'open_t': None, 'peak': 0.0, 'p0': None if self.give_goal_p is None else self.give_goal_p.copy(), 'w_open': None}
+
+    def gf_hand_near(self, now):
+        palm = getattr(self, 'palm_raw', None)
+        if palm is not None and self.hand_fresh(now) and float(np.linalg.norm(palm - self.p_t)) <= self.gf_hand_m:
+            self.gf_hand_seen_t = now
+        return self.gf_hand_m <= 0.0 or now - self.gf_hand_seen_t <= self.gf_hand_s
+
+    def gf_end(self, now, phase, why):
+        """The give ends without a release: the grip force back, the phase asked."""
+        g = self.gf
+        if g is not None and g['soft'] and g['open_t'] is None:
+            self.gf_regrasp(self.gf_grasp_force, 'the give ended without a release')
+        self.gf = None
+        self.set_phase(phase, why)
+
+    def gf_present_goal(self, now, home_p, home_R):
+        """PRESENT with the force release (see the module docstring): the target, and the phase changes."""
+        g = self.gf
+        if g is None or g['p0'] is None:
+            self.gf_start(now)
+            g = self.gf
+            if g['p0'] is None:
+                g['p0'] = self.p_t.copy()
+        p0 = g['p0']
+        hand_near = self.gf_hand_near(now)
+        # opened: RELEASED once the fingers have moved 1 cm apart (or 0.6 s), the arm where it gave
+        if g['open_t'] is not None:
+            w = getattr(self, 'hand_width', None)
+            if (w is not None and g['w_open'] is not None and w - g['w_open'] >= 0.01) or now - g['open_t'] >= 0.6:
+                self.give_goal_p = p0 + g['d']
+                self.give_peak = g['peak']
+                self.give_failed_t = -1e9
+                why = g.get('why', 'pulled')
+                self.gf = None
+                self.set_phase('RELEASED', f'released by force ({why})')
+                return self.give_goal_p, home_R
+            return p0 + g['d'], home_R
+        if not self.force_fresh(now):
+            self.get_logger().warn('give: no external force estimate (ext_wrench_topic): no release by force', throttle_duration_sec=2.0)
+        # the bias: the object's weight and the estimate's offset here
+        if g['F0'] is None:
+            if now - g['t0'] >= self.gf_bias_s and self.force_fresh(now):
+                fs = [f for t, f in self.F_hist if t >= g['t0']]
+                g['F0'] = np.mean(fs, axis=0) if fs else self.F.copy()
+                if self.F_empty is not None:
+                    W = g['F0'] - self.F_empty
+                    g['W'] = W if float(np.linalg.norm(W)) >= self.gf_share_min else None
+                    if W[2] > 0.5 * float(np.linalg.norm(W)) and float(np.linalg.norm(W)) >= 2.0:
+                        self.get_logger().warn(f'give: the object\'s weight reads UP ({np.round(W, 1).tolist()} N): ext_wrench_sign wrong?')
+                self.get_logger().info(f'give: force zero {np.round(g["F0"], 1).tolist()} N, weight '
+                                       + (f'{float(np.linalg.norm(g["W"])):.1f} N' if g['W'] is not None else 'not known / light'))
+            return p0, home_R
+        dF = self.F - g['F0'] if self.force_fresh(now) else np.zeros(3)
+        f = float(np.linalg.norm(dF))
+        g['peak'] = max(g['peak'], f)
+        # admittance: the arm gives way along the pull
+        dt = float(np.clip(now - g['last'], 0.0, 0.05))
+        g['last'] = now
+        if self.gf_yield > 0.0 and self.gf_k > 0.0:
+            e = dF * max(0.0, 1.0 - self.gf_dead / f) if f > 1e-6 else np.zeros(3)
+            dstar = e / self.gf_k
+            n = float(np.linalg.norm(dstar))
+            if n > self.gf_yield:
+                dstar *= self.gf_yield / n
+            g['d'] = g['d'] + (1.0 - np.exp(-dt / max(self.gf_tau, 1e-3))) * (dstar - g['d'])
+        goal = p0 + g['d']
+        goal[2] = max(goal[2], self.min_tcp_z)
+        # loosen the grip at the first pull
+        if not g['soft'] and self.gf_soft_force > 0.0 and f >= self.gf_soft_n:
+            self.gf_regrasp(self.gf_soft_force, f'pull {f:.1f} N: loosened')
+            g['soft'] = True
+        # the release
+        g['pull_t'] = (g['pull_t'] or now) if f >= self.give_pull else None
+        share = None
+        if g['W'] is not None:
+            Wn = float(np.linalg.norm(g['W']))
+            share = float(-(dF @ g['W']) / (Wn * Wn))   # 1 = the receiver carries all of the weight
+        g['share_t'] = (g['share_t'] or now) if share is not None and share >= self.gf_share else None
+        why = None
+        if f >= self.gf_max:
+            why = f'pull {f:.1f} N over {self.gf_max:.0f} N'
+        elif g['pull_t'] is not None and now - g['pull_t'] >= self.gf_pull_hold:
+            why = f'pull {f:.1f} N for {1000 * (now - g["pull_t"]):.0f} ms'
+        elif g['share_t'] is not None and now - g['share_t'] >= 0.15:
+            why = f'the hand carries {100 * share:.0f} % of the weight'
+        if why is not None and not hand_near and f < self.gf_max:
+            self.get_logger().warn(f'give: {why} but no hand at the object: not released', throttle_duration_sec=1.0)
+            why = None
+        if why is not None:
+            g['open_t'], g['why'], g['w_open'] = now, why + f', peak {g["peak"]:.1f} N, yield {100 * float(np.linalg.norm(g["d"])):.1f} cm', \
+                getattr(self, 'hand_width', None)
+            self.get_logger().info(f'give: release ({g["why"]}, {now - g["t0"]:.2f} s after PRESENT)')
+            self.gf_open('give: ' + why)
+            return goal, home_R
+        self.get_logger().info(f'give PRESENT: dF {np.round(dF, 1).tolist()} N |{f:.1f}|, share '
+                               + (f'{share:.2f}' if share is not None else '-') + f', yield {100 * float(np.linalg.norm(g["d"])):.1f} cm',
+                               throttle_duration_sec=0.5)
+        # no pull: the hand moved and stopped elsewhere -> over it again; gone or timeout -> home with the object
+        fresh = self.hand_fresh(now) and self.palm is not None
+        if fresh and self.give_palm0 is not None and f < self.gf_soft_n:
+            dm = float(np.linalg.norm(self.palm - self.give_palm0))
+            still = self.palm_v is None or float(np.linalg.norm(self.palm_v)) < 0.05
+            if self.give_move_m < dm <= self.give_leave and still:
+                self.give_moved_t = getattr(self, 'give_moved_t', None) or now
+                if now - self.give_moved_t >= self.give_move_s:
+                    self.give_moved_t, self.give_still_t = None, None
+                    self.gf_end(now, 'OFFER', f'the hand moved {100 * dm:.0f} cm and stopped there: over it again')
+                    return goal, home_R
+            else:
+                self.give_moved_t = None
+        gone = ((fresh and self.give_palm0 is not None and float(np.linalg.norm(self.palm - self.give_palm0)) > self.give_leave)
+                or (not fresh and now - self.hand_t > 1.0))
+        if (gone and f < self.gf_soft_n) or now - self.phase_t > self.give_timeout:
+            self.get_logger().warn('give: ' + ('the hand went away' if gone else 'timeout') + ' with no pull: not given, back home holding it')
+            self.gf_end(now, 'RETURN', 'hand gone, the object still in the gripper' if gone else 'give timeout, the object still in the gripper')
+            return home_p, home_R
+        return goal, home_R
+
+    # -- the give in flight
+    def flight_give(self, now):
+        """RETURN after a grasp with the object in the hand: an empty hand held out again starts the give at once. True if started."""
+        if not (self.gf_in_flight and self.phase == 'RETURN' and getattr(self, 'just_grasped', False)
+                and getattr(self, 'gripper_active', False) and self.hand_holds(now) is True):
+            self.gf_flight_t = None
+            return False
+        grip_t = getattr(self, 'grip_t', -1e9)
+        fresh = self.hand_fresh(now) and self.palm is not None
+        ok = (fresh and float(np.linalg.norm(self.palm[:2])) <= self.give_reach and self.palm[2] >= self.give_min_z
+              and self.reach_out_t > grip_t + 0.3                                  # held out again after the grasp
+              and (self.palm_v is None or float(np.linalg.norm(self.palm_v)) < 0.15)
+              and not self.hand_busy(now, self.p_t - np.array([0.0, 0.0, 0.07])))
+        self.gf_flight_t = (self.gf_flight_t or now) if ok else None
+        if self.gf_flight_t is None or now - self.gf_flight_t < self.gf_flight_wait:
+            return False
+        self.gf_flight_t = None
+        self.just_grasped, self.grasp_on, self.give_on, self.holding = False, False, True, True
+        self.give_verified, self.give_check_t0, self.given_empty = True, None, False
+        self.give_offer_t, self.give_in_reach_t, self.give_goal_p, self.give_still_t, self.give_palm_ok = now, None, None, None, None
+        self.get_logger().info('give in flight: an empty hand held out again while returning with the object')
+        self.set_phase('OFFER', 'an empty hand reaching out (in flight)')
+        return True

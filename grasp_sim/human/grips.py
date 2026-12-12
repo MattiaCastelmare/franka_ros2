@@ -37,7 +37,17 @@ UPRIGHT = {'cup', 'can', 'bottle', 'u_jar', 'w_glass', 'u_bowl', 'w_deodorant', 
 HANDLE = {'cup': dict(axis_x=0.077, bar_r=0.006)}
 # 2/12, 13:20 (the user: "offer the screwdriver by its metal, the handle free for the robot"): objects held by one given end along their
 # own z: -1 = the end at their -z (the screwdriver's shaft tip, scene: the shaft along -z), and the thinnest section they may be held by
-HOLD_BY = {'screwdriver': dict(end=-1, min_w=0.004)}   # the cup's handle bar: at object x = r + 0.027 (scene._cup_parts), along its z
+HOLD_BY = {'screwdriver': dict(end=-1, min_w=0.004),
+           # 12/12 (the user: "the bottle with a part sticking out, so it can take it"): its bottom in the palm, the neck out
+           'bottle': dict(end=-1, min_w=0.010, max_w=0.065)}
+# 12/12/2026 (the user, on the twin's watch offers "completely impossible, the hand reversed"; the watch fell back to the old capsule
+# hand's placement: its 4 cm case is too wide for the pinch): the watch "on the 4 fingers, the thumb over one end holding it, the other
+# end free" and the bottle the same way = the 'end' pose; END_MIN_LEN: their own minimum length, END_LYING: containers laid down in it
+END_MIN_LEN = {'watch': 0.10}
+# 12/12 (the user, after RS: the gripper touched the fingers on all 4 watch offers, up to 69 N: "make the watch stick out more from the
+# fingers"): how far past the fingertips [m] in the 'onfingers' pose (the case, its middle, out of the hand)
+ONFINGERS_OUT = {'watch': 0.065}
+END_LYING = {'bottle'}   # the cup's handle bar: at object x = r + 0.027 (scene._cup_parts), along its z
 
 # each pose's finger curls [rad] (MCP, PIP, DIP), the maxima twin_body.fingers closes to (each phalanx stopped by the object), and the
 # grip twin_body uses ('support': a slight curl under the object; 'side': closing until it touches)
@@ -50,7 +60,17 @@ FINGER_CURLS = {
                                       'little': (1.05, 1.35, 0.85)}),
     'end': dict(grip='side', curls={f: (1.10, 1.20, 0.80) for f in ('index', 'middle', 'ring', 'little')}),   # under the bar
     'fist': dict(grip='side', curls={f: (1.45, 1.75, 1.10) for f in ('index', 'middle', 'ring', 'little')}),
+    # 12/12 (the user): the object lying on the 4 nearly straight fingers, the thumb over its near end, the far end out past the tips
+    'onfingers': dict(grip='support', curls={f: (0.12, 0.14, 0.08) for f in ('index', 'middle', 'ring', 'little')}),
 }
+# 12/12 (the user: "the bottle also by its neck, the neck closed in the hand and the base free, or the base closed in the hand, the neck
+# and the middle free"): the fist of the marker on one given end of the object's own z: +1 = its +z end (the bottle's neck), -1 = its -z
+# end (the base); a container held so is not kept upright
+FIST_END = {'fist_neck': 1, 'fist_base': -1}
+FIST_END_MAX_W = {'fist_neck': 0.05, 'fist_base': 0.08}   # _end_section's width = 2 x the largest radius: 7.4 for the 6 cm base
+FINGER_CURLS.update({k: FINGER_CURLS['fist'] for k in FIST_END})
+POSES_ALL = POSES + ('onfingers',) + tuple(FIST_END)   # 12/12: only on request (GRASP_SIM_MODE_FOR), not in the offer plans
+TIPS_X = 0.12                        # the open hand's fingertips along x [m] (as FLAT_OUT)
 
 
 def _quat_matrix(q):
@@ -203,6 +223,51 @@ def place(name, pose, V, rng):
             cx = min(0.12 + rng.uniform(0.02, 0.04) - front, 0.08)
             t = np.array([max(cx, -0.030) + rng.uniform(-0.004, 0.004), rng.uniform(-0.005, 0.005), 0.0]) - R @ c
         return out('flat', 'UP', settle(V, R, t), R, None)
+    if pose in FIST_END:
+        if ext[2] < 0.12:
+            return None
+        la = np.array([0.0, 0.0, 1.0])
+        sd = -1.0 if FIST_END[pose] > 0 else 1.0          # s_back below = the held end
+        s_ = (V - c) @ la
+        s_back = s_.min() if sd > 0 else s_.max()
+        w, g = _end_section(V, c, la, s_back + sd * 0.03, half=0.015)
+        if w is None or not 0.008 <= w <= FIST_END_MAX_W[pose]:
+            return None
+        diag = np.array([0.79, -0.61, 0.0])
+        R = _align(sd * la, diag, Ev[:, 0], Z)
+        gp = np.array([-0.005, 0.0, 0.0])
+        gp[2] = float(palm_top(gp[None, :2])[0]) + 0.5 * w + CLEAR
+        t = clear_of_palm(V, R, gp - R @ g)
+        thumb = R @ (g + sd * 0.035 * la) + t + np.array([0.0, 0.0, 0.5 * w])
+        return out('power', 'SIDE', t, R, thumb)
+    if pose == 'onfingers':
+        # 12/12/2026 (the user: "the watch on the 4 fingers of the palm, the thumb over it holding one end, the other end free; leave a part
+        # of it sticking out so the robot can take it; the same for the bottle"): palm up, the long axis along the fingers, the near end
+        # on the palm under the thumb, the far end 3.5 cm past the fingertips (6 cm for objects longer than 15 cm: the bottle's neck)
+        if ext[2] < 0.08 or ext[1] > 0.07:
+            return None
+        la = Ev[:, 2]
+        sd = float(rng.choice([-1.0, 1.0]))
+        hb = HOLD_BY.get(name)
+        if hb is not None:                                # its given end on the palm
+            la, sd = np.array([0.0, 0.0, 1.0]), (1.0 if hb['end'] < 0 else -1.0)
+        R = _align(sd * la, X, Ev[:, 0], Z)               # the near end (lowest along sd * la) towards the wrist, flat face down
+        P = (V - c) @ R.T
+        out_m = ONFINGERS_OUT.get(name, 0.06 if ext[2] > 0.15 else 0.035)
+        t = np.array([TIPS_X + out_m - float(P[:, 0].max()), rng.uniform(-0.004, 0.004), 0.0]) - R @ c
+        t = settle(V, R, t)
+        # the fingers are not in palm_skin: over them the object rests at least at the skin's height at their base (x 2-5 cm)
+        gx, gy = np.meshgrid(np.linspace(0.02, 0.05, 4), np.linspace(-0.03, 0.03, 7))
+        zb = palm_top(np.c_[gx.ravel(), gy.ravel()])
+        zb = float(zb[np.isfinite(zb)].max()) if np.isfinite(zb).any() else 0.0
+        low = float((V @ R.T + t)[:, 2].min())
+        if low < zb + CLEAR:
+            t = t + np.array([0.0, 0.0, zb + CLEAR - low])
+        Pw = V @ R.T + t
+        near = Pw[Pw[:, 0] < Pw[:, 0].min() + 0.025]
+        grip = near.mean(0)
+        grip[2] = float(near[:, 2].max())                 # the thumb on its top, at the near end
+        return out('flat', 'UP', t, R, grip)
     if pose == 'cupped':                                 # the ball in a cupped hand, from below
         if ext.max() > 0.14:
             return None
@@ -252,7 +317,7 @@ def place(name, pose, V, rng):
         # out between thumb and index, as the marker in the fist) and out beyond them, the fingers curled under it, the thumb over it;
         # the hand supinated (palm up, offer_frame / POSE_ANGLES). 2/12, 15:00: before, the bar lay along straight fingers on an open
         # hand (the fingers met it at once and could not curl)
-        if upright or ext[2] < 0.13:   # 2/12, 15:30 (the user): the hand on one end, at most half the object: the robot takes the rest
+        if (upright and name not in END_LYING) or ext[2] < END_MIN_LEN.get(name, 0.13):   # 2/12, 15:30 (the user): the hand on one end, at most half the object: the robot takes the rest
             return None
         la = Ev[:, 2]
         sd = float(rng.choice([-1.0, 1.0]))
@@ -262,7 +327,7 @@ def place(name, pose, V, rng):
         s_ = (V - c) @ la
         s_back = s_.min() if sd > 0 else s_.max()        # the end in the palm
         w, g = _end_section(V, c, la, s_back + sd * 0.03, half=0.015)
-        if w is None or not (hb['min_w'] if hb else 0.010) <= w <= 0.06:
+        if w is None or not (hb['min_w'] if hb else 0.010) <= w <= (hb.get('max_w', 0.06) if hb else 0.06):
             return None
         diag = np.array([0.79, -0.61, 0.0])
         R = _align(sd * la, diag, Ev[:, 0], Z)
@@ -276,8 +341,8 @@ def place(name, pose, V, rng):
             zl = -Y                                       # its +z up = the right thumb's side
             # 10/12/2026 (the user's screenshots 12:06-12:07: the hand round the cup's body, the gripper closing on the rim stopped at
             # 41-46 mm by the person's fingers, then the cup slipped out on the lift, 4/4): a cup is offered by its HANDLE, the body
-            # and the rim free for the gripper. GRASP_SIM_CUP_HANDLE_P: the share by the handle (default 1; 0.5 as before)
-            if name in HANDLE and rng.uniform() < float(_os.environ.get('GRASP_SIM_CUP_HANDLE_P', '1.0')):   # by the handle: the bar in the fist
+            # and the rim free for the gripper
+            if name in HANDLE and rng.uniform() < 1.0:   # by the handle: the bar in the fist (the draw kept: same random sequence)
                 xl = -Z
                 R = np.column_stack([xl, fcross(zl, xl), zl])
                 gp = np.array([0.012, 0.0, 0.0])
@@ -326,7 +391,7 @@ def place(name, pose, V, rng):
 # picture needs ~85-90, the normal active supination: AAOS 80-90, Morrey 1981 0-85)
 ROM = dict(sup=88.0, pron=65.0, flex=54.0, ext=60.0, radial=17.0, ulnar=30.0)
 # per pose: (supination range, flexion range) [deg]; the deviation is searched over its whole range
-POSE_ANGLES = {'palm': ((78, 88), (-10, 10)), 'cupped': ((78, 88), (-10, 10)), 'end': ((70, 88), (-15, 10)), 'fist': ((-5, 20), (-15, 5)),
+POSE_ANGLES = {'palm': ((78, 88), (-10, 10)), 'cupped': ((78, 88), (-10, 10)), 'onfingers': ((78, 88), (-10, 10)), 'end': ((70, 88), (-15, 10)), 'fist': ((-5, 20), (-15, 5)),
                'pinch': ((5, 30), (-25, 0)), 'cup': ((-5, 15), (-10, 10))}
 
 
@@ -427,6 +492,8 @@ def pose_cost(pose, side, R, fwd, upright=False):
              axis vertical (upright), the palm towards the robot;
       pinch  the object out of the pinch (along the fingers, 30 deg to the palm's side) towards the robot, 25 deg up.
     The back of the hand towards the robot costs a lot."""
+    if pose in FIST_END:   # 12/12: as the marker's fist
+        pose, upright = 'fist', False
     up = np.array([0.0, 0.0, 1.0])
     f = np.r_[np.asarray(fwd, float)[:2], 0.0]
     f /= fnorm(f)
@@ -434,7 +501,10 @@ def pose_cost(pose, side, R, fwd, upright=False):
     x, y, z = R[:, 0], R[:, 1], R[:, 2]
     want = lambda el_deg: np.cos(np.radians(el_deg)) * f + np.sin(np.radians(el_deg)) * up
     ang = lambda u, v: float(np.degrees(np.arccos(np.clip(u @ v / max(fnorm(u) * fnorm(v), 1e-12), -1, 1))))
-    if pose in ('palm', 'cupped'):
+    if pose == 'onfingers':   # 12/12: the palm level and the fingers (the part sticking out) towards the robot
+        xh = np.r_[x[:2], 0.0]
+        cost = ang(z, up) + 0.5 * (ang(xh, f) if fnorm(xh) > 1e-6 else 90.0)
+    elif pose in ('palm', 'cupped'):
         cost = ang(z, up)   # 2/12, 14:00 (the user: "tilted, the cup would slide with real gravity"): the palm level
     elif pose == 'end':   # the bar (across the fingers, as the marker) at the robot, 15 deg up, the palm up-ish (POSE_ANGLES)
         cost = ang(0.79 * x + 0.61 * sgy * y, want(15))
@@ -448,6 +518,8 @@ def pose_cost(pose, side, R, fwd, upright=False):
 
 
 def _key(pose, upright):
+    if pose in FIST_END:
+        return 'fist'
     return 'cup' if (pose == 'fist' and upright) else pose
 
 
@@ -490,6 +562,10 @@ def refine_hand(pose, side, sh, el, wr, fwd, angles, upright=False, step=1.5):
 def offer_frame(pose, side, fwd, rng, upright=False):
     """The hand frame in the world (x fingers, z palm normal; the right thumb at -y) for this pose, fwd = the person's forward
     (horizontal, towards the robot). The back of the hand never faces the robot. The left hand: its own mirror (sg)."""
+    if pose in FIST_END:   # 12/12
+        pose, upright = 'fist', False
+    elif pose == 'onfingers':
+        pose = 'palm'
     up = np.array([0.0, 0.0, 1.0])
     f = np.r_[np.asarray(fwd, float)[:2], 0.0]
     f /= fnorm(f)

@@ -10,7 +10,7 @@ depth: tables, robot, background), lying on the arm with the hand behind it (the
 touched by a non-prehensile hand (palm resting on a marker). Two concordant detections confirm or
 release the object. Between detections outline and centroid follow the palm,
 so /handover/hand_object is published at HandState rate; the outline of the detection frame
-goes along with its stamp (the grasp pose node runs HGGD on that frame).
+goes along with its stamp (the grasp pose node computes its grasps on that frame).
 """
 
 import ctypes

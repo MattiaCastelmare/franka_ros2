@@ -79,6 +79,10 @@ class TargetMixin:
 
     def clamp_reach(self, p, R):
         self.reach_req = (p.copy(), R.copy())
+        if getattr(self, 'lockstep', False) and self.q is not None and (self.reach_res is None
+                                                                       or np.linalg.norm(p - self.reach_res[0]) >= 0.01):
+            self.reach_req = None   # 10/12 twin lockstep: what reach_worker does, here (same rule: a new goal 1 cm away)
+            self.reach_res = (p.copy(), self._clamp(p, R))
         res = self.reach_res
         if res is not None and np.linalg.norm(p - res[0]) < 0.03:
             return p + (res[1] - res[0])
@@ -224,6 +228,36 @@ class TargetMixin:
         h = self.predict_s + float(np.clip(now - self.tracked_t, 0.0, self.predict_max_age))
         return self.palm_raw + v * min(1.0, self.predict_max_v / max(speed, 1e-6)) * h * gate
 
+    def up_and_over(self, p, R, now):
+        """11/12/2026 (the user, on the live twin: "it bumped the object at the start"; the can standing on the palm, its top 12 cm over
+        it: the arm went from home, lower than the top, straight to the point over the hand, THROUGH the can, 31 N). Until a grasp is
+        committed the gripper keeps over_radius_m from the object (its box from the D455) while it is lower than over_object_m over
+        the object's top, and goes over it as it rises: one motion, up and over. Where the arm cannot get that high (a tall object
+        offered high) it stays beside it, on its own side, the D405 turned to it (at most 40 deg): the view for a grasp from the side."""
+        b = self.obj_box
+        if self.over_object <= 0.0 or b is None or now - b[0] > 1.0 or self.phase not in ('CONFIRM', 'FOLLOW') \
+                or (self.gc_on and self.gc.t_commit is not None):
+            return p, R
+        c, half = b[1], 0.5 * np.maximum(b[2], 0.0)
+        z_safe = float(c[2] + half[2] + self.over_object)
+        # as high as the arm gets there with the tool down (grasp_rules: the point 33 cm behind the TCP within 78 cm of the shoulder)
+        r = float(np.linalg.norm(p[:2]))
+        z_max = 0.333 - 0.33 + np.sqrt(max(0.78 ** 2 - r ** 2, 0.0)) + 0.06
+        p = p.copy()
+        p[2] = max(p[2], min(z_safe, z_max, self.max_tcp_z))
+        R0 = float(max(half[0], half[1])) + self.over_radius
+        keep = R0 * float(np.clip((z_safe - self.p_t[2]) / 0.06, 0.0, 1.0))
+        d = p[:2] - c[:2]
+        n = float(np.linalg.norm(d))
+        if n < keep:
+            away = self.p_t[:2] - c[:2]
+            if np.linalg.norm(away) < 0.03:
+                away = -c[:2]
+            p[:2] = c[:2] + keep * away / np.linalg.norm(away)
+            if z_safe > z_max + 0.02:
+                R = look_at(R, c - p, np.radians(40.0))
+        return p, R
+
     def frame_d405(self, hand, p, R, now):
         """The TCP moved so that the D405's axis crosses the hand at its height (cam_weight; none while a grasp is fresh)."""
         grasping = self.grasp_on and self.grasp_fresh(now)
@@ -299,6 +333,50 @@ class TargetMixin:
         F = np.diag([-1.0, -1.0, 1.0])
         if getattr(self, 'grasp_cam_locked', False):
             return R   # 10/12: only this heading keeps the D405 off the hand / object (grasp node): never turned 180 deg
+        sticky = getattr(self, 'heading_sticky_s', 0.0)
+        last = getattr(self, '_heading_last', None)
+        now_ = self.now()
+        if getattr(self, 'heading_rare', False):
+            # 12/12/2026 (the user: "changes of orientation must be rare: only if we find no grasp the first way, or a clearly better
+            # one the other way"; twin RN: joint 7 travelling 1.9 rad per approach, 16 % with 2+ reversals, the night 1.2 rad): the
+            # first way = the heading nearer the tool NOW (not the view's), kept for this grasp; the other only when the kept one
+            # puts joint 7 beyond grasp_q7_max_rad (not feasible) or its D405 comes within grasp_camera_min_m of the palm while the
+            # other's stays at least 4 cm farther (clearly better)
+            keep = align_flip(last[1] if last is not None and now_ - last[0] < 2.0 else self.R_t, R)
+            other = keep @ F
+            lim_ = getattr(self, 'q7_max', 0.0)
+            qk = self.q7_after(keep) if lim_ > 0.0 else None
+            qo = self.q7_after(other) if lim_ > 0.0 else None
+            flip = qk is not None and abs(qk) > lim_ and (qo is None or abs(qo) <= lim_)
+            off = getattr(self, 'cam_xy', None)
+            if not flip and off is not None and self.palm is not None and p is not None and (qo is None or abs(qo) <= lim_):
+                pa = np.asarray(p, float)
+                d_k = float(np.linalg.norm(pa + keep[:, :2] @ off - self.palm))
+                d_o = float(np.linalg.norm(pa + other[:, :2] @ off - self.palm))
+                flip = d_k < getattr(self, 'cam_min', 0.08) and d_o >= d_k + 0.04
+            out = other if flip else keep
+            if flip:
+                self.heading_flips = getattr(self, 'heading_flips', 0) + 1
+                self.get_logger().info(f'heading: the other way ({"joint 7 limit" if qk is not None and abs(qk) > lim_ else "the camera clear of the hand"})', throttle_duration_sec=1.0)
+            self._heading_last = (now_, out)
+            return out
+        if sticky > 0.0 and last is not None and now_ - last[0] <= sticky:
+            # 11/12/2026 (lockstep twin L40, the watch 'no grasp in 25 s': 69 waits 'turning to its heading' with the target at its
+            # position, joint 7 travelling 11.4 rad between -1.18 and +1.57 with 10 reversals: the two symmetric headings chosen in
+            # turn, frame by frame, and the wrist never arriving): the heading chosen last for this grasp is kept (the one of R's two
+            # nearer it) while it keeps joint 7 within grasp_q7_max_rad; the choice below only when it would not
+            keep = align_flip(last[1], R)
+            lim_ = getattr(self, 'q7_max', 0.0)
+            qk = self.q7_after(keep) if lim_ > 0.0 else None
+            if qk is None or abs(qk) <= lim_:
+                self._heading_last = (now_, keep)
+                return keep
+        out = self._camera_away_choice(R_ref, R, p, F)
+        if sticky > 0.0:
+            self._heading_last = (now_, out)
+        return out
+
+    def _camera_away_choice(self, R_ref, R, p, F):
         short = align_flip(R_ref, R)
         other = short @ F
         lim = getattr(self, 'q7_max', 0.0)
@@ -547,6 +625,12 @@ class TargetMixin:
             elif self.present and self.start_ok(now) and self.offered(now):
                 self.set_phase('CONFIRM', 'hand held out with an object; ' + self.evidence_text(now))
             else:
+                if self.evidence > 0.5 and now - getattr(self, '_stay_t', -1e9) > 0.5:   # 11/12: an object seen and the arm stays: which condition
+                    self._stay_t = now
+                    ob = getattr(self, 'obs_play', None)
+                    self.get_logger().info(f'STAYS HOME: present {self.present}, start_ok {self.start_ok(now)}, offered {self.offered(now)} (observer: '
+                                           f'{ob[2] if ob else None}), D455 run {self.d455_run(now)}, last reach out {now - self.reach_out_t:.1f} s ago, '
+                                           f'vetoed {self.vetoed()}, retry ok {self.look_retry_ok(now)}')
                 # 20/11 (171304 at 246 s, the user: "it sees my hand"): a hand seen but past the reach is 'far', not 'no hand'
                 self.why_home(now, ('far' if self.hand_fresh(now) else 'no hand') if not self.present else 'not out' if not self.offered(now) else 'no object')
             # Only a hand that STOPS out of reach is an offer out of reach: in the band, slower than 0.10 m/s, for shake_still_s.
@@ -644,7 +728,11 @@ class TargetMixin:
                 self.d455_veto_t, self.evidence = now, 0.0
                 self.set_phase('RETURN', 'false alarm: the D405 sees the hand empty')
                 return home_p, home_R
-            if self.object_state(now)[1]:
+            # 12/12/2026 (the user: "it must always go down and, if it does not take it, try again"; twin RN: 2 second descents in 88
+            # hand-overs: after a miss the D405, right over the hand, lost the object for a moment and 'object gone' sent the arm home):
+            # for grasp_retry_grace_s after a retry the object is not called gone (the arm rises, the D405 sees it again). The KUKA's
+            # retry (grasp_verdict 'retry') is the same; its D405 kept the object in view
+            if self.object_state(now)[1] and now - getattr(self, 'retry_t', -1e9) > getattr(self, 'retry_grace', 0.0):
                 self.gone_t = now
                 self.remember_left(now)
                 # 20/11 (the user's note, 162429 at 118.9 s: "I put the object on the table: say the object is not in the hand, not 'lost'")
@@ -689,6 +777,8 @@ class TargetMixin:
                 self.done_t = now
                 self.set_phase('RETURN', 'grasp done' if after in (None, 'held') else 'grasp missed: ' + after)
             return self.lift_goal
+        if self.phase == 'RETURN' and hasattr(self, 'flight_give') and self.flight_give(now):   # 10/12: an empty hand held out while returning with the object
+            return self.p_t.copy(), home_R
         if self.phase == 'RETURN':
             # After "object gone" only evidence that came after it counts, and none in the first restart_after_gone_s.
             restart = (sum(1 for t in self.hold_hits if now - t <= 0.5 and t > self.gone_t) >= 6 if now - self.hold_t <= 1.0

@@ -2,7 +2,7 @@
 """Light hand / held-object detector for the grasp node (object_detector:=yolo): a YOLO11s-seg network with three classes
 (hand_free, hand_holding, held_object), trained in .hand_tmp/hoi_yolo (31/10/2026, run11_ep1). Same call, same palm-centred
 crop (CROP_M) and the same gates of Hands23._detect, so the rest of the node (confirm / release, measure, /handover/hand_object,
-HGGD region) is unchanged; the outline is the network's own mask (no EfficientTAM: it made the masks worse, 31/10).
+grasp region) is unchanged; the outline is the network's own mask (no EfficientTAM: it made the masks worse, 31/10).
 
   YoloHands(weights)(bgr, depth, palm_px, palm_z, fx, keep=False, nearest=False) -> (observed, obj | None)
   obj = {'mask': full-image bool, 'hand': full-image bool, 'score': float}

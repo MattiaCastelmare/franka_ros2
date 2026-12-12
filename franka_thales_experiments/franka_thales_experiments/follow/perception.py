@@ -352,6 +352,8 @@ class PerceptionMixin:
             c3 = np.array([msg.object_centroid_3d.x, msg.object_centroid_3d.y, msg.object_centroid_3d.z])
             ok3 = bool(np.isfinite(c3).all() and np.linalg.norm(c3) > 0.01)
             self.give_hits = [x for x in self.give_hits if now - x[0] <= 2.0] + [(now, c3 if ok3 else None)]
+            if ok3 and getattr(self, 'over_object', 0.0) > 0.0:
+                self.obj_box = (now, c3, np.array([msg.dimensions.x, msg.dimensions.y, msg.dimensions.z], float))
         if msg.valid and msg.object_present:
             self.empty_clock = 0.0
             self.object_as_palm(msg, stamp(msg.header))

@@ -26,10 +26,11 @@ from franka_thales_experiments.follow.gesture import GestureMixin
 from franka_thales_experiments.follow.inspect import InspectMixin
 from franka_thales_experiments.follow.world_state import WorldStateMixin
 from franka_thales_experiments.follow.franka_hand import FrankaHandMixin
+from franka_thales_experiments.follow.give_force import GiveForceMixin
 from franka_thales_experiments.utils.params import yaml_params
 
 
-class HandoverManager(FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionMixin, ReleaseMixin, TargetMixin, GraspCycleMixin, GestureMixin, InspectMixin, Node):
+class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionMixin, ReleaseMixin, TargetMixin, GraspCycleMixin, GestureMixin, InspectMixin, Node):
 
     def __init__(self):
         super().__init__('handover_manager')
@@ -40,6 +41,7 @@ class HandoverManager(FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionM
         self._init_robot(par)
         self._init_state(par)
         self._init_franka_hand(par)   # FR3: the Franka Hand read and commanded here (no gripper_state node)
+        self._init_give_force(par)    # 10/12: FR3 give released by the external force (follow/give_force.py)
 
         self.create_subscription(JointState, str(par('joint_states_topic')), self.on_js, 1)   # FR3: /NS_1/joint_states
         self.create_subscription(HandState, '/handover/hand_state', self.on_hand, 10)
@@ -99,7 +101,11 @@ class HandoverManager(FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionM
         self.offset_raw = bool(par('view_offset_from_raw_palm'))
         self.reach_req = self.reach_res = None
         import threading
-        threading.Thread(target=self.reach_worker, daemon=True).start()
+        import os as _os
+        # 10/12/2026 twin lockstep (grasp_sim/lockstep_site/lockstep.py): the reachability in the step (targets.clamp_reach)
+        self.lockstep = _os.environ.get('GRASP_SIM_LOCKSTEP', '0') == '1'
+        if not self.lockstep:
+            threading.Thread(target=self.reach_worker, daemon=True).start()
         self.create_timer(1.0 / self.rate, self.step)
         self.get_logger().info('handover_manager ready: HOME')
 
@@ -327,6 +333,28 @@ class HandoverManager(FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionM
         self.update_world(now)
         self.decide_give_after_grasp(now)
         p_goal, R_goal = self.goal(now)
+        p_goal, R_goal = self.up_and_over(p_goal, R_goal, now)   # 11/12
+        self._R_goal_dbg = R_goal   # 12/12 diag (grasp_cycle 'turning to its heading')
+        bxy, bz = getattr(self, 'goal_band_xy', 0.0), getattr(self, 'goal_band_z', 0.0)
+        if (bxy > 0.0 or bz > 0.0) and self.phase in ('CONFIRM', 'FOLLOW'):
+            # 12/12/2026 (the user: "oscillations and up-and-down motions of the robot must be kept to the minimum"; twin RN: the TCP 22 cm
+            # up and down per approach, 2+ reversals in 80 % of them; the goal (the standoff) moves with the tracked palm and its noise):
+            # a soft dead band on the goal while approaching: it moves only by what goes beyond follow_goal_band_xy_m sideways and
+            # follow_goal_band_z_m vertically (a hand really moving is still followed, less the band)
+            hg = getattr(self, '_goal_held', None)
+            if hg is None or getattr(self, '_goal_held_phase_t', None) != self.phase_t and self.phase == 'CONFIRM':
+                hg = np.asarray(p_goal, float).copy()
+            d = np.asarray(p_goal, float) - hg
+            dxy, dz = d[:2], d[2]
+            nxy = float(np.linalg.norm(dxy))
+            if nxy > bxy:
+                hg[:2] += dxy * (1.0 - bxy / nxy)
+            if abs(dz) > bz:
+                hg[2] += dz - np.sign(dz) * bz
+            self._goal_held, self._goal_held_phase_t = hg, self.phase_t
+            p_goal = hg.copy()
+        else:
+            self._goal_held = None
         # With no task running the target IS the arm (FK of the joints), so the views show where it is and the next task starts
         # from there; in STOP only when the arm goes away from the stop pose (moved by pose_server).
         if not self.enabled and self.phase in ('HOME', 'STOP'):

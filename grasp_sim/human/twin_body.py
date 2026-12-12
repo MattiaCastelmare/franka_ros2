@@ -1115,21 +1115,18 @@ class TwinBody:
         self.tree = tree
         # 10/12/2026 (the twin at 0.65-0.80 x real time; cProfile 9/12: fingers() 9 ms a call, half of place_person): the curl angles
         # depend only on the object's pose in the hand frame (and the grip): kept while that pose moves less than 2 mm, the phalanges
-        # then placed with them (no rays / KD-tree queries). GRASP_SIM_FINGER_CACHE=0: as before
+        # then placed with them (no rays / KD-tree queries)
         ckey = None
-        if m is not None and V is not None and len(V) and os.environ.get('GRASP_SIM_FINGER_CACHE', '1') == '1':
+        if m is not None and V is not None and len(V):
             idx = [0, len(V) // 3, (2 * len(V)) // 3, len(V) - 1]
             rel = np.round((np.asarray(V)[idx] - palm) @ Rh / 0.002).astype(int)
             tt_ = getattr(self, 'thumb_target', None)
             ttr = tuple(np.round((np.asarray(tt_, float) - palm) @ Rh / 0.002).astype(int)) if tt_ is not None else None
             fc_ = getattr(self, 'finger_curls', None)
             # 10/12 (the user: "decide the grip at the start: the fingers stay still and are only carried by the arm"): the key is
-            # the grip itself (object, mode, hand), not the object's pose in the hand: the fingers are solved once per offer.
-            # GRASP_SIM_FINGER_CACHE=pose: re-solved when the object moves 2 mm in the hand
+            # the grip itself (object, mode, hand), not the object's pose in the hand: the fingers are solved once per offer
             ckey = (hand, getattr(self, 'grip', None), side, len(V),
                     tuple(sorted((k_, tuple(v_)) for k_, v_ in fc_.items())) if fc_ else None)
-            if os.environ.get('GRASP_SIM_FINGER_CACHE_MODE', 'grip') == 'pose':
-                ckey = ckey + (tuple(rel.ravel()), ttr)
         cache = getattr(self, '_finger_cache', None)
         hit = cache is not None and ckey is not None and cache[0] == ckey
         angles = cache[1] if hit else {}

@@ -8,7 +8,7 @@ builtin_interfaces/Time source_stamp
 geometry_msgs/Pose pose
 # Gripper opening of the grasp [m].
 float32 width
-# HGGD score of this grasp, not a calibrated probability.
+# score of this grasp (evaluator), not a calibrated probability.
 float32 score
 # 0..1: score clipped to [0, 1] times (1 + recent grasps within 3 cm and 30 deg of this one) /
 # (1 + recent grasps), over the last 10 frames: a grasp that keeps coming back is more trustworthy.

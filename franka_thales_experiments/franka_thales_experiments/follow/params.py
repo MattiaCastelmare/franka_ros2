@@ -3,6 +3,7 @@
 par(name) declares a ROS parameter with its value from config/params/handover_manager.yaml (override: -p name:=value).
 """
 from ament_index_python.packages import get_package_share_directory
+import os
 import numpy as np
 from scipy.spatial.transform import Rotation
 import yaml
@@ -260,7 +261,8 @@ class ParamsMixin:
         self.max_acc = float(par('target_max_acc_m_s2'))
         self.pad_track_deg = float(par('grasp_agree_deg'))  # 1/12: the same agreement as the commit (declared once)
         self.gc = GraspCommit(n_commit=int(par('grasp_commit_n')), agree_deg=self.pad_track_deg, keep_s=float(par('grasp_keep_s')),
-                              n_switch=int(par('grasp_switch_n')), hold_s=float(par('grasp_switch_hold_s')))
+                              n_switch=int(par('grasp_switch_n')), hold_s=float(par('grasp_switch_hold_s')),
+                              abs_pad=bool(par('grasp_commit_abs_pad')))   # 12/12
         self.grip = GripOffset(prior=(self.prior_radial, 0.0), max_rate=float(par('grip_offset_max_rate_m_s')))  # prior: view_offset_prior_radial_m
         self.palm_gap_v = 0.0
         self.lost_grace = bool(par('palm_lost_grace'))  # tried 8/11 (test K): 191456 at 222 s unchanged, 172406 at 85.9 s (recorded D405) 1.64 -> 2.87 s: off
@@ -331,6 +333,9 @@ class ParamsMixin:
         # 9/12 (FR3 twin, its own cell: the offered object 0.50-0.60 m over the base, the D405 at home 0.49 m, below it): in CONFIRM
         # the camera at least confirm_above_m over the palm, so that it looks at the hand from above. 0 = off (the KUKA's geometry)
         self.confirm_above = float(par('confirm_above_m'))
+        # 11/12 (the user: "it bumped the object at the start"): see targets.up_and_over
+        self.over_object, self.over_radius = float(par('over_object_m')), float(par('over_radius_m'))
+        self.obj_box = None   # (time, centre, size of the object's box along the base axes) from the D455
         self.confirm_fraction = float(par('confirm_fraction'))
         self.confirm_far_fraction, self.confirm_far_hits = float(par('confirm_far_fraction')), int(par('confirm_far_hits'))  # 16/11, see targets.py  # CONFIRM goes this far towards the view pose
         self.grasp_max_age = float(par('grasp_max_age_s'))  # 9/11 lab: 0.4 -> 0.8, 'grasp old' held 16 of the waits (2-3 poses/s live)
@@ -449,6 +454,8 @@ class ParamsMixin:
         self.lift_m = float(par('lift_m'))
         self.abort_wait = float(par('grasp_abort_wait_s'))   # 24/11: an abort in the PUSH waits this long, still, for the gripper's firing
         self.abort_move = float(par('grasp_abort_move_m'))   # hand moved this far during the way down: back up
+        self.descend_palm_deadband = float(par('grasp_descend_palm_deadband_m'))   # 11/12: see grasp_cycle.grasp_goal; 0 = off
+        self.heading_sticky_s = float(par('grasp_heading_sticky_s'))   # 11/12: see targets.camera_away; 0 = off
         self.abort_speed = float(par('grasp_abort_speed_m_s'))
         self.abort_speed_hold = float(par('grasp_abort_speed_hold_s'))   # 10/12: the speed over abort_speed this long (0 = at once, as before)
         self.cooldown_s = float(par('after_grasp_cooldown_s'))
@@ -533,7 +540,8 @@ class ParamsMixin:
     def _init_robot(self, par):
         """The kinematic chains (TCP and D405) and the joint limits."""
         self.chain = KinematicChain.from_urdf(urdf_xml(), 'base', tcp_frame())
-        with open(get_package_share_directory('franka_thales_experiments') + '/config/d405_extrinsics.yaml', encoding='utf-8') as f:
+        ext = os.environ.get('FR3_D405_EXTRINSICS') or get_package_share_directory('franka_thales_experiments') + '/config/d405_extrinsics.yaml'   # 11/12: the twin's mount
+        with open(ext, encoding='utf-8') as f:
             e = yaml.safe_load(f)
         qe, te = e['rotation'], e['translation']
         self.T_link_cam = np.eye(4)

@@ -1,31 +1,8 @@
 #!/usr/bin/env python3
-"""Grasp pose node of grasp_method:=improved (robot_handover.launch.py, hand_tracker.launch.py, parameters in
-config/grasp_improved.yaml; scripts/handover_grasp.py stays the base method): the grasp pose node with a human-like preference among the
-HGGD grasps that pass its checks. The node picks the best HGGD score; here every score is first weighted by
-
-  palm    approach along -palm normal (palm up: from above, perpendicular to the hand)        sigma PALM_DEG
-  turn    approach close to the present TCP approach axis (least re-orientation of the wrist) sigma TURN_DEG
-  yaw     closing axis close to the present finger axis (mod 180 deg)                         sigma YAW_DEG
-  com     grasp centre close to the centroid of the object points (bench 28/10: grasps far from the centre of
-          mass turn the object and drop it; sim 29/10 table: HGGD scored the screwdriver shaft tip, 15 cm away)
-                                                                                              sigma COM_M
-  short   on an elongated object (principal axes of its points, ratio > ELONGATED) the fingers close across it,
-          perpendicular to its long axis (taken by the short side)                              sigma SHORT_DEG
-
-w = exp(-(a_palm/s1)^2 - (a_turn/s2)^2 - (a_yaw/s3)^2), floored at FLOOR: HGGD still says where the object can be
-grasped, the weights only say how a person would take it.
-
-Geometric candidates (analytic_grasps), added to every HGGD output before the node's checks, as the top-down /
-principal-axis grasps of the tabletop literature (Dex-Net 2.0, GPD; the 6-DoF networks keep them through the same
-collision and reachability filters): approach along -palm normal (palm up / object on a table: from above), pads at
-the middle of the object along the approach (half its width, at most MID_MAX; HGGD puts them just under the visible
-surface: sim 27 and 29/10 the ball closed on its cap 3 cm above its centre and slipped) but PAD_ABOVE over its lowest
-point, centred on the centroid, fingers across the short axis; an object wider than the opening: on its edge (cup
-rim), fingers across the edge. Same checks as the HGGD grasps (object between the fingers, hand, collisions). Why: sim 29/10 on the 5090 (round 1), the ball on an open
-palm was 0/3: side and low grasps won on score, the executor rejected them (IK, joint limit) or turned the wrist
-200-400 deg per trial, the controller reset on the jumping target.
-
-  POSE_SCRIPT=.../handover_grasp_prior.py (exp.launch.py), run as 'handover_grasp_prior.py pose --ros-args ...'
+"""FR3 grasp pose node, middle layer (on grasp_pose_base.py, under grasp_pose_rl.py): the D405 hand skeleton cached per frame, the
+grasps the brain could not reach (/handover/grasp_rejected) skipped for reject_s, the palm's orientation helpers and the publishing
+with the pads backed off from the palm. Its analytic top-down grasps (Dex-Net 2.0 / GPD style: approach along -palm normal, pads at the
+object's middle, fingers across its short axis) are used by grasp_pose_rl.py as candidates.
 """
 
 import os
@@ -39,7 +16,7 @@ from rclpy.time import Time
 from scipy.spatial.transform import Rotation
 from tf2_ros import TransformException
 
-import grasp_pose_hggd as HG
+import grasp_pose_base as HG
 
 PALM_DEG, TURN_DEG, YAW_DEG, COM_M, SHORT_DEG, ELONGATED, FLOOR = 30.0, 45.0, 60.0, 0.03, 30.0, 1.4, 0.02
 # ELONGATED 1.4 (was 2.0): the 11 x 6 cm mouse (1.8) got no short-side preference and was approached closing along its 11 cm
@@ -114,10 +91,6 @@ class PriorPoseNode(HG.GraspPoseNode):
         self.off = set(filter(None, str(self.declare_parameter('rules_off', '').value).split(',')))
         self._rejected = []   # (time, tip, approach axis)
         self.create_subscription(PoseStamped, '/handover/grasp_rejected', self._on_rejected, 10)
-        if self.backend is not None:
-            hggd = self.backend
-            self.backend = lambda rgb, depth, K, region: self.analytic_grasps(hggd(rgb, depth, K, region), depth, K,
-                                                                               region, rgb)
         self._skel = (None, None)  # (rgb frame, its hand skeleton): computed once, for the candidates and the node's checks
 
     def _on_rejected(self, msg):
@@ -131,7 +104,7 @@ class PriorPoseNode(HG.GraspPoseNode):
         super().track(rgb_msg, depth_msg)
 
     def d405_pose(self, stamp):
-        self._pose = super().d405_pose(stamp)  # the D405 pose of the frame HGGD is about to run on
+        self._pose = super().d405_pose(stamp)  # the D405 pose of the frame the cycle is about to run on
         self._stamp = stamp
         return self._pose
 
@@ -177,7 +150,7 @@ class PriorPoseNode(HG.GraspPoseNode):
         """Where a person would take a held object from the giver: the part outside the giver's hand nearest the object
         centroid (screwdriver held by the handle: the handle just out of the fist, not the shaft tip, not inside the fist).
         sim 31/10: 'com' pulled every grasp to the centroid inside the fist, the screwdriver was 'near hand' in 72% of the
-        HGGD cycles. The centroid itself without a skeleton or with too little exposed object."""
+        cycles. The centroid itself without a skeleton or with too little exposed object."""
         c = P.mean(0)
         if skeleton is None:
             return c
@@ -189,7 +162,7 @@ class PriorPoseNode(HG.GraspPoseNode):
         return Pf[np.linalg.norm(Pf - Pf[k], axis=1) < 0.02].mean(0)
 
     def analytic_grasps(self, g, depth, K, region, rgb=None):
-        """HGGD grasps (camera frame, graspnet axes) + the geometric ones of the object region."""
+        """The given grasps (camera frame, graspnet axes) + the geometric ones of the object region."""
         if self._pose is None:
             return g
         R, t_cam = self._pose
@@ -384,8 +357,8 @@ class PriorPoseNode(HG.GraspPoseNode):
             from_above = axes[:, :, 0] @ -palm[1] > np.cos(np.radians(PALM_UP_APPROACH_DEG))
             if 'from_above' not in self.off:
                 keep_only = from_above if keep_only is None else keep_only & from_above
-            # every grasp (HGGD's too) backed off along its approach until its pads are PAD_ABOVE over the object's bottom on the
-            # palm: HGGD put some pad centres at the bottom, the executor pushed them into the palm (sim 31/10: up to 329 N)
+            # every grasp backed off along its approach until its pads are PAD_ABOVE over the object's bottom on the
+            # palm: the networks put some pad centres at the bottom, the executor pushed them into the palm (sim 31/10: up to 329 N)
             pp = min(list(self.palms), key=lambda q: abs(q[0] - t), default=None)
             if pp is not None and abs(pp[0] - t) <= 0.3 and 'backoff' not in self.off:
                 n = palm[1] / np.linalg.norm(palm[1])

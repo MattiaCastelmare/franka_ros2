@@ -222,7 +222,12 @@ class RuckigFollower(Node):
         self.dq_goal, self._ik_done = np.zeros(N), None
         self._ik_ms = []
         import threading
-        threading.Thread(target=self.ik_worker, daemon=True).start()
+        import os as _os
+        # 10/12/2026 twin lockstep (grasp_sim/lockstep_site/lockstep.py): the IK in the step, not in its thread; the joints' age in
+        # simulated time (the wall time between two ticks is the other processes' work, not a stopped driver)
+        self.lockstep = _os.environ.get('GRASP_SIM_LOCKSTEP', '0') == '1'
+        if not self.lockstep:
+            threading.Thread(target=self.ik_worker, daemon=True).start()
         self.create_timer(1.0 / self.rate, self.step)
         self.create_timer(2.0, self.log)
         self.get_logger().info(f'ruckig_follower ready: v_max {np.round(self.v_max, 2).tolist()}, '
@@ -237,7 +242,7 @@ class RuckigFollower(Node):
         if len(msg.velocity) == len(msg.name):
             vel = dict(zip(msg.name, msg.velocity))
             self.qd_meas = np.array([vel[j] for j in JOINTS])
-        self.q_t = _time.monotonic()
+        self.q_t = self.get_clock().now().nanoseconds * 1e-9 if getattr(self, 'lockstep', False) else _time.monotonic()
         if self.ref is None:  # start: reference = the arm, at rest
             self.ref = [self.q_meas.copy(), np.zeros(N), np.zeros(N)]
         v = self.ref[1] if self.ref is not None else np.zeros(N)
@@ -395,6 +400,7 @@ class RuckigFollower(Node):
         if self.q_goal is not None and float(np.max(np.abs(q_goal - self.q_goal))) > self.max_goal_jump and self.jump_n < 25:
             self.jump_n += 1
             self.ik_fail += 1
+            self.ik_jumps = getattr(self, 'ik_jumps', 0) + 1   # 12/12 diag: misses by configuration jump
             return True
         self.jump_n = 0
         if gen != self.goal_gen:
@@ -413,6 +419,7 @@ class RuckigFollower(Node):
             self.q_goal, self.dq_goal = q_goal, dq
         if err >= 0.02:
             self.ik_fail += 1
+            self.ik_err_max = max(getattr(self, 'ik_err_max', 0.0), float(err))   # 12/12 diag: how far the IK stays
         return True
 
     def _integrate(self, I, e, ki, saturated):
@@ -535,7 +542,9 @@ class RuckigFollower(Node):
             return
         if self.a_hi is not None:
             self.adapt_limits()
-        if _time.monotonic() - self.q_t > 0.05:  # no joints from the driver (controller stopped): do not wind up
+        if self.lockstep:
+            self.ik_once()
+        if (self.get_clock().now().nanoseconds * 1e-9 if self.lockstep else _time.monotonic()) - self.q_t > 0.05:  # no joints from the driver (controller stopped): do not wind up
             self.ref, self.q_goal = [self.q_meas.copy(), np.zeros(N), np.zeros(N)], None
             self.I_track[:], self.I_pos[:] = 0.0, 0.0
             self.hold_p, self.hold_t, self.hold_q = None, 0.0, None
@@ -628,8 +637,10 @@ class RuckigFollower(Node):
             self.get_logger().info(f'tracking |ref - q| {1000 * np.max(np.abs(self.ref[0] - self.q_meas)):.1f} mrad, '
                                    f'|v_ref| {np.max(np.abs(self.ref[1])):.2f} rad/s, IK misses {self.ik_fail}' + (f', holds {self.holds}' if self.hold_enter > 0.0 else '')
                                    + (f', IK {np.median(self._ik_ms):.1f} ms (p90 {np.percentile(self._ik_ms, 90):.1f}, {len(self._ik_ms) / 2.0:.0f}/s)' if self._ik_ms else '')
-                                   + (f', HRC speed cap {self.cart_scaled} cycles' if self.cart_scaled else ''), throttle_duration_sec=2.0)
+                                   + (f', HRC speed cap {self.cart_scaled} cycles' if self.cart_scaled else '')
+                                   + (f', IK jumps {getattr(self, "ik_jumps", 0)}, IK err max {100 * getattr(self, "ik_err_max", 0.0):.1f} cm' if self.ik_fail else ''), throttle_duration_sec=2.0)
             self.ik_fail = 0
+            self.ik_jumps, self.ik_err_max = 0, 0.0
             self.cart_scaled = 0
             self._ik_ms = []
 

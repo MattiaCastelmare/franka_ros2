@@ -3,7 +3,7 @@
 
   bag -> human_hand_tracker -> kalman_hand -> hand_state_estimator -> distance_handover_estimator
          grasp (Hands23 object), hand_visualizer (debug images), hand_logger (CSV in results/)
-         optional: grasp pose (start_grasp_pose), rviz (start_rviz), debug video (record_video)
+         optional: rviz (start_rviz), debug video (record_video)
 Node parameters: config/hand_tracking.yaml; the arguments below override the most used ones.
 """
 
@@ -63,12 +63,8 @@ def generate_launch_description():
         DeclareLaunchArgument('rtmw_mode', default_value='lightweight'),
         # D405 on the gripper as second view (used only if its images + TF arrive)
         DeclareLaunchArgument('gripper_camera', default_value='true'),
-        DeclareLaunchArgument('start_grasp_pose', default_value='false'),
         # object detector of the grasp node: hands23 (default) | yolo (light network, utils/yolo_hands.py)
         DeclareLaunchArgument('object_detector', default_value='hands23'),
-        # grasp pose node: base (handover_grasp.py) | improved (handover_grasp_prior.py, config/grasp_improved.yaml) | rl
-        # (handover_grasp_rl.py)
-        DeclareLaunchArgument('grasp_method', default_value='base'),
         DeclareLaunchArgument('start_rviz', default_value='true'),
         DeclareLaunchArgument('record_video', default_value='false'),
         DeclareLaunchArgument('publish_base_alias_tf', default_value='true'),
@@ -87,39 +83,6 @@ def generate_launch_description():
         pipeline_node('hand_state_estimator'),
         pipeline_node('distance_handover_estimator', name='distance_handover_estimator'),
         pipeline_node('grasp', {'object_detector': arg('object_detector')}, yaml=False),
-
-        # grasp pose -> /handover/grasp_pose (HGGD on the main camera and on the D405)
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp.py', 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=true'],
-                       output='screen', condition=IfCondition(PythonExpression(
-                           ["'", arg('start_grasp_pose'), "' == 'true' and '", arg('grasp_method'), "' == 'base'"]))),
-        # grasp_method:=improved: the pose node of handover_grasp_prior.py with config/grasp_improved.yaml
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp_prior.py', 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=true', '--params-file',
-                            PathJoinSubstitution([FindPackageShare('franka_experiments'), 'config', 'grasp_improved.yaml']),
-                            *os.environ.get('POSE_ARGS', '').split()],  # extra -p name:=value (ablations, 4/11)
-                       output='screen', condition=IfCondition(PythonExpression(
-                           ["'", arg('start_grasp_pose'), "' == 'true' and '", arg('grasp_method'), "' == 'improved'"]))),
-        # grasp_method:=passive: the KUKA snap-gripper push grasp (copy of kuka-thales handover_grasp_passive.py) on this
-        # pipeline, to check it on real D405 frames with the FR3 bags (4/11 night)
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp_passive.py', 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=true', *os.environ.get('POSE_ARGS', '').split()],
-                       output='screen', condition=IfCondition(PythonExpression(
-                           ["'", arg('start_grasp_pose'), "' == 'true' and '", arg('grasp_method'), "' == 'passive'"]))),
-        # grasp_method:=rl: the pose node of handover_grasp_rl.py (policy trained in simulation, models/rl_grasp/policy.pt)
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp_rl.py', 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=true', '--params-file',
-                            PathJoinSubstitution([FindPackageShare('franka_experiments'), 'config', 'grasp_improved.yaml']),
-                            *os.environ.get('POSE_ARGS', '').split()],  # extra -p name:=value (ablations, 4/11)
-                       output='screen', condition=IfCondition(PythonExpression(
-                           ["'", arg('start_grasp_pose'), "' == 'true' and '", arg('grasp_method'), "' == 'rl'"]))),
-        # grasp_method:=hybrid: the policy's grasps first, the geometric ones of improved as the fallback
-        ExecuteProcess(cmd=['python3', SCRIPTS + 'handover_grasp_hybrid.py', 'pose',
-                            '--ros-args', '-p', 'use_sim_time:=true', '--params-file',
-                            PathJoinSubstitution([FindPackageShare('franka_experiments'), 'config', 'grasp_improved.yaml']),
-                            *os.environ.get('POSE_ARGS', '').split()],  # extra -p name:=value (ablations, 4/11)
-                       output='screen', condition=IfCondition(PythonExpression(
-                           ["'", arg('start_grasp_pose'), "' == 'true' and '", arg('grasp_method'), "' == 'hybrid'"]))),
 
         # visualisation and logging
         pipeline_node('hand_visualizer', yaml=False),

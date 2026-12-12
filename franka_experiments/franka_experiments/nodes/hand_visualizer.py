@@ -7,7 +7,7 @@
   status      speed, distance, palm UP / SIDE / DOWN (hysteresis on normal.z), timestamp, '*' = estimated;
               palm coordinates in the base frame, observer state, grasp executor phase
   prediction  hand + velocity x 0.2 s (red), when the velocity is fresh
-  object      Hands23 outline of the last detection (the one HGGD uses), on the image of the camera it ran on,
+  object      Hands23 outline of the last detection (the one the grasp node uses), on the image of the camera it ran on,
               moved by the image motion since the detection frame (detections are ~0.2-0.3 s old: unmoved, the
               outline lags behind the moving hand): median Lucas-Kanade flow of corners inside the outline, else
               the motion of the filtered palm (main-camera palm, coarse on the D405)

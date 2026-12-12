@@ -140,6 +140,10 @@ class ReleaseMixin:
         """The D405 looks at the palm and calls it empty: d405_veto_frames raw "empty hand" in d405_veto_window_s with the palm in its image, no "held"."""
         if self.d405_veto_n <= 0:
             return False
+        # 11/12: not while the arm is still on its way to the standoff (the hand at the image's edge, the object not yet in it: 'empty')
+        if (getattr(self, 'phase', None) == 'CONFIRM' and getattr(self, 'over_object', 0.0) > 0.0 and getattr(self, 'prev_goal', None) is not None
+                and float(np.linalg.norm(self.prev_goal - self.p_t)) > 0.04):
+            return False
         # In CONFIRM only the frames of the look itself count (from 0.3 s after it began), not those of the hand moving in.
         since = self.phase_t + 0.3 if getattr(self, 'phase', None) == 'CONFIRM' else -1e9
         recent = [x for x in self.d405_raw if now - x[0] <= self.d405_veto_win and x[2] and x[0] >= since]
@@ -163,7 +167,8 @@ class ReleaseMixin:
             self.armed_since = now
         if self.armed_since is not None and now - self.armed_since >= self.rearm_s and (self.holding or self.give_on or self.given_empty):
             self.holding, self.give_on, self.given_empty = False, False, False
-            self.rearm_wait, self.await_cmd = False, True
+            newer = getattr(self, 'gripper_active', False) and self.grasp_on and self.cmd_t > (getattr(self, 'grip_t', None) or 0.0)
+            self.rearm_wait, self.await_cmd = False, not newer
             self.get_logger().info('the D405 sees the gripper armed: nothing in it (taken, or a give stopped before the release); '
                                    'waiting for a new command')
         if self.rearm_wait and self.armed_since is not None and now - self.armed_since >= self.rearm_s:
@@ -174,6 +179,12 @@ class ReleaseMixin:
                 self.await_cmd = False
                 self.say_pub.publish(String(data="Thanks. I'll try again."))
                 self.get_logger().info('gripper re-armed after a missed grasp: the grasp goes on')
+            elif getattr(self, 'gripper_active', False) and self.grasp_on and self.cmd_t > (getattr(self, 'grip_t', None) or 0.0):
+                # 11/12 (the user, on the videos: "the robot moves only when I take the hand back and offer again"): the Franka Hand opens by
+                # itself, and the 'grasp' came after the last closing: that IS the new command. It was thrown away when the fingers had
+                # opened (4-5 s lost, until the person offered again)
+                self.await_cmd = False
+                self.get_logger().info('the hand is open again, the grasp command came after the last closing: going on')
             else:
                 # 18/11 (the user: "after the re-arm it waits for a new command"): the task of before does not start again by itself
                 self.await_cmd = True

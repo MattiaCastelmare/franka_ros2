@@ -866,6 +866,50 @@ def palm_approach_ok_batch(R):
     return down | flat
 
 
+def grasp_tiers(P, palm_z, R, up, canon_deg=20.0, stand_h=0.08, stand_ratio=1.2, a1_deg=30.0):
+    """11/12/2026, the user's rule from the 3D labels (38 scenes) and the twin videos: grasps are simple, from above and from the
+    side are the defaults, oblique only if none is found; which goes first depends on how the object sits on the hand (a can
+    STANDING on the palm: from the side; the same can LYING on it: from above), i.e. its height against its width / length.
+      standing  its top >= stand_h over the palm (palm up) and >= stand_ratio x its horizontal long side, its horizontal short side
+                within the open gripper (7.6 cm): tier 0 = from the side (approach within canon_deg of the horizontal),
+                tier 1 = from above
+      otherwise tier 0 = A1, from above with the fingers on the two short sides (closing axis within a1_deg of the object's
+                horizontal minor axis), tier 1 = the other canonical ones
+    from above = approach within canon_deg of the vertical, downwards (it may lean towards the robot: the FR3 often reaches a
+    high offer from above only leaning 10-15 deg, the pregrasp straight above being out of reach); tier 2 = oblique.
+    P the object points (base frame), R (n, 3, 3) the grasps. -> (tiers (n,), standing, (h, short, long))"""
+    R = np.asarray(R, dtype=np.float64).reshape(-1, 3, 3)
+    apz = R[:, :, 2] @ Z
+    cd = np.radians(canon_deg)
+    top = -apz >= np.cos(cd)
+    side = np.abs(apz) <= np.sin(cd)
+    tiers = np.full(len(R), 2, dtype=np.int64)
+    if len(P) < 20:
+        tiers[top | side] = 1
+        return tiers, False, (0.0, 0.0, 0.0)
+    P = np.asarray(P, dtype=np.float64)
+    # robust (11/12 evening, T41: the standing can read 8.8-10.6 cm wide and 7 cm tall from the D405, the mask's bleed onto the
+    # fingers): the sides from the points >= 1.5 cm over the palm (palm up; the fingers are lower), 5-95 % percentiles
+    Q = P[P[:, 2] >= palm_z + 0.015] if up else P
+    if len(Q) < 20:
+        Q = P
+    xy = Q[:, :2] - Q[:, :2].mean(0)
+    w, v = np.linalg.eigh(xy.T @ xy)
+    minor = np.r_[v[:, 0], 0.0]
+    pr = lambda x: float(np.percentile(x, 95) - np.percentile(x, 5))
+    ws, wl = pr(xy @ v[:, 0]), pr(xy @ v[:, 1])
+    h = float(np.percentile(P[:, 2], 98) - palm_z) if up else pr(P[:, 2])
+    standing = bool(h >= stand_h and h >= stand_ratio * wl and ws <= FINGER_OPEN * 2.0 - 0.004)
+    if standing:
+        tiers[side] = 0
+        tiers[top & ~side] = 1
+    else:
+        a1 = top & (np.abs(R[:, :, 1] @ minor) >= np.cos(np.radians(a1_deg)))
+        tiers[a1] = 0
+        tiers[(top | side) & ~a1] = 1
+    return tiers, standing, (h, ws, wl)
+
+
 def action_of_batch(P, R, cv, A):
     """action_of for N poses at once (4/11: one call per candidate cost ~50 us, ~100 candidates per frame)."""
     P, R = np.asarray(P, dtype=np.float64), np.asarray(R, dtype=np.float64)

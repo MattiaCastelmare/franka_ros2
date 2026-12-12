@@ -50,8 +50,8 @@ def _realsense(serial, extra=None):
         launch_arguments={'align_depth.enable': 'true', 'serial_no': serial, **(extra or {})}.items())], scoped=True, forwarding=False)
 
 
-# grasp pose node per grasp_method: rl = the FR3 RL grasp (policy + evaluator gq5n2, the twin's reference), base = HGGD
-POSE_SCRIPTS = {'base': 'grasp_pose_hggd.py', 'rl': 'grasp_pose_rl.py'}
+# grasp pose node per grasp_method: rl = the FR3 grasp node (rules + evaluator, grasp_fr3_finale.sh)
+POSE_SCRIPTS = {'rl': 'grasp_pose_rl.py'}
 # the reference configuration of the FR3 grasp (tools/fr3_twin/simula.py, measured 10-11/11 in the full simulation)
 RL_POSE_ARGS = ['-p', 'propagate_s:=3.0', '-p', 'reject_s:=4.0', '-p', 'approach_thresh_deg:=85.0', '-p', 'cuda_graph:=true',
                 '-p', 'fuse_s:=0.5', '-p', 'executor_overshoot_m:=0.0', '-p', 'gq5_trt:=none',
@@ -196,9 +196,9 @@ def generate_launch_description():
         DeclareLaunchArgument('gripper_camera', default_value='true',
                               description='use the D405 for the hand close to the gripper'),
         DeclareLaunchArgument('start_grasp', default_value='false', description='object_in_hand: the object held in the hand (YOLO)'),
-        DeclareLaunchArgument('start_grasp_pose', default_value='false', description='HGGD grasp pose node'),
+        DeclareLaunchArgument('start_grasp_pose', default_value='false', description='grasp pose node'),
         DeclareLaunchArgument('grasp_method', default_value='rl',
-                              description='grasp pose node: rl (FR3 RL grasp, gq5n2) | base (HGGD)'),
+                              description='grasp pose node: rl (the only one)'),
         DeclareLaunchArgument('start_d455_object', default_value='true'),
         DeclareLaunchArgument('replay_arm_gate', default_value='false', description='20/11: bag replays: D405 frames only where the simulated arm is where the recorded one was'),
         DeclareLaunchArgument('sim_clock', default_value='false', description='20/11: true: every node on use_sim_time (/clock from a bag player, scripts/replay_slow.sh)'),

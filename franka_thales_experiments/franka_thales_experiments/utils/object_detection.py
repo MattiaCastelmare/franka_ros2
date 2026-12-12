@@ -89,7 +89,7 @@ def observation_fresh(t_state, t_observed, hold_s):
 
 def outline_px(o, shift, multi):
     """HandObjectState outline: the largest piece, or (multi) every piece separated by (-1, -1)
-    (grasp_pose_hggd.outline_polys reads both)."""
+    (grasp_pose_base.outline_polys reads both)."""
     if not multi or len(o.get('pieces', [])) < 2:
         return np.round(o['contour'] + shift).astype(int).ravel().tolist()
     flat = []

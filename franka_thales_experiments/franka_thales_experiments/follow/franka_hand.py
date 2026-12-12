@@ -24,6 +24,7 @@ class FrankaHandMixin:
 
     def _init_franka_hand(self, par):
         self.hand_names = list(par('hand_finger_joints'))
+        self.grip_wide = float(par('hand_grip_wide_m'))             # 11/12: > 0: stopped this much wider than the object there = on the person's hand
         self.hand_open_min = float(par('hand_open_min_width_m'))     # opening of a ready hand (fully open 0.08 m)
         self.hand_empty = float(par('hand_empty_width_m'))           # closed on nothing: narrower than this
         self.hand_settle_s = float(par('hand_settle_s'))
@@ -32,11 +33,16 @@ class FrankaHandMixin:
         self.home_real_m, self.home_real_deg = float(par('home_real_m')), float(par('home_real_deg'))   # 10/12: HOME = the measured TCP home           # 10/12: false = back home before any new look (targets RETURN)
         self.hand_lift_after_s = float(par('hand_lift_after_s'))
         self.touch_high = float(par('hand_touch_high_m'))
+        self.block_close, self.block_side = float(par('hand_block_close_m')), float(par('hand_block_side_m'))   # 12/12
         self.lateral_tol = float(par('hand_lateral_tol_m'))
         self.descend_refine = bool(par('grasp_descend_refine'))
         self.standoff_tol, self.standoff_deg = float(par('grasp_standoff_tol_m')), float(par('grasp_standoff_deg'))
         self.standoff_goal = bool(par('grasp_standoff_goal'))
         self.standoff_wait = float(par('grasp_standoff_wait_s'))
+        self.standoff_keep = bool(par('grasp_standoff_keep'))
+        self.retry_grace = float(par('grasp_retry_grace_s'))
+        self.heading_rare = bool(par('grasp_heading_rare'))   # 12/12: see targets.camera_away
+        self.goal_band_xy, self.goal_band_z = float(par('follow_goal_band_xy_m')), float(par('follow_goal_band_z_m'))   # 12/12: handover_manager   # 12/12: see targets (FOLLOW, object gone)
         self.standoff_reach_m = float(par('grasp_standoff_reach_m'))   # 10/12 v32: 0 = off   # 10/12 v31: at most this long held at the standoff gate     # 10/12: with a fresh grasp the follow goes to its standoff pose   # 10/12: the real TCP at the standoff before the descent
         self.grip_pinch_n, self.grip_pinch_s = float(par('grip_pinch_n')), float(par('grip_pinch_s'))   # 10/12: a closing on the hand opens again
         self.fast_score, self.fast_hand_v, self.fast_align_deg = float(par('grasp_fast_score')), float(par('grasp_fast_hand_v')), float(par('grasp_fast_align_deg'))   # 10/12: the fast lane      # 10/12: the heading follows the newest D405 grasps on the way down          # 10/12: the last cm of the descent only with the TCP this close sideways
@@ -132,7 +138,8 @@ class FrankaHandMixin:
         if self.hand_closed_cmd and held is False and self.phase not in ('DESCEND', 'GRIP'):
             self.hand_cmd(False, 'closed on nothing: ready again')
         # a give: the person's hand at the object, still, for hand_present_open_s -> open (the object is taken)
-        if self.phase == 'PRESENT' and self.hand_closed_cmd:
+        # (10/12: not with the force release, follow/give_force.py: there the force decides)
+        if self.phase == 'PRESENT' and self.hand_closed_cmd and not getattr(self, 'gf_on', False):
             near = (self.palm_raw is not None and getattr(self, 'p_t', None) is not None
                     and float(np.linalg.norm(self.palm_raw - self.p_t)) <= 0.12 and getattr(self, 'is_still', False))
             self.hand_present_since = (self.hand_present_since or now) if near else None
