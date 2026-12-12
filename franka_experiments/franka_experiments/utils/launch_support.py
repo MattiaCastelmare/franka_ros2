@@ -294,6 +294,11 @@ def _generate_torque_yaml(is_real, arm_id, command_topic, gazebo, lpf_alpha,
         '',
         '      rt_torque_controller:',
         '        type: franka_rt_controllers/RtTorqueController',
+        '',
+        # Hand guiding (robot_mode, voice "franka collab"): zero torque, the firmware compensating gravity.
+        # Declared only; easy_torque robot_layer:=only loads it inactive
+        '      gravity_compensation_example_controller:',
+        '        type: franka_example_controllers/GravityCompensationExampleController',
     ]
     if is_real:
         lines += [
@@ -310,6 +315,11 @@ def _generate_torque_yaml(is_real, arm_id, command_topic, gazebo, lpf_alpha,
         '',
         '/**:',
         '  joint_state_broadcaster:',
+        '    ros__parameters:',
+        f'      arm_id: "{arm_id}"',
+        '',
+        '/**:',
+        '  gravity_compensation_example_controller:',
         '    ros__parameters:',
         f'      arm_id: "{arm_id}"',
         '',

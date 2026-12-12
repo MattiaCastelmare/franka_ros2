@@ -121,6 +121,10 @@ _SINGLE_THREAD_BLAS = {
 # Kd di rt_torque_controller in Gazebo
 _SIM_D_GAINS = [30.0, 30.0, 30.0, 25.0, 10.0, 10.0, 1.0]
 
+# Hand guiding (robot_mode mode:=hand_guiding, voice "franka collab"): franka_example_controllers' zero-torque
+# controller, the firmware compensating gravity: the arm is moved by hand
+HAND_GUIDING_CONTROLLER = 'gravity_compensation_example_controller'
+
 def _as_bool(value) -> bool:
     return str(value).strip().lower() in ('1', 'true', 'yes', 'y', 'on')
 
@@ -216,11 +220,13 @@ def _real_robot_actions(p, controllers_yaml, cm_name, use_fake):
         )
         actions.append(TimerAction(period=2.0, actions=[pin_rt_thread]))
 
-    actions.append(TimerAction(period=2.5, actions=_filter_and_dynamics_nodes(p, False)))
+    actions += _gated(p, _filter_and_dynamics_nodes(p, False)
+                      + [TimerAction(period=1.5, actions=_commander_nodes(p, False))], 2.5)
     actions.append(TimerAction(period=3.0, actions=[_rviz_node(p, False)]))
-    actions.append(TimerAction(period=4.0, actions=_commander_nodes(p, False)))
 
-    if _cbf_enabled(p) or _as_bool(p['human']):
+    # sim_sphere on the real robot: a VIRTUAL obstacle in place of the camera (no real_time_distance), to tell the
+    # execution from the perception (kuka-thales 13/11/2026)
+    if (_cbf_enabled(p) and not p['sim_sphere']) or _as_bool(p['human']):
         # RealSense driver with depth aligned to color, as human.launch.py
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
@@ -229,8 +235,9 @@ def _real_robot_actions(p, controllers_yaml, cm_name, use_fake):
             # publish_tf off: the driver's camera_color_frame -> camera_color_optical_frame
             launch_arguments={'align_depth.enable': 'true', 'publish_tf': 'false'}.items(),
         ))
-    if _cbf_enabled(p):
+    if _cbf_enabled(p) and not p['sim_sphere']:
         actions.append(TimerAction(period=2.5, actions=[_real_time_distance_node()]))
+    actions += _sphere_nodes(p)
     if _as_bool(p['human']):
         actions.extend(_human_nodes(p, False))
     actions += [_logger_node(p, False), _visualizer_node(False)]
@@ -317,18 +324,14 @@ def _simulation_actions(p, controllers_yaml, cm_name):
     if _as_bool(p['gui']):
         actions.append(TimerAction(period=3.0, actions=[_rviz_node(p, True)]))
 
-    actions += [_logger_node(p, True), _visualizer_node(True)]
+    actions += [_logger_node(p, True), _visualizer_node(True)] + _sphere_nodes(p)
     if _as_bool(p['human']):
         actions.extend(_human_nodes(p, True))
         if p['human_bag']:
             # Camera topics only and NO --clock: Gazebo owns /clock. The image stamps stay
             # those of the recording; the tracker only uses their differences, and
             # cbf_safety_filter falls back to the receipt time for an implausible capture age.
-            actions.append(TimerAction(period=5.0, actions=[ExecuteProcess(
-                cmd=['ros2', 'bag', 'play', os.path.expanduser(p['human_bag']), '--loop',
-                     '--read-ahead-queue-size', '1000', '--topics', *_CAMERA_TOPICS],
-                output='screen',
-            )]))
+            actions.append(_bag_play(p, 5.0))
     return actions
 
 
@@ -375,11 +378,11 @@ def _python_twin_actions(p, controllers_yaml):
             namespace=ns, output='screen', additional_env=_SINGLE_THREAD_BLAS,
             parameters=[controllers_yaml] + ([os.path.expanduser(p['twin_params'])] if p['twin_params'] else []),
         ),
-        TimerAction(period=1.0, actions=_filter_and_dynamics_nodes(p, False)),
-        TimerAction(period=3.0, actions=_commander_nodes(p, False)),
+        *_gated(p, _filter_and_dynamics_nodes(p, False)
+                + [TimerAction(period=2.0, actions=_commander_nodes(p, False))], 1.0),
         _logger_node(p, False),
         _visualizer_node(False),
-    ]
+    ] + _sphere_nodes(p)
     if _as_bool(p['gui']):
         actions.append(TimerAction(period=1.0, actions=[_rviz_node(p, False)]))
     if _as_bool(p['human']):
@@ -395,12 +398,8 @@ def _python_twin_actions(p, controllers_yaml):
         else:
             actions.extend(_human_nodes(p, False))
             if p['human_bag']:
-                # Camera topics only, on the wall clock like the twin
-                actions.append(TimerAction(period=3.0, actions=[ExecuteProcess(
-                    cmd=['ros2', 'bag', 'play', os.path.expanduser(p['human_bag']), '--loop',
-                         '--read-ahead-queue-size', '1000', '--topics', *_CAMERA_TOPICS],
-                    output='screen',
-                )]))
+                # Camera topics and the recorded robot, on the wall clock like the twin
+                actions.append(_bag_play(p, 3.0))
     return actions
 
 
@@ -448,9 +447,43 @@ def _filter_and_dynamics_nodes(p, use_sim_time):
                     ('human_prediction_s', 'human_prediction_horizon_s'),
                     ('human_k0_cbf', 'extra_k0_cbf'), ('human_k1_cbf', 'extra_k1_cbf')) if p[arg]},
                 'extra_distance_topics': [_HUMAN_PER_LINK_TOPIC if _as_bool(p['human']) else ''],
+                # shield-aware MPC: the rows for the MPC to hold u_0 to (utils/shield_rows.py)
+                **({'publish_shield_rows': True} if _shield_aware(p) else {}),
             }],
         ))
     return nodes
+
+
+def _shield_aware(p) -> bool:
+    """mpc_shield_rows > 0 with the CBF behind the MPC: the CBF publishes its rows, the MPC holds u_0 to them."""
+    return p['commander'] == 'mpc' and _cbf_enabled(p) and bool(p.get('mpc_shield_rows')) \
+        and int(p['mpc_shield_rows']) > 0
+
+
+_SIM_SPHERE_STATE_TOPIC = '/sim_obstacle/sphere'   # sphere_distance's [x, y, z, r, vx, vy, vz]
+_CAMERA_PER_LINK_TOPIC = '/cbf/per_link_distances'
+
+
+def _floats(text, n):
+    values = [float(v) for v in str(text).strip('[] ').split(',') if v.strip()]
+    if len(values) != n:
+        raise RuntimeError(f'expected {n} numbers, got {text!r}')
+    return values
+
+
+def _sphere_nodes(p):
+    """sim_sphere: a sphere with exact distances on the camera's topic (nodes/sphere_distance.py), fixed or
+    reaching in at the same task phase of every cycle (sim_sphere_motion)."""
+    if not p['sim_sphere']:
+        return []
+    return [Node(
+        package='franka_experiments', executable='sphere_distance', name='sphere_distance', output='screen',
+        additional_env=_SINGLE_THREAD_BLAS,
+        parameters=[{'sphere': _floats(p['sim_sphere'], 4), 'topic': _CAMERA_PER_LINK_TOPIC,
+                     'joint_state_topic': _FAST_JOINT_STATES, 'state_topic': _SIM_SPHERE_STATE_TOPIC,
+                     **({'motion': _floats(p['sim_sphere_motion'], 6)} if p['sim_sphere_motion'] else {}),
+                     **({'trigger_phase': p['sim_sphere_trigger']} if p['sim_sphere_trigger'] else {})}],
+    )]
 
 
 def _real_time_distance_node():
@@ -469,10 +502,70 @@ def _real_time_distance_node():
     )
 
 
+def _gate_topics(p) -> list:
+    """The obstacle sources the CBF reads in this run (camera or sim sphere, human): distance_gate waits for all."""
+    if not _cbf_enabled(p):
+        return []
+    topics = []
+    if p['sim_sphere'] or _as_bool(p['real']):
+        topics.append(_CAMERA_PER_LINK_TOPIC)
+    if _as_bool(p['human']):
+        topics.append(_HUMAN_PER_LINK_TOPIC)
+    return topics
+
+
+def _gated(p, control, delay):
+    """The control chain and the commanders (`control`, actions): with the CBF and an obstacle source, started by
+    distance_gate once the robot publishes its state and every source has reported every control point clear of
+    d_safe for 2 s (kuka-thales 9/11/2026: a robot that would start inside the barrier does not move); else
+    (gate:=false, no obstacle source) after `delay` s."""
+    topics = _gate_topics(p)
+    if not (topics and _as_bool(p['gate'])):
+        return [TimerAction(period=delay, actions=control)]
+    gate = Node(package='franka_experiments', executable='distance_gate', name='distance_gate', output='screen',
+                parameters=[{'topics': topics, 'joint_state_topic': _FAST_JOINT_STATES, 'margin': 0.0,
+                             'label': 'controller and commander'}])
+
+    def start_control(event, _context):
+        if event.returncode == 0:
+            return control
+        return [LogInfo(msg='[easy_torque] distance_gate stopped: nothing started')]
+    return [gate, RegisterEventHandler(OnProcessExit(target_action=gate, on_exit=start_control))]
+
+
+_RECORDED_JOINT_STATES = '/recorded/joint_states'   # the bag's /NS_1/franka/joint_states, in a twin with human_bag
+
+
+def _bag_run(p) -> bool:
+    """A recorded person replayed next to a simulated robot (human_bag, not on the real robot)."""
+    return _as_bool(p['human']) and bool(p['human_bag']) and not _as_bool(p['real'])
+
+
+def _extrinsics_path(p) -> str:
+    """The hand-eye calibration: config/camera_extrinsics.yaml, or with a bag the camera_extrinsics.yaml saved in
+    the bag's folder when there is one (kuka-thales: the camera moved and was recalibrated after the older bags,
+    the person would be placed tens of cm off with today's calibration)."""
+    if _bag_run(p):
+        own = os.path.join(os.path.expanduser(p['human_bag']), 'camera_extrinsics.yaml')
+        if os.path.exists(own):
+            return own
+    return os.path.join(get_package_share_directory('franka_experiments'), 'config', 'camera_extrinsics.yaml')
+
+
+def _bag_play(p, period):
+    """The bag's camera topics and its recorded robot (remapped: never on the simulated robot's joint states),
+    looped, on the wall clock (NO --clock: the image stamps stay those of the recording)."""
+    return TimerAction(period=period, actions=[ExecuteProcess(
+        cmd=['ros2', 'bag', 'play', os.path.expanduser(p['human_bag']), '--loop',
+             '--read-ahead-queue-size', '1000', '--topics', *_CAMERA_TOPICS, _FAST_JOINT_STATES,
+             '--remap', f'{_FAST_JOINT_STATES}:={_RECORDED_JOINT_STATES}'],
+        output='screen',
+    )])
+
+
 def _human_nodes(p, use_sim_time):
     """Human-arm perception feeding the CBF (same nodes as human.launch.py)."""
-    pkg_share = get_package_share_directory('franka_experiments')
-    extrinsics = load_robot_config(os.path.join(pkg_share, 'config', 'camera_extrinsics.yaml'))
+    extrinsics = load_robot_config(_extrinsics_path(p))
     tr, rot = extrinsics['translation'], extrinsics['rotation']
     camera_tf = Node(
         package='tf2_ros',
@@ -501,8 +594,11 @@ def _human_nodes(p, use_sim_time):
         LogInfo(msg=f'[easy_torque] human perception: tracker, distance → {_HUMAN_PER_LINK_TOPIC}'),
         camera_tf,
         # pose_model: rtmw (GPU, index on the fingertip) | mediapipe; '' = human_params.yaml (rtmw)
+        # With a bag in the twin the tracker's robot check runs on the recorded robot (the one in the images), from
+        # the bag's joint states: TF holds the simulated robot
         human_node('human_tracker', 'human_tracker',
-                   {'pose_model': p['human_pose_model']} if p['human_pose_model'] else None),
+                   {**({'pose_model': p['human_pose_model']} if p['human_pose_model'] else {}),
+                    **({'robot_check_joint_states': _RECORDED_JOINT_STATES} if _bag_run(p) else {})}),
         human_node('human_distance', 'human_distance', {'joint_state_topic': _FAST_JOINT_STATES}),
     ]
 
@@ -537,29 +633,73 @@ def _logger_node(p, use_sim_time):
     )
 
 
+_TASKS = ('pick_place', 'circular', 'taught')
+
+
+def _taught_file(p) -> str:
+    from franka_experiments.utils.taught_path import default_file
+    return os.path.expanduser(p['taught_file']) if p['taught_file'] else default_file()
+
+
+def _qddot_out(p) -> list:
+    """robot_layer:=none without the CBF: the commanders' q̈ straight onto /NS_1/qddot_safe, the topic the running
+    robot layer's qddot_to_torque and controller read (with the CBF it publishes there)."""
+    if p.get('robot_layer', 'all') == 'none' and not _cbf_enabled(p):
+        return [(_QDDOT_NOM_TOPIC, _QDDOT_SAFE_TOPIC)]
+    return []
+
+
 def _commander_nodes(p, use_sim_time):
-    """The pick & place commander and, with commander:=mpc, mpc_commander tracking its preview."""
+    """The task commander (task:=pick_place | circular) and, with commander:=mpc, mpc_commander tracking its
+    preview."""
     mpc = p['commander'] == 'mpc'
-    nodes = [Node(
-        package='franka_experiments',
-        executable='pick_place_qddot_commander',
-        name='pick_place_qddot_commander',
-        namespace=p['namespace'],
-        output='screen',
-        additional_env=_SINGLE_THREAD_BLAS,
+    z_extra = float(p['task_z_offset']) if p['task_z_offset'] else 0.0
+    if p['task'] not in _TASKS:
+        raise RuntimeError(f"task must be one of {_TASKS}, got '{p['task']}'")
+    if p['task'] == 'circular':
+        # pentagon_qddot_commander: the circle in front of the robot (config/circular.yaml).
         # With the MPC it is only the task: preview, phase, clock, no q̈
-        parameters=[{'use_sim_time': use_sim_time, 'reference_only': mpc,
-                     **({'resume_at_checkpoint': _as_bool(p['resume_at_checkpoint'])}
-                        if p['resume_at_checkpoint'] else {}),
-                     **({'clock_enabled': _as_bool(p['task_clock'])} if p['task_clock'] else {}),
-                     **({'z_offset': float(p['task_z_offset'])} if p['task_z_offset'] else {})}],
-    )]
+        task = {'use_sim_time': use_sim_time, 'reference_only': mpc,
+                **({'radius': float(p['circle_radius'])} if p['circle_radius'] else {}),
+                **({'center_xyz': _floats(p['circle_center'], 3)} if p['circle_center'] else {}),
+                **({'z_offset': z_extra} if z_extra else {})}
+        circular = os.path.join(get_package_share_directory('franka_experiments'), 'config', 'circular.yaml')
+        nodes = [Node(
+            package='franka_experiments',
+            executable='pentagon_qddot_commander',
+            name='pentagon_qddot_commander',
+            namespace=p['namespace'],
+            remappings=_qddot_out(p),
+            output='screen',
+            additional_env=_SINGLE_THREAD_BLAS,
+            parameters=[circular, task],
+        )]
+    else:
+        nodes = [Node(
+            package='franka_experiments',
+            executable='pick_place_qddot_commander',
+            name='pick_place_qddot_commander',
+            namespace=p['namespace'],
+            remappings=_qddot_out(p),
+            output='screen',
+            additional_env=_SINGLE_THREAD_BLAS,
+            # With the MPC it is only the task: preview, phase, clock, no q̈
+            parameters=[{'use_sim_time': use_sim_time, 'reference_only': mpc,
+                         **({'resume_at_checkpoint': _as_bool(p['resume_at_checkpoint'])}
+                            if p['resume_at_checkpoint'] else {}),
+                         **({'clock_enabled': _as_bool(p['task_clock'])} if p['task_clock'] else {}),
+                         # task:=taught: the points marked in hand guiding, run by the pick & place commander
+                         **({'waypoints_file': _taught_file(p)} if p['task'] == 'taught' else {}),
+                         # taught points are where they were marked: no z_offset on them
+                         **({'z_offset': z_extra} if z_extra and p['task'] != 'taught' else {})}],
+        )]
     if mpc:
         nodes.append(Node(
             package='franka_experiments',
             executable='mpc_commander',
             name='mpc_commander',
             namespace=p['namespace'],
+            remappings=_qddot_out(p),
             output='screen',
             additional_env=_SINGLE_THREAD_BLAS,
             # config/mpc_<profile>.yaml on top of mpc.yaml (kuka: the KUKA's tested settings), the arguments last
@@ -570,6 +710,10 @@ def _commander_nodes(p, use_sim_time):
                          **({'branch_step': int(p['mpc_branch_step'])} if p['mpc_branch_step'] else {}),
                          **({'forecast_model': p['mpc_forecast_model']} if p['mpc_forecast_model'] else {}),
                          **({'transit_scale': float(p['mpc_transit_scale'])} if p['mpc_transit_scale'] else {}),
+                         **({'shield_rows': int(p['mpc_shield_rows'])} if _shield_aware(p) else {}),
+                         # sim_sphere: the MPC plans around the same sphere (exact geometry)
+                         **({'static_spheres': _floats(p['sim_sphere'], 4),
+                             'sphere_topic': _SIM_SPHERE_STATE_TOPIC} if p['sim_sphere'] else {}),
                          **({'fast_rate_hz': float(p['mpc_fast_hz'])} if p['mpc_fast_hz'] else {}),
                          **({'build_rate_hz': float(p['mpc_build_hz'])} if p['mpc_build_hz'] else {}),
                          # the build process needs the re-solve (it publishes); old timing: mpc_fast_hz:=0 mpc_build_hz:=0
@@ -622,6 +766,10 @@ def _record_bag_action():
             '-o', ['recorded_bags/', LaunchConfiguration('run_name')],
             '/NS_1/joint_states',
             '/NS_1/franka/joint_states',
+            # the commands, the CBF's status and the person as the controllers got them (kuka-thales list):
+            # what the offline replays and scripts/mpc_cbf_alignment.py read back
+            '/NS_1/qddot_nom', '/NS_1/qddot_safe', '/NS_1/torque_cmd', '/NS_1/cbf_status',
+            '/human/left_arm_state', '/human/right_arm_state', _HUMAN_PER_LINK_TOPIC,
             '/camera/camera/aligned_depth_to_color/camera_info',
             '/camera/camera/aligned_depth_to_color/image_raw',
             '/camera/camera/color/camera_info',
@@ -631,6 +779,94 @@ def _record_bag_action():
         ],
         output='screen',
     )
+
+
+_ROBOT_LAYERS = ('all', 'only', 'none')
+_PERCEPTION_LAYERS = ('task', 'only', 'none')
+
+
+def _dynamics_node(use_sim_time):
+    """qddot_to_torque of the robot layer (robot_layer:=only): fixed input /NS_1/qddot_safe, the q̈ of whatever
+    runs on top (a task's CBF or commander, pose_server)."""
+    return Node(package='franka_experiments', executable='qddot_to_torque', name='qddot_to_torque',
+                output='screen', additional_env=_SINGLE_THREAD_BLAS, parameters=[{'use_sim_time': use_sim_time}])
+
+
+def _robot_layer_actions(p, controllers_yaml, cm_name, use_fake, twin):
+    """robot_layer:=only (voice_commander, from kuka-thales): the robot alone, kept up across task launches. Real:
+    franka_bringup, rt_torque_controller active and the gravity compensation controller loaded inactive (hand
+    guiding, robot_mode), the RT thread pinned; twin: the FR3 twin. Plus qddot_to_torque on /NS_1/qddot_safe."""
+    if twin:
+        ns = p['namespace']
+        return [
+            Node(package='robot_state_publisher', executable='robot_state_publisher', namespace=ns,
+                 parameters=[{'robot_description': _twin_robot_description(p)}], output='log'),
+            Node(package='joint_state_publisher', executable='joint_state_publisher', name='joint_state_publisher',
+                 namespace=ns, parameters=[{'source_list': ['franka/joint_states'], 'rate': 30,
+                                            'use_robot_description': False}], output='log'),
+            Node(package='franka_experiments', executable='torque_simulator', name='rt_torque_controller',
+                 namespace=ns, output='screen', additional_env=_SINGLE_THREAD_BLAS,
+                 parameters=[controllers_yaml] + ([os.path.expanduser(p['twin_params'])] if p['twin_params'] else [])),
+            _dynamics_node(False),
+        ]
+    actions = [IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(
+            get_package_share_directory('franka_bringup'), 'launch', 'franka.launch.py')),
+        launch_arguments={'arm_id': p['arm_id'], 'robot_ip': p['robot_ip'], 'namespace': p['namespace'],
+                          'use_fake_hardware': p['use_fake_hardware'],
+                          'fake_sensor_commands': p['fake_sensor_commands'],
+                          'load_gripper': p['load_gripper'], 'controllers_yaml': controllers_yaml}.items())]
+    spawners = [Node(package='controller_manager', executable='spawner',
+                     arguments=['rt_torque_controller', '--controller-manager', cm_name], output='screen'),
+                Node(package='controller_manager', executable='spawner',
+                     arguments=[HAND_GUIDING_CONTROLLER, '--controller-manager', cm_name, '--inactive'],
+                     output='screen')]
+    actions.append(TimerAction(period=2.0, actions=spawners))
+    rt_pin_cpu = str(p['rt_pin_cpu']).strip()
+    if rt_pin_cpu and not use_fake:
+        actions.append(TimerAction(period=2.0, actions=[ExecuteProcess(
+            cmd=['bash', os.path.join(get_package_share_directory('franka_experiments'), 'scripts',
+                                      'pin_rt_thread.sh'), rt_pin_cpu, '60'], output='screen')]))
+    actions.append(TimerAction(period=2.5, actions=[_dynamics_node(False)]))
+    return actions
+
+
+def _perception_layer_actions(p, twin):
+    """The perception a task reads, without the robot: camera (real), real_time_distance (real), the human chain
+    (camera, bag or synthetic person), the 2D overlay. perception_layer:=only keeps it up for the session."""
+    actions = []
+    if not twin:
+        actions.append(IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(os.path.join(
+                get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py')),
+            launch_arguments={'align_depth.enable': 'true', 'publish_tf': 'false'}.items()))
+        actions.append(TimerAction(period=2.5, actions=[_real_time_distance_node()]))
+        actions.extend(_human_nodes(p, False))
+    elif p['human_source'] == 'synthetic':
+        actions += [Node(package='franka_experiments', executable='synthetic_human', name='synthetic_human',
+                         output='screen'),
+                    Node(package='franka_experiments', executable='human_distance', name='human_distance',
+                         output='screen', additional_env=_SINGLE_THREAD_BLAS,
+                         parameters=[{'joint_state_topic': _FAST_JOINT_STATES}])]
+    else:
+        actions.extend(_human_nodes(p, False))
+        if p['human_bag']:
+            actions.append(_bag_play(p, 3.0))
+    return actions + [_visualizer_node(False)]
+
+
+def _task_layer_actions(p, twin):
+    """robot_layer:=none: a task on the robot layer already up (no driver, no qddot_to_torque): the CBF (if any)
+    and the commanders, gated as always, the logger, the sphere, RViz, and the perception unless
+    perception_layer:=none (then the running perception layer publishes it)."""
+    control = _filter_and_dynamics_nodes(p, False)[1:]          # without qddot_to_torque (the robot layer's)
+    actions = _gated(p, control + [TimerAction(period=1.0, actions=_commander_nodes(p, False))], 0.5)
+    actions += [_logger_node(p, False)] + _sphere_nodes(p)
+    if p['perception_layer'] != 'none' and (_as_bool(p['human']) or _cbf_enabled(p)):
+        actions += _perception_layer_actions(p, twin)
+    if _as_bool(p['gui']):
+        actions.append(TimerAction(period=1.0, actions=[_rviz_node(p, False)]))
+    return actions
 
 
 def _launch_all(context):
@@ -669,6 +905,7 @@ def _launch_all(context):
         'mpc_branch_step': LaunchConfiguration('mpc_branch_step').perform(context).strip(),
         'mpc_forecast_model': LaunchConfiguration('mpc_forecast_model').perform(context).strip(),
         'mpc_transit_scale': LaunchConfiguration('mpc_transit_scale').perform(context).strip(),
+        'mpc_shield_rows': LaunchConfiguration('mpc_shield_rows').perform(context).strip(),
         'human_pose_model': LaunchConfiguration('human_pose_model').perform(context).strip().lower(),
         'mpc_profile': LaunchConfiguration('mpc_profile').perform(context).strip().lower() or 'full',
         'mpc_fast_hz': LaunchConfiguration('mpc_fast_hz').perform(context).strip(),
@@ -680,6 +917,14 @@ def _launch_all(context):
         'resume_at_checkpoint': LaunchConfiguration('resume_at_checkpoint').perform(context).strip().lower(),
         'task_clock': LaunchConfiguration('task_clock').perform(context).strip().lower(),
         'task_z_offset': LaunchConfiguration('task_z_offset').perform(context).strip(),
+        'task': LaunchConfiguration('task').perform(context).strip().lower() or 'pick_place',
+        'circle_radius': LaunchConfiguration('circle_radius').perform(context).strip(),
+        'taught_file': LaunchConfiguration('taught_file').perform(context).strip(),
+        'circle_center': LaunchConfiguration('circle_center').perform(context).strip(),
+        'sim_sphere': LaunchConfiguration('sim_sphere').perform(context).strip(),
+        'gate': LaunchConfiguration('gate').perform(context).strip().lower(),
+        'sim_sphere_motion': LaunchConfiguration('sim_sphere_motion').perform(context).strip(),
+        'sim_sphere_trigger': LaunchConfiguration('sim_sphere_trigger').perform(context).strip(),
     }
     if p['control_mode'] not in _CONTROL_MODES:
         raise RuntimeError(f"control_mode must be one of {_CONTROL_MODES}, got '{p['control_mode']}'")
@@ -690,6 +935,16 @@ def _launch_all(context):
     if p['human_source'] not in _HUMAN_SOURCES:
         raise RuntimeError(f"human_source must be one of {_HUMAN_SOURCES}, got '{p['human_source']}'")
     twin = not _as_bool(p['real']) and p['simulator'] == 'python'
+    p['robot_layer'] = LaunchConfiguration('robot_layer').perform(context).strip().lower() or 'all'
+    p['perception_layer'] = LaunchConfiguration('perception_layer').perform(context).strip().lower() or 'task'
+    if p['robot_layer'] not in _ROBOT_LAYERS:
+        raise RuntimeError(f"robot_layer must be one of {_ROBOT_LAYERS}, got '{p['robot_layer']}'")
+    if p['perception_layer'] not in _PERCEPTION_LAYERS:
+        raise RuntimeError(f"perception_layer must be one of {_PERCEPTION_LAYERS}, got '{p['perception_layer']}'")
+    if p['perception_layer'] == 'only' and p['robot_layer'] != 'none':
+        raise RuntimeError('perception_layer:=only runs alone: robot_layer:=none')
+    if p['robot_layer'] != 'all' and not (_as_bool(p['real']) or twin):
+        raise RuntimeError('robot_layer:=only|none: the real robot or the python twin (not Gazebo)')
     if p['human_source'] == 'synthetic' and not twin:
         raise RuntimeError('human_source:=synthetic needs real:=false simulator:=python')
 
@@ -714,13 +969,21 @@ def _launch_all(context):
         tau_max_scale=float(p['tau_max_scale']),
         # The q̈ the PD integrates must be the one qddot_to_torque turns into τ_ff:
         # the CBF output with the filter, the nominal commander without it
-        accel_topic=_QDDOT_SAFE_TOPIC if _cbf_enabled(p) else _QDDOT_NOM_TOPIC,
+        accel_topic=(_QDDOT_SAFE_TOPIC if _cbf_enabled(p) or p['robot_layer'] != 'all'
+                     else _QDDOT_NOM_TOPIC),
     )
     if not real and not twin:
         rt_params['d_gains'] = _SIM_D_GAINS   # Gazebo only: the twin keeps the real robot's gains
     controllers_yaml = pick_controllers_yaml(p['controllers_yaml'], use_fake, rt_params)
     cm_name = resolve_controller_manager_name(p['namespace'])
 
+    layer, perception = p['robot_layer'], p['perception_layer']
+    if layer == 'only':
+        return _robot_layer_actions(p, controllers_yaml, cm_name, use_fake, twin)
+    if perception == 'only':
+        return _perception_layer_actions(p, twin)
+    if layer == 'none':
+        return _task_layer_actions(p, twin)
     if real:
         return _real_robot_actions(p, controllers_yaml, cm_name, use_fake)
     if twin:
@@ -829,6 +1092,79 @@ def generate_launch_description():
                 default_value='',
                 description="mpc_commander transit_scale: w_position times this where the task moves, full "
                             "where it stops (pick, place, home); 1 = the same at every step; '' = mpc.yaml"
+            ),
+            DeclareLaunchArgument(
+                'task',
+                default_value='pick_place',
+                description="pick_place (pick_place_qddot_commander) | circular (pentagon_qddot_commander, "
+                            "config/circular.yaml: a 25 cm circle in the vertical y-z plane in front of the robot) | "
+                            "taught (the points of taught_file, run by pick_place_qddot_commander). "
+                            "With commander:=mpc the task node only publishes the preview the MPC tracks"
+            ),
+            DeclareLaunchArgument(
+                'taught_file',
+                default_value='',
+                description="task:=taught: the yaml of the points marked in hand guiding (utils/taught_path.py: "
+                            "points [[x, y, z], ...] in fr3_link0); '' = taught_path.default_file() "
+                            "(KTE_TAUGHT_FILE, else next to the ROS logs)"
+            ),
+            DeclareLaunchArgument(
+                'circle_radius',
+                default_value='',
+                description="task:=circular: radius [m]; '' = circular.yaml (0.25)"
+            ),
+            DeclareLaunchArgument(
+                'circle_center',
+                default_value='',
+                description="task:=circular: centre [x,y,z] in fr3_link0; '' = circular.yaml ([0.4, 0, 0.45])"
+            ),
+            DeclareLaunchArgument(
+                'robot_layer',
+                default_value='all',
+                description="all = the robot (driver or twin) with the task, as always | only = the robot alone "
+                            "(+ qddot_to_torque on /NS_1/qddot_safe, the gravity compensation controller loaded "
+                            "for hand guiding), left up | none = the task on a robot already up (voice_commander)"
+            ),
+            DeclareLaunchArgument(
+                'perception_layer',
+                default_value='task',
+                description="task = the launch starts the perception it needs | only = camera, distances, the human "
+                            "chain and the overlay alone, kept up for the session (with robot_layer:=none) | "
+                            "none = a task on the running perception layer"
+            ),
+            DeclareLaunchArgument(
+                'gate',
+                default_value='true',
+                description="with control_mode:=cbf and an obstacle source (camera, sim_sphere, human): start the CBF "
+                            "chain and the commanders when the robot is up and distance_gate sees every control point "
+                            "clear of d_safe for 2 s (false = the fixed timers of before)"
+            ),
+            DeclareLaunchArgument(
+                'sim_sphere',
+                default_value='',
+                description="a VIRTUAL sphere [x,y,z,r] in fr3_link0 with exact distances (sphere_distance) on the "
+                            "camera's topic, in place of real_time_distance (also on the real robot); the MPC "
+                            "plans around it too. '' = none"
+            ),
+            DeclareLaunchArgument(
+                'sim_sphere_motion',
+                default_value='',
+                description="sim_sphere: [tx,ty,tz,delay,move_s,hold_s] = sim_sphere is the parking spot; each time "
+                            "the task enters sim_sphere_trigger, after delay s the sphere goes to [tx,ty,tz] in "
+                            "move_s s, stays hold_s s, comes back. '' = fixed"
+            ),
+            DeclareLaunchArgument(
+                'sim_sphere_trigger',
+                default_value='',
+                description="sim_sphere_motion: the task phase (/task/phase) that starts it; '' = LATERAL_TRANSFER"
+            ),
+            DeclareLaunchArgument(
+                'mpc_shield_rows',
+                default_value='32',
+                description="shield-aware MPC: with control_mode:=cbf behind commander:=mpc the CBF publishes its "
+                            "rows (/cbf/shield_rows) and the MPC holds its first input to up to this many of them, "
+                            "so the shield lets its command through (kuka-thales robot 3/12/2026: the shield's "
+                            "corrections about halved); only with the CBF behind the MPC; 0 = off"
             ),
             DeclareLaunchArgument(
                 'human_pose_model',

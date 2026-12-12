@@ -7,7 +7,8 @@ package_name = 'franka_experiments'
 setup(
     name=package_name,
     version='0.0.1',
-    packages=[package_name, package_name + '.nodes', package_name + '.utils', package_name + '.twin'],
+    packages=[package_name, package_name + '.nodes', package_name + '.utils', package_name + '.twin',
+              package_name + '.voice'],
     data_files=[
         ('share/ament_index/resource_index/packages', ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
@@ -45,6 +46,11 @@ setup(
             'cbf_velocity_filter = franka_experiments.nodes.cbf_velocity_filter:main',
             # === Torque pipeline 1 (acceleration-level) ===
             'pentagon_qddot_commander = franka_experiments.nodes.pentagon_qddot_commander:main',
+            'sphere_distance = franka_experiments.nodes.sphere_distance:main',
+            'distance_gate = franka_experiments.nodes.distance_gate:main',
+            'voice_commander = franka_experiments.nodes.voice_commander:main',
+            'pose_server = franka_experiments.nodes.pose_server:main',
+            'robot_mode = franka_experiments.nodes.robot_mode:main',
             'rl_policy_commander = franka_experiments.nodes.rl_policy_commander:main',
             'qddot_to_torque = franka_experiments.nodes.qddot_to_torque:main',
             'cbf_safety_filter = franka_experiments.nodes.cbf_safety_filter:main',
