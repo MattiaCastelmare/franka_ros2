@@ -8,13 +8,13 @@ control_mode:=cbf inserts the acceleration-level CBF between the two:
   /NS_1/qddot_nom → cbf_safety_filter → /NS_1/qddot_safe → qddot_to_torque
   and rt_torque_controller integrates /NS_1/qddot_safe (the same q̈ that becomes τ_ff).
 
-On the real robot control_mode:=cbf also starts real_time_distance (depth obstacles,
-/cbf/per_link_distances). human:=true adds the human-arm perception (tracker, distance,
-visualizer, logger); human_distance publishes /human/per_link_distances, which the
-filter merges with the depth obstacles.
+On the real robot control_mode:=cbf or commander:=mpc also starts real_time_distance (depth
+obstacles, /cbf/per_link_distances, read by the CBF and the MPC). human:=true adds the
+human-arm perception (tracker, distance, visualizer, logger); human_distance publishes
+/human/per_link_distances, which the filter merges with the depth obstacles.
 
 real:=true  (default)  franka bringup (driver + broadcasters) + RT pinning + RViz
-                       (+ RealSense driver with control_mode:=cbf or human:=true)
+                       (+ RealSense driver with control_mode:=cbf, commander:=mpc or human:=true)
 real:=false            Gazebo + robot_state_publisher + joint_state_publisher +
                        clock bridge + RViz, all under the same namespace as the
                        real robot so every node sees the same topics
@@ -228,7 +228,7 @@ def _real_robot_actions(p, controllers_yaml, cm_name, use_fake):
 
     # sim_sphere on the real robot: a VIRTUAL obstacle in place of the camera (no real_time_distance), to tell the
     # execution from the perception (kuka-thales 13/11/2026)
-    if (_cbf_enabled(p) and not p['sim_sphere']) or _as_bool(p['human']):
+    if _depth_obstacles(p) or _as_bool(p['human']):
         # RealSense driver with depth aligned to color, as human.launch.py
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
@@ -237,7 +237,7 @@ def _real_robot_actions(p, controllers_yaml, cm_name, use_fake):
             # publish_tf off: the driver's camera_color_frame -> camera_color_optical_frame
             launch_arguments=realsense_launch_args().items(),
         ))
-    if _cbf_enabled(p) and not p['sim_sphere']:
+    if _depth_obstacles(p):
         actions.append(TimerAction(period=2.5, actions=[_real_time_distance_node()]))
     actions += _sphere_nodes(p)
     if _as_bool(p['human']):
@@ -504,6 +504,12 @@ def _real_time_distance_node():
     )
 
 
+def _depth_obstacles(p) -> bool:
+    """real_time_distance runs and its obstacles reach the CBF AND the MPC (kuka-thales 16/11/2026: the MPC alone
+    plans around what the CBF would see): real robot, CBF or MPC, no virtual sphere in place of the camera."""
+    return _as_bool(p['real']) and not p['sim_sphere'] and (_cbf_enabled(p) or p['commander'] == 'mpc')
+
+
 def _gate_topics(p) -> list:
     """The obstacle sources the CBF reads in this run (camera or sim sphere, human): distance_gate waits for all."""
     if not _cbf_enabled(p):
@@ -713,6 +719,8 @@ def _commander_nodes(p, use_sim_time):
                          **({'forecast_model': p['mpc_forecast_model']} if p['mpc_forecast_model'] else {}),
                          **({'transit_scale': float(p['mpc_transit_scale'])} if p['mpc_transit_scale'] else {}),
                          **({'shield_rows': int(p['mpc_shield_rows'])} if _shield_aware(p) else {}),
+                         # the depth obstacles of real_time_distance, as the CBF (also from the perception layer)
+                         **({'depth_topic': _CAMERA_PER_LINK_TOPIC} if _depth_obstacles(p) else {}),
                          # sim_sphere: the MPC plans around the same sphere (exact geometry)
                          **({'static_spheres': _floats(p['sim_sphere'], 4),
                              'sphere_topic': _SIM_SPHERE_STATE_TOPIC} if p['sim_sphere'] else {}),
