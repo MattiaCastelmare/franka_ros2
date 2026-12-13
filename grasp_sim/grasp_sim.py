@@ -74,6 +74,7 @@ SWAY_M, SWAY_HZ = 0.003, 0.4
 # main camera frames where the D455 crop finds the held object (an assumption, not measured: the D455 detector of the KUKA lab
 # confirmed every offer of the 1/12 run); OIH_D405_NOISE_M: noise of the D405 object centre
 OIH_D455_FOUND = float(os.environ.get('GRASP_SIM_OIH_D455_FOUND', '0.8'))
+OIH_D455_NOISE_M = float(os.environ.get('GRASP_SIM_OIH_D455_NOISE_M', '0'))   # 13/12: per-frame error of the D455 object centre (0: exact)
 OIH_D405_NOISE_M = float(os.environ.get('GRASP_SIM_OIH_D405_NOISE_M', '0.005'))
 TRK_DROP = float(os.environ.get('GRASP_SIM_TRK_DROP', '0.0'))
 TRK_RHO = float(os.environ.get('GRASP_SIM_TRK_RHO', '0.0'))
@@ -544,7 +545,17 @@ class GraspSim(Node):
           (the palm, when it is inside the D405 image)."""
         found455 = bool(held) and self.rng.uniform() < OIH_D455_FOUND
         if found455:
-            self.oih_d455.publish(obj)
+            if OIH_D455_NOISE_M > 0.0:   # 13/12: the D455 centroid's error (its own random stream: the other draws unchanged)
+                self._d455_rng = getattr(self, '_d455_rng', None) or np.random.default_rng([self.seed, 455])
+                o455 = HandObjectState()
+                o455.header, o455.valid, o455.object_present = obj.header, obj.valid, obj.object_present
+                o455.object_confidence, o455.dimensions = obj.object_confidence, obj.dimensions
+                c = self._d455_rng.normal(0.0, OIH_D455_NOISE_M, 3)
+                o455.object_centroid_3d = Point(x=obj.object_centroid_3d.x + float(c[0]), y=obj.object_centroid_3d.y + float(c[1]),
+                                                z=obj.object_centroid_3d.z + float(c[2]))
+                self.oih_d455.publish(o455)
+            else:
+                self.oih_d455.publish(obj)
         self.oih_pub['d455_hold'].publish(self._Int8(data=1 if found455 else 2))
         if self.detect_t == self._oih_det_t:
             return   # no new D405 frame this time

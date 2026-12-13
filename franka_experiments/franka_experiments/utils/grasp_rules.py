@@ -78,6 +78,23 @@ def object_free(p, R, P, opening=0.08):
     return True
 
 
+def finger_margin(p, R, P, opening=0.08):
+    """13/12/2026: the smallest gap [m] between the open fingers and the object over the straight way in (the last 9 cm): how far the
+    grasp may be off before a finger lands on the object's edge (the twin's failures of the same offer: a finger pushing the object
+    in the blind end of the descent). Negative: a finger in the object."""
+    m = np.inf
+    for b in (0.0, 0.03, 0.06, 0.09):
+        Q = (P - (p - b * R[:, 2])) @ R
+        for c, h in boxes(opening)[1:3]:
+            e = np.abs(Q - np.array(c)) - np.array(h)
+            m = min(m, float(e.max(1).min()))
+    return m
+
+
+MARGIN_ON = False                      # 13/12: the grasp node sets it with rules_margin_w > 0 (the margin costs time)
+MARGIN_FAR = 0.015                     # 13/12: the fingers this far from the object on the way in: no cost (rules_margin_w)
+
+
 def standing(P):
     """An object standing up (the user: "the can standing on the palm: from the side; lying: from above"): taller than 8 cm and than
     1.2 times its horizontal long side."""
@@ -127,7 +144,8 @@ def add(P, ctr, p, a, x, y, w, depth, H, r, reach, preopen, side, kind, corner, 
             c = hand_clearance(p, R, H, r, op)
             if c >= HAND_MIN and object_free(p, R, P, op):
                 out.append(dict(p=p, R=R, tilt=float(np.degrees(np.arccos(np.clip(-a[2], -1.0, 1.0)))), width=w, off=off, clear=c, opening=op,
-                                depth=depth, corner=bool(corner), side=side, kind=kind))
+                                depth=depth, corner=bool(corner), side=side, kind=kind,
+                                fmargin=finger_margin(p, R, P, op) if MARGIN_ON else None))
 
 
 def opening_of(P, A, ctr):
@@ -226,7 +244,9 @@ def cost(c, w=W):
             # 12/12 night (twin RU + RY, 176 hand-overs: the right hand held 79 %, the left 94 %; the failed closes ran 12 deg from the giver's
             # fingers, the held ones 30-57 deg): closing within 60 deg of the giver's finger axis ('along', set by the grasp node from the
             # D405 skeleton) costs this much more; 0 (default) = off
-            + w.get('along', 0.0) * max(0.0, (c.get('along', 0.0) - 0.5) / 0.5))
+            + w.get('along', 0.0) * max(0.0, (c.get('along', 0.0) - 0.5) / 0.5)
+            # 13/12: the fingers' gap to the object on the way in under MARGIN_FAR costs this much (0 = off)
+            + w.get('margin', 0.0) * max(0.0, 1.0 - (c.get('fmargin') if c.get('fmargin') is not None else MARGIN_FAR) / MARGIN_FAR))
 
 
 def grasp(P, H, r, w=W, R_now=None, **kw):

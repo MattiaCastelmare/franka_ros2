@@ -54,6 +54,7 @@ class GiveForceMixin:
         # bumps: Ortenzi et al. T-RO 2021 review). The receiver may pull sideways, up or away (twin R2A5: the person across the
         # table pulls along -y, nearly square to the radial direction); > 1 = any direction (as before)
         self.gf_push_cos = float(par('give_push_reject_cos'))
+        self.gf_loosen_approach = bool(par('give_loosen_on_approach'))
         # the twin's Franka Hand (no franka_gripper action servers in the lockstep): grip force / opening speed on this topic, then the
         # gripper service closes / opens; '' = the Franka Hand's grasp / move actions (the real robot)
         from std_msgs.msg import Float64MultiArray
@@ -153,6 +154,12 @@ class GiveForceMixin:
                 g['p0'] = self.p_t.copy()
         p0 = g['p0']
         hand_near = self.gf_hand_near(now)
+        # 13/12 give_loosen_on_approach: the receiver's hand coming (observer APPROACHING) loosens the grip before the pull, as a
+        # giver adapts the grip to the receiver's reach (Controzzi et al., Exp Brain Res 2018)
+        if (getattr(self, 'gf_loosen_approach', False) and not g['soft'] and self.gf_soft_force > 0.0
+                and self.observer_state(now) == 'APPROACHING'):
+            self.gf_regrasp(self.gf_soft_force, 'the receiver\'s hand is coming: loosened')
+            g['soft'] = True
         # opened: RELEASED once the fingers have moved 1 cm apart (or 0.6 s), the arm where it gave
         if g['open_t'] is not None:
             w = getattr(self, 'hand_width', None)

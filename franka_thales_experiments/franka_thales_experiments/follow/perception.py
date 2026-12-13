@@ -149,6 +149,14 @@ class PerceptionMixin:
     def on_observer(self, msg):
         """1/12: the observer's interaction state (see offered)."""
         self.obs_play = (self.now(), bool(msg.in_play), str(msg.in_play_reason))
+        self.obs_state = (self.now(), int(msg.state))   # 13/12: HOLD / APPROACHING / RETREATING of the hand alone (observer_hand_only)
+
+    def observer_state(self, now, max_age=0.3):
+        """13/12: the observer's state of the hand ('HOLD', 'APPROACHING', 'RETREATING'), None when stale or lost."""
+        o = getattr(self, 'obs_state', None)
+        if o is None or now - o[0] > max_age:
+            return None
+        return {2: 'HOLD', 3: 'APPROACHING', 4: 'RETREATING'}.get(o[1])
 
     def set_palm(self, p, t, dt):
         self.palm, self.palm_v = self.palm_filter(p, dt)
@@ -245,6 +253,7 @@ class PerceptionMixin:
             c = np.array([msg.object_centroid_3d.x, msg.object_centroid_3d.y, msg.object_centroid_3d.z])
             if np.isfinite(c).all():
                 self.d455_obj = (now, c)   # fuse_cameras
+                self.d455_obj_hist = [x for x in getattr(self, 'd455_obj_hist', []) if now - x[0] <= 1.0] + [(now, c)]   # 13/12
         self.on_object(msg)
 
     def cameras_agree(self, now):

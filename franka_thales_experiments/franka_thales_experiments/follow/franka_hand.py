@@ -37,6 +37,18 @@ class FrankaHandMixin:
         # LIFT backed the held object off): hand_touch_close_m > 0 = close at a touch only this near the grasp point (else up and
         # again), 0 = hand_touch_high_m as before; hand_touch_in_lift false = no touch back-off while lifting
         self.touch_close = float(par('hand_touch_close_m'))
+        # 13/12 soft contact in the descent (the KUKA's passive gripper pushed at most 10 N and slid onto the object): over
+        # hand_soft_n the descent holds and the gripper moves sideways at hand_soft_v_m_s (at most hand_soft_max_m) so that the
+        # finger that touches (from the moment of the force) goes off the object's edge; still touching after hand_soft_hold_s:
+        # up and again. 0 = off
+        self.soft_n, self.soft_v = float(par('hand_soft_n')), float(par('hand_soft_v_m_s'))
+        # 13/12: grasp_d455_track: in the blind end of the descent the target follows the object as the D455 sees it (grasp_cycle)
+        self.d455_track, self.d455_track_max = bool(par('grasp_d455_track')), float(par('grasp_d455_track_max_m'))
+        self.d455_track_h = float(par('grasp_d455_track_h_m'))
+        # 13/12: the observer's states in the grasp (follow/perception.observer_state)
+        self.abort_on_retreat, self.descend_on_hold = bool(par('grasp_abort_on_retreat')), bool(par('grasp_descend_on_hold'))
+        self.soft_max, self.soft_hold_s = float(par('hand_soft_max_m')), float(par('hand_soft_hold_s'))
+        self.soft_up = float(par('hand_soft_up_m_s'))   # 13/12: while touching, the gripper also backs up at this speed (at most 1 cm)
         self.touch_in_lift = bool(par('hand_touch_in_lift'))
         self.block_close, self.block_side = float(par('hand_block_close_m')), float(par('hand_block_side_m'))   # 12/12
         self.lateral_tol = float(par('hand_lateral_tol_m'))
@@ -68,9 +80,9 @@ class FrankaHandMixin:
         # O_F_ext_hat_K in the base frame) over hand_descend_force_n during the descent = touching: stop there and close
         self.f_ext, self.f_ext_t = None, -1e9
         self.descend_force = float(par('hand_descend_force_n'))
-        if self.descend_force > 0.0:
-            self.create_subscription(WrenchStamped, str(par('hand_wrench_topic')),
-                                     self.on_hand_wrench, qos_profile_sensor_data)
+        # the external force, for the touch stop or the soft contact (13/12: subscribed also for the soft contact alone)
+        if self.descend_force > 0.0 or self.soft_n > 0.0:
+            self.create_subscription(WrenchStamped, str(par('hand_wrench_topic')), self.on_hand_wrench, qos_profile_sensor_data)
         self.descend_time = float(par('hand_descend_time_s'))
         self.early_yaw_on = bool(par('grasp_early_yaw'))            # 10/12: the wrist turns towards the grasp while following (targets.early_yaw)
         self.early_yaw_tau = float(par('grasp_early_yaw_tau_s'))
@@ -96,7 +108,8 @@ class FrankaHandMixin:
 
     def on_hand_wrench(self, msg):
         """The FR3's external force estimate (own name: GiveForceMixin.on_wrench would shadow it)."""
-        f = msg.wrench.force
+        f, t_ = msg.wrench.force, msg.wrench.torque
+        self.tau_ext = np.array([t_.x, t_.y, t_.z], float)   # 13/12: the moment about the end effector (which finger touches)
         self.f_ext, self.f_ext_t = np.array([f.x, f.y, f.z], float), self.now()
 
     def touching(self, now):

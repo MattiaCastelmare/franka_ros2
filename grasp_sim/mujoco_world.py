@@ -1442,7 +1442,16 @@ class World(Node):
         m.geom_size[self.arm_geom][1] = 0.5 * n
 
     def publish_wrench(self):
-        m, d, force, total = self.m, self.d, np.zeros(6), np.zeros(3)
+        """The contact force on the robot and (13/12) its moment about the TCP, in the base frame, as O_F_ext_hat_K (6D, about the
+        end effector) of the real FR3."""
+        m, d, force, total, moment = self.m, self.d, np.zeros(6), np.zeros(3), np.zeros(3)
+        tcp = d.site_xpos[self.tcp_site] if getattr(self, 'tcp_site', None) is not None else None
+        if tcp is None:
+            try:
+                self.tcp_site = m.site('hand_tcp_site').id
+                tcp = d.site_xpos[self.tcp_site]
+            except KeyError:
+                tcp = np.zeros(3)
         for i in range(d.ncon):
             c = d.contact[i]
             robot1, robot2 = m.geom_bodyid[c.geom1] in self.robot_bodies, m.geom_bodyid[c.geom2] in self.robot_bodies
@@ -1450,10 +1459,13 @@ class World(Node):
                 continue
             mujoco.mj_contactForce(m, d, i, force)
             f = c.frame.reshape(3, 3).T @ force[:3]  # contact frame -> world (= base)
-            total += f if robot2 else -f
+            f = f if robot2 else -f
+            total += f
+            moment += np.cross(c.pos - tcp, f)
         msg = WrenchStamped()
         msg.header.stamp, msg.header.frame_id = self.stamp(), 'base'
         msg.wrench.force.x, msg.wrench.force.y, msg.wrench.force.z = map(float, total)
+        msg.wrench.torque.x, msg.wrench.torque.y, msg.wrench.torque.z = map(float, moment)
         self.wrench_pub.publish(msg)
 
     def log_contacts(self):

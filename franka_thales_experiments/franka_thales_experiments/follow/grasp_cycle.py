@@ -72,6 +72,9 @@ class GraspCycleMixin:
 
     def ready_to_descend(self, now, p_goal):
         ok = False
+        # 13/12 grasp_descend_on_hold: the descent starts only while the observer sees the hand held (not coming, not going)
+        if getattr(self, 'descend_on_hold', False) and self.observer_state(now) in ('APPROACHING', 'RETREATING'):
+            return False
         # 9/11 lab: 2 descents started with the hold score at 0.0-0.07 (an object 1.2 m from the palm) and ended at once: only with the object surely held
         # 10/12/2026 (the user: "the new evaluator gives high-confidence grasps: good grasps"; time to the grasp 9-15 s against the
         # KUKA's ~5.5): a grasp scored >= fast_score in the last 0.5 s takes the fast lane: the hand slow enough (< fast_hand_v, not
@@ -236,6 +239,10 @@ class GraspCycleMixin:
         # 10/12/2026 (FR3 twin, tazza10n: 3 of 7 descents aborted 'hand moved 2-4 cm, 0.30-0.45 m/s' with the person's TRUE hand still,
         # drift <= 0.2 cm, speed p90 <= 0.04 m/s: the tracked palm jumps as the gripper comes over the hand): the speed only once it
         # lasts grasp_abort_speed_hold_s (a hand taken away keeps going); the 5 cm displacement as before, at once
+        # 13/12 grasp_abort_on_retreat: the observer sees the hand withdrawn (RETREATING): no grasp on a hand going away
+        if (getattr(self, 'abort_on_retreat', False) and self.phase in ('DESCEND', 'PUSH')
+                and self.observer_state(now) == 'RETREATING'):
+            return self.abort_grasp('the hand is being withdrawn (observer RETREATING)')
         fast = speed > self.abort_speed
         d['fast_t'] = (d.get('fast_t') or now) if fast else None
         fast = fast and now - d['fast_t'] >= getattr(self, 'abort_speed_hold', 0.0)
@@ -310,6 +317,57 @@ class GraspCycleMixin:
             if d.get('top_xy') is None:
                 d['top_xy'] = top[:2].copy()
             top[:2] = d['top_xy']
+        if self.phase == 'DESCEND' and getattr(self, 'd455_track', False) and d['h0'] - d['s'] < self.d455_track_h:
+            # 13/12: the D405 is too near to see the object (the blind end of the descent): the target moves with the object as the
+            # D455 sees it (median of its last 0.2 s against the median when the blind part began), at most grasp_d455_track_max_m
+            H_ = getattr(self, 'd455_obj_hist', [])
+            cur = [c for t_, c in H_ if now - t_ <= 0.2]
+            if d.get('d455_ref') is None:
+                ref = [c for t_, c in H_ if now - t_ <= 0.3]
+                d['d455_ref'] = np.median(np.array(ref), axis=0) if len(ref) >= 3 else False
+            if d['d455_ref'] is not False and len(cur) >= 2:
+                dl = np.median(np.array(cur), axis=0) - d['d455_ref']
+                dl[2] = 0.0
+                n_ = float(np.linalg.norm(dl))
+                if n_ > self.d455_track_max:
+                    dl *= self.d455_track_max / n_
+                top = top + dl
+        if self.phase == 'DESCEND' and getattr(self, 'soft_n', 0.0) > 0.0 and getattr(self, 'gripper_active', False):
+            # 13/12 soft contact (see franka_hand): a finger on the object's edge -> hold the descent, slide that finger off the edge
+            top = top + d.get('soft_off', np.zeros(3))
+            F = self.f_ext if (self.f_ext is not None and now - self.f_ext_t < 0.1) else None
+            f = float(np.linalg.norm(F)) if F is not None else 0.0
+            if f > self.soft_n:
+                d['soft_t'] = d.get('soft_t') or now
+                R_ = np.asarray(d['R'], float)
+                a_, y_, x_ = R_[:, 2], R_[:, 1], R_[:, 0]
+                fa = -float(F @ a_)                                   # pushing the gripper back along its approach
+                T_, cy = getattr(self, 'tau_ext', None), 0.0
+                if fa > 0.5 * f and T_ is not None and float(np.linalg.norm(T_)) > 0.0:
+                    cy = -float(T_ @ x_) / max(fa, 1e-3)               # where along the closing axis it touches
+                    u = (np.sign(cy) * y_) if abs(cy) > 0.005 else np.zeros(3)
+                else:
+                    Fp = F - (F @ a_) * a_
+                    u = Fp / max(float(np.linalg.norm(Fp)), 1e-6)
+                # 13/12 (twin SF6, the bottle: the slide pushed the object into the giver's hand, 116 N): never slide towards the palm
+                if self.palm is not None:
+                    hp = np.asarray(self.palm, float) - top
+                    hp = hp - (hp @ a_) * a_
+                    if float(np.linalg.norm(hp)) > 1e-6 and float(u @ hp) > 0.0:
+                        u = np.zeros(3)
+                off = d.get('soft_off', np.zeros(3)) + self.soft_v * dt * u
+                n_ = float(np.linalg.norm(off))
+                if n_ > self.soft_max:
+                    off = off * (self.soft_max / n_)
+                d['soft_off'], d['soft_hold'] = off, True
+                if not d.get('soft_said'):
+                    d['soft_said'] = True
+                    self.get_logger().info(f'soft contact: {f:.0f} N, the finger at {100 * cy:+.1f} cm along the '
+                                           f'closing: the descent holds, sliding off the edge')
+                if now - d['soft_t'] > self.soft_hold_s:
+                    return self.abort_grasp(f'soft contact {f:.0f} N for {self.soft_hold_s:.1f} s: again')
+            else:
+                d['soft_t'], d['soft_hold'] = None, False
         if self.phase == 'DESCEND' and getattr(self, 'descend_refine', False) and d['h0'] - d['s'] > self.descend_wait_m:
             # 10/12/2026 14:40 (val11d, bag: the cube closed on its corners, the heading at the descent's start 32 deg off its faces,
             # the grasps published on the way down 7 deg; the user: "with the evaluator 86 %": the bench scored every frame's grasp):
@@ -334,6 +392,12 @@ class GraspCycleMixin:
                 s_next = max(d['h0'], 0.0) * (10.0 * tau ** 3 - 15.0 * tau ** 4 + 6.0 * tau ** 5)
             else:
                 s_next = d['s'] + self.descend_v * dt
+            if d.get('soft_hold'):   # 13/12 soft contact: no further down while a finger touches, and back up a little (2 cm/s, 1 cm)
+                s_next, tau = max(d['s'] - self.soft_up * dt, d.get('soft_s0', d['s']) - 0.01), d.get('tau', 0.0)
+                d.setdefault('soft_s0', d['s'])
+                if T > 0.0 and d['h0'] > 0.0:   # the min-jerk phase matching the backed-up height
+                    x_ = min(max(s_next / d['h0'], 0.0), 1.0)
+                    tau = float(np.interp(x_, [10 * v ** 3 - 15 * v ** 4 + 6 * v ** 5 for v in np.linspace(0, 1, 51)], np.linspace(0, 1, 51)))
             if d['h0'] - s_next < self.descend_wait_m and self.wrist_turn(d['R']) > np.radians(self.grasp_align_deg):
                 return top - d['axis'] * max(d['h0'] - d['s'], 0.0), d['R']
             # 10/12/2026 14:20 (val11b: mouse and box closed with the real TCP 1.9-2.7 cm SIDEWAYS of the grasp point, a finger on the

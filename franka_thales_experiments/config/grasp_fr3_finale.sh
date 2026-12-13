@@ -21,9 +21,11 @@ export POSE_ARGS="-p propagate_s:=3.0 -p reject_s:=4.0 -p approach_thresh_deg:=8
 # The brain (handover_manager): no new offer with the rules (the veto's score sits under the re-offer threshold); the committed grasp
 # changes only with its heading, its pad on the grasp node's poses; the standoff approach with a dead band on the goal; the heading
 # kept (the other only if not feasible / clearly better); a 1.45 s descent from 10 cm; no touch stop in the descent
-# (13/12: twin, 88 hand-overs: held 77 % with the 35 N stop, 88 % without: hand_descend_force_n 0); a missed grasp tried again from the standoff (as the KUKA).
+# (13/12: twin, 88 hand-overs: held 77 % with the 35 N stop, 88 % without: hand_descend_force_n 0); the observer's states: no
+# descent while the hand comes or goes, a descent aborted when the hand is withdrawn (twin OB: the same 88 hand-overs as without); a missed grasp tried again from the standoff (as the KUKA).
 export BRAIN_ARGS="-p reoffer_below:=0.0 -p reoffer_score_s:=2.0 -p grasp_commit:=true -p grasp_commit_abs_pad:=true \
  -p grasp_pad_track:=true -p grasp_descend_refine:=false -p hand_lateral_tol_m:=0.0 -p hand_descend_force_n:=0.0 \
+ -p grasp_abort_on_retreat:=true -p grasp_descend_on_hold:=true \
  -p grasp_standoff_goal:=true -p grasp_standoff_wait_s:=0.5 -p grasp_standoff_keep:=true -p grasp_standoff_tol_m:=0.015 \
  -p grasp_standoff_deg:=15.0 -p pregrasp_m:=0.10 -p rot_rate_deg_s:=120.0 -p hand_descend_time_s:=1.45 -p grasp_settle_s:=0.15 \
  -p grasp_retry_grace_s:=4.0 -p grasp_heading_sticky_s:=3.0 -p grasp_heading_rare:=true \

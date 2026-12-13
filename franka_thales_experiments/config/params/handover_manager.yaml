@@ -426,6 +426,16 @@ hand_settle_s: 0.2               # fingers still this long = the closing (or ope
 hand_grip_s: 1.5                 # 10/12: GRIP waits the fingers still up to this (8 cm at 0.1 m/s = 0.4 s + settle); grip_s 0.5 is the KUKA latch's
 hand_lift_after_s: 0.4          # 10/12 (the user, a cup by its handle): closed on the object, this long still before the lift: the person lets go
 hand_touch_high_m: 0.015          # 10/12: a touch on the way down more than this over the grasp point (a finger on a rim, on the hand): no closing, again
+grasp_abort_on_retreat: false    # 13/12: true: the observer's RETREATING (the hand withdrawn) aborts a descent
+grasp_descend_on_hold: false     # 13/12: true: a descent starts only while the observer says HOLD (not APPROACHING / RETREATING)
+grasp_d455_track: false          # 13/12: true: in the last grasp_d455_track_h_m the descent's target moves with the D455's object
+grasp_d455_track_h_m: 0.10       # ... (the D405 sees from 7 cm: the blind end of the descent)
+grasp_d455_track_max_m: 0.02     # ... at most this far
+hand_soft_n: 0.0                 # 13/12: > 0: soft contact in the descent over this force (hold, slide the touching finger off the edge)
+hand_soft_v_m_s: 0.03            # ... sideways at this speed
+hand_soft_max_m: 0.015           # ... at most this far
+hand_soft_up_m_s: 0.02          # 13/12: ... and backs up at this speed while touching (at most 1 cm): the force eases
+hand_soft_hold_s: 1.0            # ... still touching after this long: up and again
 hand_touch_close_m: 0.0          # 12/12 night: > 0: at a touch on the way down, close only this near the grasp point (else up and again); 0 = hand_touch_high_m
 hand_touch_in_lift: true         # 12/12 night: false = a touch while lifting does not back the arm off (the object is in the gripper)
 hand_block_close_m: 0.0          # 12/12: > 0: stopped short (contact) this near the grasp point, the miss across the fingers within hand_block_side_m and along the approach within the pads: close there (the user: "if it had closed it would have taken it")
@@ -487,5 +497,6 @@ give_need_hand_m: 0.30            # a release needs the palm seen within this of
 give_need_hand_s: 2.0             # ... in the last this long (<= 0 m: no hand needed)
 give_in_flight: false             # an empty hand held out while returning with the object: give at once
 give_push_reject_cos: 2.0         # 13/12: <= 1: a force pointing towards the robot's base by more than this share is not a take (0.7 ~ 45 deg); > 1 off
+give_loosen_on_approach: false   # 13/12: true: in PRESENT the receiver's hand APPROACHING (observer) loosens the grip before the pull
 gripper_force_topic: ''           # 13/12: the twin: grip force / opening speed on this topic (Float64MultiArray [N, m/s]); '' = the Franka Hand actions
 give_flight_wait_s: 0.3           # ... the hand held out and slow this long

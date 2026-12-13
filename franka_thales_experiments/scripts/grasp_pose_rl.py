@@ -281,6 +281,11 @@ class RLPoseNode(HP.PriorPoseNode):
             # 13/12 night (RU + RY replayed: the right hand's mouse / cube / can taken from the side or obliquely, 30-75 deg, where the
             # left hand's were from above): rules_tilt_w > 0 = grasp_rules' tilt weight (0.7), rules_hand_prefer_m > 0 = its HAND_PREFER
             # (8 mm: grasps nearer the hand go after all the others, whatever their tilt); 0 = as they are
+            # 13/12: rules_margin_w > 0 = the fingers' gap to the object on the way in (grasp_rules.finger_margin) in the rules' cost
+            mw_ = float(par('rules_margin_w', 0.0))
+            if mw_ > 0.0:
+                GRm.MARGIN_ON = True
+                GRm.W = dict(GRm.W, margin=mw_)
             tw_, hp_ = float(par('rules_tilt_w', 0.0)), float(par('rules_hand_prefer_m', 0.0))
             if tw_ > 0.0:
                 GRm.W = dict(GRm.W, tilt=tw_)
