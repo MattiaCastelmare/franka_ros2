@@ -49,6 +49,17 @@ class GiveForceMixin:
         self.F, self.F_t, self.F_hist, self.F_empty = None, -1e9, [], None
         self.gf, self.gf_flight_t, self.gf_hand_seen_t = None, None, -1e9
         self.create_subscription(WrenchStamped, str(par('ext_wrench_topic')), self.on_wrench, qos_profile_sensor_data)
+        # 13/12/2026: a push TOWARDS the robot (a bump into the gripper, the arm leaning on it) is not a take: a force whose share
+        # towards the robot's base is over give_push_reject_cos is ignored for the release (false releases of the threshold rules on
+        # bumps: Ortenzi et al. T-RO 2021 review). The receiver may pull sideways, up or away (twin R2A5: the person across the
+        # table pulls along -y, nearly square to the radial direction); > 1 = any direction (as before)
+        self.gf_push_cos = float(par('give_push_reject_cos'))
+        # the twin's Franka Hand (no franka_gripper action servers in the lockstep): grip force / opening speed on this topic, then the
+        # gripper service closes / opens; '' = the Franka Hand's grasp / move actions (the real robot)
+        from std_msgs.msg import Float64MultiArray
+        self._F64 = Float64MultiArray
+        ft = str(par('gripper_force_topic'))
+        self.gf_force_pub = self.create_publisher(Float64MultiArray, ft, 10) if ft else None
         self.gf_grasp_cli = self.gf_move_cli = None
         ns = str(par('gripper_action_ns'))
         try:   # the Franka Hand's own actions: a grasp with a chosen force, an opening at a chosen speed
@@ -83,6 +94,10 @@ class GiveForceMixin:
     def gf_regrasp(self, force, why):
         """The fingers grasp again where they are with force N (loosen or tighten the grip)."""
         w = getattr(self, 'hand_width', None)
+        if self.gf_force_pub is not None:
+            self.gf_force_pub.publish(self._F64(data=[float(force), 0.02]))
+            self.get_logger().info(f'Franka Hand: grip force {force:.0f} N ({why})')
+            return True
         if self.gf_grasp_cli is None or w is None or not self.gf_grasp_cli.server_is_ready():
             self.get_logger().warn(f'grip force {force:.0f} N not set (no Franka Hand grasp action): {why}', throttle_duration_sec=2.0)
             return False
@@ -95,6 +110,10 @@ class GiveForceMixin:
 
     def gf_open(self, why):
         """Open the hand at give_open_speed_m_s (the gripper service as fall-back, at its own speed)."""
+        if self.gf_force_pub is not None:
+            self.gf_force_pub.publish(self._F64(data=[float(self.gf_soft_force or self.gf_grasp_force), float(self.gf_open_speed)]))
+            self.hand_cmd(False, why)
+            return
         if self.gf_move_cli is not None and self.gf_move_cli.server_is_ready():
             g = self.MoveAction.Goal()
             g.width, g.speed = 0.08, float(self.gf_open_speed)
@@ -181,20 +200,25 @@ class GiveForceMixin:
             self.gf_regrasp(self.gf_soft_force, f'pull {f:.1f} N: loosened')
             g['soft'] = True
         # the release
-        g['pull_t'] = (g['pull_t'] or now) if f >= self.give_pull else None
+        f_rel = f
+        if self.gf_push_cos <= 1.0 and f > 1e-6:
+            out = np.r_[p0[:2], 0.0] / max(float(np.linalg.norm(p0[:2])), 1e-6)       # away from the robot's base
+            if -float(dF @ out) / f >= self.gf_push_cos:
+                f_rel = 0.0                                                            # pushed towards the robot: not a take
+        g['pull_t'] = (g['pull_t'] or now) if f_rel >= self.give_pull else None
         share = None
         if g['W'] is not None:
             Wn = float(np.linalg.norm(g['W']))
             share = float(-(dF @ g['W']) / (Wn * Wn))   # 1 = the receiver carries all of the weight
         g['share_t'] = (g['share_t'] or now) if share is not None and share >= self.gf_share else None
         why = None
-        if f >= self.gf_max:
+        if f_rel >= self.gf_max:
             why = f'pull {f:.1f} N over {self.gf_max:.0f} N'
         elif g['pull_t'] is not None and now - g['pull_t'] >= self.gf_pull_hold:
             why = f'pull {f:.1f} N for {1000 * (now - g["pull_t"]):.0f} ms'
         elif g['share_t'] is not None and now - g['share_t'] >= 0.15:
             why = f'the hand carries {100 * share:.0f} % of the weight'
-        if why is not None and not hand_near and f < self.gf_max:
+        if why is not None and not hand_near and f_rel < self.gf_max:
             self.get_logger().warn(f'give: {why} but no hand at the object: not released', throttle_duration_sec=1.0)
             why = None
         if why is not None:

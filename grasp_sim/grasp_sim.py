@@ -106,6 +106,14 @@ def real_mask_2d(mask, rng):
 
 
 SLIP_M = 0.03
+# 13/12/2026 robot-to-human (GRASP_SIM_R2H=1): after a held grasp the person holds out the EMPTY hand, palm up, where the object was
+# offered; when the robot presents the object (brain PRESENT) the hand takes it after R2H_REACT_S (a person's reaction, ~0.3-0.5 s) and
+# pulls it R2H_PULL_M towards the body in R2H_PULL_S (min-jerk); in the last R2H_NOTAKE_N hand-overs the hand is held out but never takes
+# (the robot must not let go). Scored: given / dropped / released without a take / not released, time from the take to the opening,
+# the peak external force on the robot, how far the arm followed the pull.
+R2H = os.environ.get('GRASP_SIM_R2H', '0') == '1'
+R2H_REACT_S, R2H_PULL_M, R2H_PULL_S = 0.4, 0.10, 0.8
+R2H_NOTAKE_N, R2H_WAIT_S, R2H_GIVEN_S = 2, 15.0, 1.0   # the last R2H_NOTAKE_N hand-overs of a run: the hand never takes
 MULTI_PIECE = os.environ.get('GS_MULTI_PIECE', '0') == '1'  # object outline with all its pieces (see detect)
 PRESERVE_HOLES = os.environ.get('GS_PRESERVE_HOLES', '0') == '1'
 EMPTY_WIDTH_M = 0.002
@@ -204,6 +212,13 @@ class GraspSim(Node):
         self.held_pub = self.create_publisher(String, '/grasp_sim/held', 10)
         self.gripper_pub = self.create_publisher(Bool, '/grasp_sim/gripper', 10)
         self.park_pub = self.create_publisher(Empty, '/grasp_sim/park', 10)
+        if R2H:
+            from geometry_msgs.msg import WrenchStamped
+            self.r2h_pub = self.create_publisher(Bool, '/grasp_sim/r2h_grab', 10)
+            self.f_ext = 0.0
+            self.create_subscription(WrenchStamped, '/NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame',
+                                     lambda m: setattr(self, 'f_ext', float(np.linalg.norm([m.wrench.force.x, m.wrench.force.y,
+                                                                                            m.wrench.force.z]))), qos_profile_sensor_data)
         self.arm_home_pub = self.create_publisher(Empty, '/grasp_sim/arm_home', 10)
         self.create_service(SetBool, '/NS_1/gripper_controller/set_gripper', self.on_gripper)
         self.create_subscription(CameraInfo, '/camera/camera/color/camera_info', self.on_frame, qos_profile_sensor_data)
@@ -819,8 +834,13 @@ class GraspSim(Node):
                     slip = float(np.linalg.norm(tcp[1].T @ (obj[0] - tcp[0]) - tr['letgo']))
                     tr['slip_cm'] = round(100 * slip, 1)
                     empty = tr.get('width_mm', 0.0) < 1000 * EMPTY_WIDTH_M
-                    self.finish(slip < SLIP_M and not empty,
-                                'gripper closed empty' if empty else 'dropped' if slip >= SLIP_M else '')
+                    if R2H and slip < SLIP_M and not empty:
+                        self.r2h_start(t)
+                    else:
+                        self.finish(slip < SLIP_M and not empty,
+                                    'gripper closed empty' if empty else 'dropped' if slip >= SLIP_M else '')
+        elif self.state == 'R2H':
+            self.r2h_tick(t, elapsed)
 
         if self.state in ('GIVE', 'LETGO') and self.phase in NEAR:
             self.clearance()
@@ -925,6 +945,98 @@ class GraspSim(Node):
         self.counted = self.trial['object']
         self.set_state('AWAY')
         self.park_pub.publish(Empty())  # the person picks up what fell
+
+    # ------------------------------------------------------------ robot-to-human (GRASP_SIM_R2H)
+    def r2h_start(self, t):
+        """The grasp held: the person's empty hand, palm up, goes back out where the object was offered (take or no-take)."""
+        tr = self.trial
+        palm = np.asarray(tr['give'], float) + np.array([0.0, 0.0, -0.03])
+        R = scene.hand_rotation_person('UP', palm, tr.get('hand_side', 'r'), 0.0, 0.0)
+        to_body = -np.r_[palm[:2] - np.asarray(scene.PERSON_XY), 0.0]
+        to_body = np.r_[0.0, -1.0, 0.0] if np.linalg.norm(to_body) < 1e-6 else to_body / np.linalg.norm(to_body)
+        # the no-take hand-overs only at the end of the run (the object stays in the gripper: no clean next trial after them)
+        notake = len(self.results) >= len(self.plan) - R2H_NOTAKE_N
+        self.rr = dict(mode='notake' if notake else 'take', t0=t, palm=palm, R=R, out=False, present_t=None,
+                       grab_t=None, open_t=None, tcp0=None, peak=0.0, yield_m=0.0, pull=palm + R2H_PULL_M * to_body + [0.0, 0.0, 0.02],
+                       withdraw_t=None)
+        tr['r2h_mode'] = self.rr['mode']
+        self.held = ''
+        self.get_logger().info(f'trial {tr["n"]}: R2H, the empty hand held out ({self.rr["mode"]})')
+        self.set_state('R2H')
+
+    def r2h_tick(self, t, elapsed):
+        rr, tr = self.rr, self.trial
+        if not rr['out'] and elapsed >= 1.0:   # the hand back out, palm up, after the lift
+            rr['out'] = True
+            self.move(rr['palm'], COME_S)
+            self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
+        tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
+        if rr['present_t'] is not None and rr['open_t'] is None:   # the force the receiver feels until the robot opens
+            rr['peak'] = max(rr['peak'], getattr(self, 'f_ext', 0.0) - rr.setdefault('f0', getattr(self, 'f_ext', 0.0)))
+        if self.phase != 'PRESENT' and rr.get('reach_t') is not None and rr['grab_t'] is None:
+            rr['reach_t'] = None
+            self.move(rr['palm'], 0.6)                                             # back under, waiting for the next presentation
+            self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
+        if self.phase == 'PRESENT' and rr['present_t'] is None:
+            rr['present_t'] = t
+            tr['r2h_present_s'] = round(t - rr['t0'], 2)
+        opened = not self.close
+        if rr['grab_t'] is None and opened and rr['present_t'] is not None and rr['open_t'] is None:
+            rr['open_t'] = t                                                      # the robot let go with nobody holding it
+        if rr['present_t'] is not None and rr['grab_t'] is None and t - getattr(self, '_r2h_dbg_t', -1e9) > 1.0:
+            self._r2h_dbg_t = t
+            self.get_logger().info(f"R2H wait: mode {rr['mode']}, object {None if obj is None else np.round(obj[0], 3).tolist()}, hand "
+                                   f"{np.round(self.hand[0], 3).tolist()}, gripper {'closed' if self.close else 'open'}, phase {self.phase}")
+        # 13/12 (R2A5: the watch taken while the robot was going back, pulled out of the gripper at 73 N): the receiver reaches for
+        # the object only while the robot presents it: after R2H_REACT_S the hand goes up to it (0.4 s), then takes it
+        if (rr['mode'] == 'take' and rr['grab_t'] is None and rr['open_t'] is None and self.phase == 'PRESENT'
+                and rr['present_t'] is not None and obj is not None and rr.get('reach_t') is None and t - self.phase_t >= R2H_REACT_S):
+            rr['reach_t'] = t
+            self.move(np.asarray(obj[0], float) - 0.035 * rr['R'][:, 2], 0.4)   # the palm just under the object
+            self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
+        if (rr['mode'] == 'take' and rr['grab_t'] is None and rr['open_t'] is None and self.phase == 'PRESENT'
+                and rr.get('reach_t') is not None and t - rr['reach_t'] >= 0.45 and obj is not None
+                and float(np.linalg.norm(obj[0] - self.hand[0])) < 0.10):
+            rr['grab_t'], rr['tcp0'] = t, None if tcp is None else tcp[0].copy()
+            self.r2h_pub.publish(Bool(data=True))
+            self.move(self.hand[0] + (rr['pull'] - rr['palm']), R2H_PULL_S)   # the pull from where the hand took it
+            self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
+        if rr['grab_t'] is not None and rr['open_t'] is None:
+            if tcp is not None and rr['tcp0'] is not None:
+                rr['yield_m'] = max(rr['yield_m'], float(np.linalg.norm(tcp[0] - rr['tcp0'])))
+            if opened:
+                rr['open_t'] = t
+        done = None
+        if rr['open_t'] is not None and t - rr['open_t'] >= R2H_GIVEN_S:
+            near = obj is not None and float(np.linalg.norm(obj[0] - self.hand[0])) < 0.15
+            if rr.get('reach_t') is not None and rr['open_t'] >= rr['reach_t'] and (rr['grab_t'] is None or rr['open_t'] < rr['grab_t']):
+                # 13/12 (R2B: released as the palm came up under the object, before the fingers closed on it): the hand was there
+                done = 'given (on the palm)' if near else 'dropped'
+            elif rr['grab_t'] is None or rr['open_t'] < rr['grab_t']:
+                done = 'released without a take'
+            else:
+                near = obj is not None and float(np.linalg.norm(obj[0] - self.hand[0])) < 0.15
+                done = 'given' if near else 'dropped'
+        elif rr['mode'] == 'notake' and rr['present_t'] is not None and t - rr['present_t'] >= 4.0 and rr['withdraw_t'] is None:
+            rr['withdraw_t'] = t                                                  # the hand goes away without taking
+            self.move(tr['far'], COME_S)
+        elif rr['withdraw_t'] is not None and t - rr['withdraw_t'] >= 3.0:
+            done = 'kept (no take)'
+        elif rr['grab_t'] is not None and t - rr['grab_t'] >= 6.0:
+            done = 'not released'
+        elif rr['present_t'] is None and not self.close and rr['out']:
+            done = 'released before presenting'                                   # the robot opened on the way to the hand
+        elif rr['present_t'] is None and elapsed >= R2H_WAIT_S:
+            done = 'no give (never presented)'
+        if done is None:
+            return
+        tr.update(r2h=done, r2h_ok=done in ('given', 'given (on the palm)', 'kept (no take)'), r2h_peak_n=round(rr['peak'], 1),
+                  r2h_yield_cm=round(100 * rr['yield_m'], 1),
+                  r2h_release_s=None if rr['grab_t'] is None or rr['open_t'] is None else round(rr['open_t'] - rr['grab_t'], 2))
+        self.get_logger().info(f'trial {tr["n"]} R2H: {done}, take -> open {tr["r2h_release_s"]} s, peak {tr["r2h_peak_n"]} N, '
+                               f'arm followed {tr["r2h_yield_cm"]} cm')
+        self.r2h_pub.publish(Bool(data=False))
+        self.finish(True, '')
 
     def arm_at_home(self, elapsed):
         """10/12/2026 (the user: "after each grasp back to the initial pose, not starting from where it was"; 13:15 "you may also

@@ -486,4 +486,6 @@ give_open_speed_m_s: 0.05         # the hand opens at this speed in a give
 give_need_hand_m: 0.30            # a release needs the palm seen within this of the TCP ...
 give_need_hand_s: 2.0             # ... in the last this long (<= 0 m: no hand needed)
 give_in_flight: false             # an empty hand held out while returning with the object: give at once
+give_push_reject_cos: 2.0         # 13/12: <= 1: a force pointing towards the robot's base by more than this share is not a take (0.7 ~ 45 deg); > 1 off
+gripper_force_topic: ''           # 13/12: the twin: grip force / opening speed on this topic (Float64MultiArray [N, m/s]); '' = the Franka Hand actions
 give_flight_wait_s: 0.3           # ... the hand held out and slow this long

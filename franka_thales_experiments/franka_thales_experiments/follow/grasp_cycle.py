@@ -1027,7 +1027,10 @@ class GraspCycleMixin:
                 self.check_pub.publish(Bool(data=True))
                 self.check_pub_t = now
             # 10/12: with the force release the Franka Hand still closed means not taken (the cameras' tests are for the KUKA's latch)
-            if not (getattr(self, 'gf_on', False) and getattr(self, 'hand_closed_cmd', False)) and self.taken_now(now):
+            # 13/12: with the release by force and the Franka Hand the force and the fingers decide: the cameras' 'taken' (the twin R2A5:
+            # a ball called out of the gripper during OFFER, released over nothing) only without them
+            if not (getattr(self, 'gf_on', False) and (getattr(self, 'hand_closed_cmd', False) or getattr(self, 'gripper_active', False))) \
+                    and self.taken_now(now):
                 self.give_failed_t = -1e9
                 self.give_goal_p = getattr(self, 'give_goal_p', None) if self.phase == 'PRESENT' else self.p_t.copy()
                 self.give_peak = getattr(self, 'give_peak', 0.0)

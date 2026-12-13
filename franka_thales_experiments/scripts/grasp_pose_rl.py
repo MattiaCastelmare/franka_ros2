@@ -278,6 +278,14 @@ class RLPoseNode(HP.PriorPoseNode):
             # rules_fingers_min_deg > 0: the candidates closing within this angle of the giver's fingers are dropped when others remain
             # (the evaluator chooses among the rules' picks: a cost alone did not change the choice, twin F5)
             self.rules_fingers_min = float(par('rules_fingers_min_deg', 0.0))
+            # 13/12 night (RU + RY replayed: the right hand's mouse / cube / can taken from the side or obliquely, 30-75 deg, where the
+            # left hand's were from above): rules_tilt_w > 0 = grasp_rules' tilt weight (0.7), rules_hand_prefer_m > 0 = its HAND_PREFER
+            # (8 mm: grasps nearer the hand go after all the others, whatever their tilt); 0 = as they are
+            tw_, hp_ = float(par('rules_tilt_w', 0.0)), float(par('rules_hand_prefer_m', 0.0))
+            if tw_ > 0.0:
+                GRm.W = dict(GRm.W, tilt=tw_)
+            if hp_ > 0.0:
+                GRm.HAND_PREFER = hp_
         # 12/12 (the user: "the twin's hand mask, as the real KUKA"): rules_hands_mask: object_in_hand's D405 hands mask (the
         # hand-object net, /handover/d405_hands_mask, half size) takes the hand's pixels off the object (dilated rules_hands_dil_px)
         # and gives the hand's seen skin to the rules, beside the skeleton
@@ -666,8 +674,13 @@ class RLPoseNode(HP.PriorPoseNode):
             obj = self._main_piece(obj)
             C = self.GR.candidates(obj, H, r, reach=True, preopen=False)
             if self.rules_fingers_w > 0.0 or self.rules_fingers_min > 0.0:
-                kp_ = getattr(self, '_kp_now', None)
-                f_ = (kp_[9] - kp_[0]) if kp_ is not None else np.full(3, np.nan)   # wrist -> middle knuckle (D405 skeleton)
+                # wrist -> middle knuckle: the D405 skeleton of this frame, else the tracker's 21 points (13/12: in the twin F5 / FF5 the
+                # D405 points were mostly not there at the decision, and the rule never acted)
+                f_ = np.full(3, np.nan)
+                for kp_ in (getattr(self, '_kp_now', None), (getattr(self, '_raw21', None) or (None, None))[1]):
+                    if kp_ is not None and np.isfinite(kp_[[0, 9]]).all():
+                        f_ = kp_[9] - kp_[0]
+                        break
                 f_ = f_ - (f_ @ _n) * _n                                          # in the palm's plane
                 if np.isfinite(f_).all() and np.linalg.norm(f_) > 0.03:
                     f_ = f_ / np.linalg.norm(f_)
@@ -675,10 +688,12 @@ class RLPoseNode(HP.PriorPoseNode):
                         c['along'] = float(abs(c['R'][:, 1] @ f_))
                     if self.rules_fingers_min > 0.0:
                         keep = [c for c in C if c['along'] < np.cos(np.radians(self.rules_fingers_min))]
+                        self.get_logger().info(f'rules_mode: {len(C) - len(keep)} of {len(C)} candidates close within '
+                                               f'{self.rules_fingers_min:.0f} deg of the fingers' + ('' if keep else ': all, kept'))
                         C = keep if keep else C
                 C = self.GR.ranked(C, dict(self.GR.W, along=self.rules_fingers_w))
             else:
-                C = self.GR.ranked(C)
+                C = self.GR.ranked(C, self.GR.W)   # the module's weights now (rules_tilt_w), not the default argument's
             pick = []
             for c in C:
                 if all(np.linalg.norm(c['p'] - q['p']) > 0.01 or abs(np.trace(c['R'].T @ q['R'])) < 2.8 for q in pick):

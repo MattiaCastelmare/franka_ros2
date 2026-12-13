@@ -50,6 +50,9 @@ FR3_XML = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'franka
 # libfranka (controllore in coppia a 1000 Hz, franka_bringup/config/controllers.yaml update_rate). Prima: 2 ms (500 Hz).
 DT = float(os.environ.get('GRASP_SIM_DT', '0.001'))
 CAMERA_DT = 1.0 / 30.0
+# 13/12/2026: the external wrench's rate. The real franka_robot_state_broadcaster publishes at the controller's rate (1 kHz); here
+# with the TF at 30 Hz unless GRASP_SIM_WRENCH_HZ asks more (the robot-to-human release reacts to a pull within a few ms)
+WRENCH_DT = 1.0 / float(os.environ.get('GRASP_SIM_WRENCH_HZ', '30'))
 JOINT_STATE_EVERY = int(os.environ.get('GRASP_SIM_JS_EVERY', '1'))  # 1/12: 1 = joint states a ogni passo (1 kHz con DT 1 ms)  # physics steps (2 ms each): 2 = 250 Hz; 13/11: 1 = 500 Hz for the
 # motion CSVs of franka_replay.sh (the real FR3 publishes 1 kHz; 1 kHz here would need a 1 ms physics step: ~0.5 x real time)
 COMMAND_TIMEOUT_S, BRAKE_S = 0.1, 0.2
@@ -416,6 +419,12 @@ class World(Node):
         # (the skin's palm, twin_body's phalanges as they close on the object) in the hand frame, + the simulated time
         self.hand_points_pub = self.create_publisher(Float64MultiArray, '/grasp_sim/hand_points', 10)
         self.create_subscription(Bool, '/grasp_sim/gripper', self._on_gripper_cmd, 10)
+        # 13/12/2026 robot-to-human: the Franka Hand's grip force and speed (the brain's give: loosen, open slowly) and the receiver's
+        # grab of the object the robot holds (/grasp_sim/r2h_grab True: the hand takes it where it is; False: lets go)
+        self.grip_force, self.grip_speed = scene.GRASP_FORCE_N, scene.GRIPPER_SPEED_M_S
+        self.create_subscription(Float64MultiArray, '/grasp_sim/gripper_force', self._on_gripper_force, 10)
+        self.r2h = None   # (equality id, object) of the receiver's grab
+        self.create_subscription(Bool, '/grasp_sim/r2h_grab', self._on_r2h_grab, 10)
         self.create_subscription(Empty, '/grasp_sim/park', lambda m: setattr(self, 'park_request', True), 10)
         self.park_request = False
         # /grasp_sim/arm_home (10/11): the arm put back at the start pose, at rest. Only for the scenario when the executor is
@@ -572,9 +581,9 @@ class World(Node):
         # PD gave 2000 N/m x 2.9 mm = 6 N, not the Franka Hand's grasp force. A grasp() pushes with its force: the reference goes 2 cm
         # past closed, the PD saturates at GRASP_FORCE_N on an object (the finger joint's limit stops it on nothing)
         target = -0.02 if self.close else scene.FINGER_OPEN_M
-        self.finger_ref += np.clip(target - self.finger_ref, -scene.GRIPPER_SPEED_M_S * DT, scene.GRIPPER_SPEED_M_S * DT)
+        self.finger_ref += np.clip(target - self.finger_ref, -self.grip_speed * DT, self.grip_speed * DT)
         f = 2000.0 * (self.finger_ref - d.qpos[self.finger_q]) - 40.0 * d.qvel[self.finger_v]
-        d.qfrc_applied[self.finger_v] = np.clip(f, -scene.GRASP_FORCE_N, scene.GRASP_FORCE_N)
+        d.qfrc_applied[self.finger_v] = np.clip(f, -self.grip_force, self.grip_force)
 
         if hand is not None:
             _tp = time.perf_counter()
@@ -781,7 +790,38 @@ class World(Node):
                                        f'welded {self.welded} pinned None | ' + '; '.join(rows))
             except Exception as e:
                 self.get_logger().warn(f'GRIP DEBUG failed: {e}')
+        if msg.data and not self.close:   # 13/12: a new grasp with the Franka Hand's own force and speed
+            self.grip_force, self.grip_speed = scene.GRASP_FORCE_N, scene.GRIPPER_SPEED_M_S
         self.close = msg.data
+
+    def _on_gripper_force(self, msg):
+        """13/12: [force N, speed m/s] of the Franka Hand (the brain's give: a lighter grip, a slow opening)."""
+        if len(msg.data) >= 2:
+            self.grip_force, self.grip_speed = float(msg.data[0]), max(1e-3, float(msg.data[1]))
+            self.get_logger().info(f'Franka Hand: force {self.grip_force:.0f} N, speed {self.grip_speed:.2f} m/s')
+
+    def _on_r2h_grab(self, msg):
+        """13/12 robot-to-human: the receiver's hand takes the object the robot holds, where it is (a soft weld to the hand body at
+        the present relative pose: no jump), or lets it go."""
+        m, d = self.m, self.d
+        if not msg.data:
+            if self.r2h is not None:
+                d.eq_active[self.r2h[0]] = 0
+                self.get_logger().info(f'R2H: the hand lets go of the {self.r2h[1]}')
+            self.r2h = None
+            return
+        name = self.last_object
+        if not name or self.r2h is not None:
+            return
+        posture = scene.hand_posture(name)
+        e, b, bo = self.grip_eq[(posture, name)], self.handbody[posture], m.body(name).id
+        Rb = d.xmat[b].reshape(3, 3)
+        p_rel = Rb.T @ (d.xpos[bo] - d.xpos[b])
+        R_rel = Rb.T @ d.xmat[bo].reshape(3, 3)
+        m.eq_data[e][:] = np.r_[np.zeros(3), p_rel, scene.matrix_quat(R_rel), 1.0]
+        d.eq_active[e] = 1
+        self.r2h = (e, name)
+        self.get_logger().info(f'R2H: the hand takes the {name} ({100 * float(fnorm(p_rel)):.1f} cm from the palm body)')
 
     def grip_dbg_tick(self):
         """10/12/2026 (GRASP_SIM_GRIP_DEBUG): at the times set by a close, what the Franka fingers touch (geom, body, normal force) and the
@@ -1848,10 +1888,14 @@ def main():
                 else:
                     world.publish_cameras(renderers, due)
             t5 = pc()
+            if WRENCH_DT < CAMERA_DT and data.time >= getattr(world, 'next_wrench', 0.0):
+                world.next_wrench = data.time + WRENCH_DT
+                world.publish_wrench()
             if data.time >= next_camera:
                 next_camera += CAMERA_DT
                 world.publish_tf()
-                world.publish_wrench()
+                if WRENCH_DT >= CAMERA_DT:
+                    world.publish_wrench()
                 world.log_contacts()
                 if viewer is not None:
                     try:
