@@ -1,27 +1,20 @@
-# RViz layout for the EE trajectory overlay (trajectory_visualization_node).
-#
-# Displays: the robot, the TF tree, and the MarkerArray carrying the two traces
-# — red for the commanded path P(s), blue for where the end effector really is.
-#
-# NAMESPACE. The topics below are written for namespace:=NS_1, matching the
-# topics: block in config/fr3_control.yaml, which is absolute throughout.
-# torque_control_stack.launch.py does NOT use this file as-is: it substitutes
-# the launch's actual namespace and writes a temp copy, the same treatment the
-# controller YAML gets. Opening this file directly in rviz2 assumes NS_1.
 Panels:
   - Class: rviz_common/Displays
+    Help Height: 85
     Name: Displays
     Property Tree Widget:
       Expanded:
         - /Global Options1
         - /TrajectoryMarkers1
       Splitter Ratio: 0.5
-    Tree Height: 700
+    Tree Height: 85
   - Class: rviz_common/Views
+    Expanded:
+      - /Current View1
     Name: Views
+    Splitter Ratio: 0.5
 Visualization Manager:
   Class: ""
-  Name: root
   Displays:
     - Alpha: 0.5
       Cell Size: 0.25
@@ -29,7 +22,7 @@ Visualization Manager:
       Color: 160; 160; 164
       Enabled: true
       Line Style:
-        Line Width: 0.03
+        Line Width: 0.029999999329447746
         Value: Lines
       Name: Grid
       Normal Cell Count: 0
@@ -41,7 +34,7 @@ Visualization Manager:
       Plane Cell Count: 12
       Reference Frame: <Fixed Frame>
       Value: true
-    - Alpha: 0.8
+    - Alpha: 0.800000011920929
       Class: rviz_default_plugins/RobotModel
       Collision Enabled: false
       Description File: ""
@@ -53,16 +46,147 @@ Visualization Manager:
         Reliability Policy: Reliable
         Value: /NS_1/robot_description
       Enabled: true
+      Links:
+        All Links Enabled: true
+        Expand Joint Details: false
+        Expand Link Details: false
+        Expand Tree: false
+        Link Tree Style: Links in Alphabetic Order
+        base:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_hand:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_hand_tcp:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_leftfinger:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link0:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link0_accelerometer_bottom:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link0_accelerometer_top:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link1:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link1_accelerometer_bottom:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link1_accelerometer_top:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link2:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link2_accelerometer_bottom:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link2_accelerometer_top:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link3:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link3_accelerometer_bottom:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link3_accelerometer_top:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link4:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link4_accelerometer_bottom:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link4_accelerometer_top:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link5:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link5_accelerometer_bottom:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link5_accelerometer_top:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_link6:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link7:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+        fr3_link8:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+        fr3_rightfinger:
+          Alpha: 1
+          Show Axes: false
+          Show Trail: false
+          Value: true
+      Mass Properties:
+        Inertia: false
+        Mass: false
       Name: RobotModel
+      TF Prefix: ""
+      Update Interval: 0
+      Value: true
       Visual Enabled: true
     - Class: rviz_default_plugins/TF
       Enabled: false
       Frame Timeout: 15
-      Marker Scale: 0.2
+      Frames:
+        All Enabled: true
+      Marker Scale: 0.20000000298023224
       Name: TF
       Show Arrows: false
       Show Axes: true
       Show Names: false
+      Tree:
+        {}
       Update Interval: 0
       Value: false
     - Class: rviz_default_plugins/MarkerArray
@@ -81,13 +205,38 @@ Visualization Manager:
       Enabled: true
       Name: Human-Robot Markers
       Namespaces:
-        {}
+        distances: true
+        ee_plan: true
+        ee_reference: true
+        human_arm_left: true
+        human_arm_right: true
+        human_prediction_joints_left: true
+        human_prediction_joints_right: true
+        human_prediction_lines_left: true
+        human_prediction_lines_right: true
+        robot_points: true
+        velocities_left: true
+        velocities_right: true
       Topic:
         Depth: 5
         Durability Policy: Volatile
         History Policy: Keep Last
         Reliability Policy: Reliable
         Value: /human_robot/markers
+      Value: true
+    - Class: rviz_default_plugins/Image
+      Enabled: true
+      Max Value: 1
+      Median window: 5
+      Min Value: 0
+      Name: Image
+      Normalize Range: true
+      Topic:
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Value: /human/arm_overlay
       Value: true
   Enabled: true
   Global Options:
@@ -109,24 +258,37 @@ Visualization Manager:
   Views:
     Current:
       Class: rviz_default_plugins/Orbit
-      Distance: 2.2
+      Distance: 2.1063220500946045
+      Enable Stereo Rendering:
+        Stereo Eye Separation: 0.05999999865889549
+        Stereo Focal Distance: 1
+        Swap Stereo Eyes: false
+        Value: false
       Focal Point:
-        X: 0.4
+        X: 0.4000000059604645
         Y: 0
-        Z: 0.4
+        Z: 0.4000000059604645
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05000000074505806
+      Invert Z Axis: false
       Name: Current View
-      Near Clip Distance: 0.01
-      Pitch: 0.35
+      Near Clip Distance: 0.009999999776482582
+      Pitch: 0.6799994707107544
       Target Frame: <Fixed Frame>
       Value: Orbit (rviz)
-      Yaw: 0.9
+      Yaw: 6.268186569213867
     Saved: ~
 Window Geometry:
   Displays:
     collapsed: false
-  Height: 900
+  Height: 743
   Hide Left Dock: false
   Hide Right Dock: true
-  Width: 1400
-  X: 60
-  Y: 60
+  Image:
+    collapsed: false
+  QMainWindow State: 000000ff00000000fd00000001000000000000049d00000285fc0200000003fb000000100044006900730070006c0061007900730100000044000000eb000000eb00fffffffb0000000a00560069006500770073000000019c000000b9000000b900fffffffb0000000a0049006d0061006700650100000136000001930000002c00ffffff0000050a0000028500000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000
+  Views:
+    collapsed: false
+  Width: 2478
+  X: 82
+  Y: 40
