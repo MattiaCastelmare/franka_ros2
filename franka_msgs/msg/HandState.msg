@@ -31,6 +31,8 @@ float32 palm_speed
 geometry_msgs/Vector3 palm_normal
 geometry_msgs/Vector3 palm_longitudinal
 float32 tracking_confidence
+# motion_stability: not computed any more (13/12/2026, used by no component); the field stays so that the recorded bags
+# (ROS 2 Humble keeps no message definitions in them) can still be read. Always 0.
 float32 motion_stability
 float32 processing_latency_ms
 

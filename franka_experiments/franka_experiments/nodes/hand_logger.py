@@ -150,7 +150,7 @@ DISTANCE_COLUMNS = (
        ('rate_consistency_error_m_s', f('rate_consistency_error')),
        ('ttc_valid', b('ttc_valid')), ('ttc_s', f('ttc')),
        ('legacy_ttc_valid', b('legacy_ttc_valid')), ('legacy_ttc_s', f('legacy_ttc')),
-       ('tracking_confidence', f('tracking_confidence')), ('motion_stability', f('motion_stability'))])
+       ('tracking_confidence', f('tracking_confidence'))])
 
 OBJECT_COLUMNS = (
     [('valid', b('valid')), ('physical_hand', b('physical_hand')), ('object_present', b('object_present')),
@@ -178,7 +178,7 @@ STATE_COLUMNS = (
     + xyz('normal_', lambda m: m.palm_normal)
     + xyz('palm_var_', lambda m: m.palm_position_variance)
     + [('palm_speed', f('palm_speed')), ('tracking_confidence', f('tracking_confidence')),
-       ('motion_stability', f('motion_stability')), ('processing_latency_ms', f('processing_latency_ms'))])
+       ('processing_latency_ms', f('processing_latency_ms'))])
 
 ROBOT_COLUMNS = (
     [('valid', b('valid'))]

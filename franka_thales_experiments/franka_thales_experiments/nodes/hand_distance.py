@@ -394,7 +394,6 @@ class HandoverDistanceEstimator(Node):
         out.distance = float(distance)
         out.distance_sigma = float(np.sqrt(max(distance_variance, 0.0)))
         out.tracking_confidence = float(msg.tracking_confidence)
-        out.motion_stability = float(msg.motion_stability)
 
         out.hand_velocity_valid = bool(hand_velocity_valid)
         out.hand_velocity_source = int(msg.velocity_source)

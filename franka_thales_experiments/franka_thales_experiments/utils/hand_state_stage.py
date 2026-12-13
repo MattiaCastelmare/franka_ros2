@@ -71,7 +71,6 @@ class HandStateStage:
 
         self.reacquire_frames = int(param('reacquire_frames'))
         self.confidence_sigma = float(param('confidence_sigma'))
-        self.stability_speed = float(param('stability_speed'))
         self.lost_timeout = float(param('lost_timeout'))
         self.max_position_age_s = float(param('max_position_age_s'))
         self.enable_prediction_bridge = bool(param('enable_prediction_bridge'))
@@ -408,7 +407,6 @@ class HandStateStage:
             v = np.asarray(velocity['velocity'], dtype=float)
             speed = float(np.linalg.norm(v))
             out.palm_velocity, out.palm_speed = vector3(v), speed
-            out.motion_stability = float(np.clip(1.0 - speed / self.stability_speed, 0.0, 1.0))
 
         if position['predicted']:  # orientation is not predicted: previous axes, geometry not ok
             geometry_ok = False
@@ -424,6 +422,6 @@ class HandStateStage:
         out.tracking_confidence = self.tracking_confidence(msg) if position['valid'] else 0.0
         out.valid = bool(out.position_valid and out.velocity_valid and out.geometry_ok and self.ready)
         if not out.velocity_valid:
-            out.palm_speed = out.motion_stability = 0.0
+            out.palm_speed = 0.0
         out.processing_latency_ms = (time.perf_counter() - start) * 1000.0
         self.emit(out)
