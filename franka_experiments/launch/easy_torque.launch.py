@@ -53,6 +53,8 @@ Logs go to experiment_logs/<nominal|cbf|mpc|mpc_cbf>/<run_name>.
 """
 
 import os
+
+from franka_experiments.utils.launch_support import realsense_launch_args
 import time
 import xacro
 from ament_index_python.packages import get_package_share_directory
@@ -233,7 +235,7 @@ def _real_robot_actions(p, controllers_yaml, cm_name, use_fake):
                 get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py',
             )),
             # publish_tf off: the driver's camera_color_frame -> camera_color_optical_frame
-            launch_arguments={'align_depth.enable': 'true', 'publish_tf': 'false'}.items(),
+            launch_arguments=realsense_launch_args().items(),
         ))
     if _cbf_enabled(p) and not p['sim_sphere']:
         actions.append(TimerAction(period=2.5, actions=[_real_time_distance_node()]))
@@ -839,7 +841,7 @@ def _perception_layer_actions(p, twin):
         actions.append(IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('realsense2_camera'), 'launch', 'rs_launch.py')),
-            launch_arguments={'align_depth.enable': 'true', 'publish_tf': 'false'}.items()))
+            launch_arguments=realsense_launch_args().items()))
         actions.append(TimerAction(period=2.5, actions=[_real_time_distance_node()]))
         actions.extend(_human_nodes(p, False))
     elif p['human_source'] == 'synthetic':

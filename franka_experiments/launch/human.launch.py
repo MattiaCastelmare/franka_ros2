@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import os
+
+from franka_experiments.utils.launch_support import realsense_launch_args
 import time
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -245,7 +247,7 @@ def _launch_real_robot(context):
             FindPackageShare('realsense2_camera'), 'launch', 'rs_launch.py',
         ]).perform(context)),
         # publish_tf off: the driver's camera_color_frame -> camera_color_optical_frame
-        launch_arguments={'align_depth.enable': 'true', 'publish_tf': 'false'}.items(),
+        launch_arguments=realsense_launch_args().items(),
     )
     actions.append(realsense_driver)
 

@@ -331,3 +331,10 @@ depth_bag: ""
 start_rosbag: false
 rosbag_output_dir: ""          # empty = ~/ros2_bags/rosbag_YYYYMMDD_HHMMSS
 rosbag_delay_s: 3.0            # extra seconds after real_time_distance starts
+# RealSense rgb_camera.color_profile (scene camera): 60 fps as on kuka-thales since 20/11/2026 (tracker 75 -> 45 ms
+# there). The tracker reads the colour and the depth ALIGNED TO COLOUR (published at the colour rate); real_time_distance
+# keeps the unaligned depth at camera_depth_profile (90 fps). NOT yet checked on the FR3 cell: kuka needed a bigger
+# CycloneDDS writer cache for 60 fps, here it is FastDDS over UDP (fastdds_no_shm.xml), ~200 MB/s of images in all.
+# At the lab: ros2 topic hz /camera/camera/color/image_raw and the tracker's 'timing' log line; if they lag,
+# "848x480x30". Every rs_launch include of easy_torque / human.launch (launch_support.realsense_launch_args).
+camera_color_profile: "848x480x60"

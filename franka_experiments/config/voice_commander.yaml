@@ -86,7 +86,7 @@ node:
   # component under ~60 % of its nominal rate is also said ("Warning, tracker too slow."). 0 = off
   health_period_s: 5.0
   health_settle_s: 12.0         # [s] after the launch: e2e sim 27/11: at 7 s the MPC was still warming up (145 Hz)
-  camera_fps: 30.0              # the FR3 cell's RealSense rate: nominal of camera, depth distances
+  camera_fps: 60.0              # the FR3 cell's RealSense rate (launch_defaults camera_*_profile): nominal of camera, depth distances
   # The TCP more than task_lost_m off /task/reference for task_lost_s with nobody within
   # task_lost_person_m: "Off the task." once (27/11/2026: the circle + MPC folded trap). Only said,
   # nothing moves. task_lost_s 0 = off

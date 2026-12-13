@@ -597,3 +597,21 @@ def build_wrapper_log_actions(
     ]
 
     return actions
+
+
+def realsense_launch_args() -> dict:
+    """rs_launch.py arguments: depth aligned to colour, no driver TF, both streams at camera_depth_profile /
+    camera_color_profile of launch_defaults.yaml (kuka-thales 60 fps, 20/11/2026); '' or missing = the driver's
+    choice."""
+    from franka_experiments.utils.config import load_launch_defaults
+    try:
+        defaults = load_launch_defaults()[0]
+    except Exception:  # noqa: BLE001 - no defaults file: the driver's profiles
+        defaults = {}
+    args = {'align_depth.enable': 'true', 'publish_tf': 'false'}
+    for key, arg in (('camera_depth_profile', 'depth_module.depth_profile'),
+                     ('camera_color_profile', 'rgb_camera.color_profile')):
+        value = str(defaults.get(key) or '').strip()
+        if value:
+            args[arg] = value
+    return args
