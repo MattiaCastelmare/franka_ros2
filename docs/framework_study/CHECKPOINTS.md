@@ -3158,3 +3158,158 @@ primitives, DiffOpt-based HOCBF), §VII-B circulation inequality: recorded in th
   - `humble-mattia` untouched; nothing on the robot.
   - Container idle, with no Gazebo or playback processes.
 - **Exact next action.** Wait for the user.
+
+## C-096 — 2026-12-01 — R4 Wei circulation: Stages 0–4 done, Stage 5 running (mid-work checkpoint)
+
+- **Request.** User message of 2026-12-01: implement Shiqing Wei et al.'s circulation (paper §VII-B, FR3 §VIII-A) as an
+  opt-in literature baseline in the acceleration-level HOCBF, then validate it in stages 0–6, autonomously. No commit,
+  push or merge; no default change; no robot; the authors' repository stays unchanged.
+- **Records.**
+  - Plan / math: `refactoring/R4_WEI_CIRCULATION.md`.
+  - Log: `refactoring/R4_WEI_PROGRESS.md`.
+  - Evidence: `~/franka_baseline_evidence/cbf_reactivity/wei_circulation_20261201/`.
+- **Done.**
+  - Stage 0 (analysis).
+  - Stage 1: official eg1 and an independent Example 1 reproduced (F-8-148).
+  - Stage 2/3: `utils/wei_circulation.py`, `_solve_wei`, 11 `wei_*` keys (default `off`), 19 tests (F-8-149).
+  - Stage 4:
+    - OFF path bit-identical on 42/42 replay comparisons;
+    - pytest 2340/35/9 (the same 35) and 213/0;
+    - offline cost: hard is infeasible on every active tick of the combined-scenario replay (F-8-150);
+    - the YAML `off`→False trap (F-8-151).
+- **Running.** The Stage 5 Gazebo batch, W01–W10 (Ds/Dh × 5 scenarios, seed 0, recorded).
+- **State.**
+  - Code: uncommitted R4 changes on top of `a8811ef`; defaults unchanged.
+  - `humble-mattia` untouched; nothing on the robot.
+- **Exact next action.**
+  1. Score W01–W10 (`scripts/wei_metrics.sh`).
+  2. Then Stage 6: arms A/B/C/Dh/Ds.
+
+## C-097 — 2026-12-01 — R4 Wei circulation: Stages 0–6 complete; STOP
+
+- **Request.** As C-096 (user message of 2026-12-01, autonomous through the full workflow).
+- **Done since C-096.**
+  - **Stage 5:** Dh/Ds × free / on-path / moving / multi / combined, seed 0. 10/10 valid at 100 Hz.
+  - **Stage 6:**
+    - A/B/C seed 0: 13/13 valid.
+    - Paired pilot, seeds 1–2 × on-path / moving / combined × 5 arms: 30/30 valid. P04 was a start-up hang, retried
+      as P04r1.
+    - P09 near-miss investigated: a perception dropout; the circulation row was inert (F-8-153).
+    - Ds jerk checked against the free scene: genuine, not solver noise.
+    - On-path stall mechanism measured (F-8-154).
+    - Multi-static spawn artefact found (F-8-152).
+  - **Videos:** 4 synchronised 5-arm videos at 1x, rendered after the runs from Gazebo state logs. The anchors were
+    validated against the visual ball appearance (≤ 0.7 frames).
+  - **Docs:** R4 §7 (verdict, failure mechanism, limitations, commit proposal); findings F-8-148…F-8-154 in PROGRESS §4
+    and ch. 16 (279 findings).
+  - **Evidence:** README and SHA256SUMS (4194 files), all evidence copied from the container to the host.
+- **Verdict (Runtime n = 3 + Derived).**
+  - The published circulation does not remove our static on-path stall: that stall is not a boundary deadlock (φ
+    median 78–96 mm, ‖q̇‖ ≈ 1 rad/s).
+  - Hard mode is infeasible whenever active, so it behaves ≈ A.
+  - Soft mode gives small extra progress in combined (3/3), costs a lap in moving (3/3), and roughly doubles to
+    triples the jerk.
+  - Go-around (C) dominates on progress.
+- **State.**
+  - Code: R4 changes uncommitted on `experiment/cbf-reactivity` (HEAD `a8811ef`); defaults unchanged (`wei_circulation:
+    'off'`).
+  - `humble-mattia` untouched; stashes untouched; nothing on the robot.
+  - The authors' repository was not modified; their image was built locally and the working copy is in the evidence
+    directory.
+  - Container idle.
+- **Exact next action.** Wait for the user: commit (proposal R4 §7.5), or further analysis.
+
+## C-098 — 2026-12-02 — R5: E0 preserved; E1 running (mid-work checkpoint)
+
+- **Request.** User message of 2026-12-02: preserve the E0 report, scripts and evidence; then E1, E2, E3
+  sequentially with intermediate analysis; a small emulated-perception versus real-depth comparison; synchronized
+  1x videos; STOP. d_safe = 0.10 m on truth, no tolerance; margin removal diagnostic and simulation-only; no source
+  or default change, κ off, no E4–E7, no commit or push, no robot.
+- **Done.**
+  - E0 report filed as `refactoring/R5_E0_DECOMPOSITION.md`; findings F-8-155…F-8-164 in PROGRESS §4 and ch. 16
+    (289 findings).
+  - Evidence `~/franka_baseline_evidence/cbf_reactivity/r5_e0_decomposition_20261202/` (scripts, 290 replay files,
+    results, README, SHA256SUMS). The saved scripts were re-run and reproduce the report's numbers.
+  - E1–E3 harness written (`r5_e123_20261202/scripts/`); record `refactoring/R5_E123_EXPERIMENTS.md` (design).
+  - E1 batch launched in Gazebo (14 cells, `REC=1`), 13:41.
+- **State.** Repository: docs only (plus the pre-existing uncommitted R4 changes, untouched). No build. Container:
+  E1 batch running.
+- **Exact next action.** When E1 ends: metrics, replay analysis, E1 section; then E2 (gain 4.5 first).
+
+## C-099 — 2026-12-02 — R6 TPPC v0 implemented; iteration 1 (on-path) run; STOP
+
+- **Request.** The user stopped the R5 campaign. E1 kept L01/L02/L03/M01/M02r2: the phase governor does not fix the
+  static stall. The user approved TPPC v0 and authorised source edits on `experiment/cbf-reactivity`: v0 only, one
+  on-path simulation, video, STOP.
+- **Done.** v0 implemented, default off, independently selectable; essential tests pass (known failure set); built;
+  T01 run. Record: `refactoring/R6_TPPC_PROTOTYPE.md`.
+- **Result (Runtime, n = 1).** 0 s below d_safe (min 0.129 m); 0.35 vs 0.17 laps; backward 7.4 vs 12.6 s; jerk p99
+  195 vs 85; 100 Hz. No passage of the ball: the time-indexed reference runs ahead and the preview goal jumps.
+- **State.** Source changes uncommitted (R4 plus R6); nothing committed or pushed; no robot; container idle.
+- **Exact next action.** Wait for the user (proposed iteration 2: latch the exit goal relative to the obstacle while
+  engaged, or progress-couple the reference).
+
+## C-100 — 2026-12-02 — R6: record corrected; TPPC v0 moving-obstacle run (T02); STOP
+
+- **Done.**
+  - R6 record corrected: T01 passes behind the ball five times; the net-lap and x-retreat metrics are invalid for
+    that motion.
+  - T02 run with TPPC v0 unchanged on `pentagon_lateral_osc`, valid at 100 Hz, 0 s below 0.10 m (min 0.159 m vs M01
+    0.140 m).
+  - Fixed-camera video and truth-based behaviour analysis (`refactoring/R6_TPPC_PROTOTYPE.md`, iteration 2).
+- **Result.** Both arms avoid the moving ball mainly by depth withdrawal (0.22–0.46 m). TPPC: larger clearance,
+  full path coverage, one pass over the ball, unnecessary depth time 2.9 vs 3.2 s, jerk p99 148 vs 119.
+- **State.** No source change since C-099; nothing committed; container idle.
+- **Exact next action.** Wait for the user.
+
+## C-101 — 2026-12-02 — R6 TPPC v1 (soft circulation row) implemented; T03 moving run; STOP
+
+- **Done.**
+  - v1 is opt-in (`tppc_qp_row: soft`, default off; v0 unchanged and independently selectable).
+  - Lexicographic second QP with the R4 machinery, plus a normal guard against the joint-space coupling (κ ≠ 0).
+  - Tests 11/11; known regression set; built.
+  - T03 run (moving, seed 0).
+  - Three-panel fixed-camera video. Record: `refactoring/R6_TPPC_PROTOTYPE.md`, iteration 3.
+- **Result (n = 1).**
+  - Safe: min 0.165 m, 99.9 Hz.
+  - Row satisfied 71 %, relaxed 26 %, rejected 3 %.
+  - The tangent mostly follows the task (cos +0.37), but before encounters it often points toward the base, and the
+    row then lengthens the anticipatory pull-back.
+  - One clean pass under the ball.
+- **State.** Source uncommitted (R4 + R6 v0 + v1); harness arm `T1`; container idle.
+- **Exact next action.** Wait for the user.
+
+## C-102 — 2026-12-02 — R6 TPPC v2 (rollout policy selection) implemented; T04 moving run: d_safe VIOLATED; STOP
+
+- **Done.**
+  - v2 is opt-in (`tppc_policy: rollout`, needs v1); v0 and v1 are unchanged and selectable.
+  - Tests 14/14; known regression set; built.
+  - T04 run.
+  - 2×2 fixed-camera video. Record: `refactoring/R6_TPPC_PROTOTYPE.md`, iteration 4.
+- **Result.**
+  - Truth min 0.064 m, 0.54 s below d_safe. Cause: a perception blind interval (no obstacle row, 6.21–6.44 s) in the
+    configuration v2 chose (F-8-165).
+  - Selector 25 ms mean wall clock (RTF 0.3); QP 96.7 Hz.
+  - Low cost discrimination between policies. v2 not adopted.
+- **State.** Source uncommitted (R4 + R6 v0/v1/v2); harness arm `T2`; T04 copied to the evidence directory; container
+  idle.
+- **Exact next action.** Wait for the user.
+
+## C-103 — 2026-12-14 — TPPC v0 re-run on three scenarios; paper comparison (Liu et al., RA-L 2026); F-8-166
+
+- **Done.** Three headless DIAG cells with TPPC v0 (arm `T`, seed 0, 30 s, real depth, go-around off), no source
+  change, plus one fixed-camera video each. Evidence: `~/franka_baseline_evidence/cbf_reactivity/tppc_v0_3scen_20261214/`.
+- **Result (Runtime, n = 1 each).** All valid at about 100 Hz, 0 s below d_safe, no contact.
+
+  | Cell | Scenario | Truth min gap | Within 5 cm of the path | Jerk p99 |
+  |---|---|---|---|---|
+  | S01 | `pentagon_on_path` | 0.130 m | 18 % | 170 |
+  | S02 | `pentagon_lateral_osc` | 0.143 m | 35 % | 137 |
+  | S03 | `pentagon_multi_mixed` (first TPPC run) | 0.125 m | 27 % | 168 |
+
+  S01 passes behind the ball 5 times, S03 3 times (plus one shortcut through the circle centre). S01 and S02 agree
+  with T01 and T02. S02's live-parameter probe timed out; TPPC is confirmed active by its 590 `tppc=` log lines.
+- **Finding.** F-8-166: obstacle-memory rows (off by default) omit ḣ's obstacle and erosion terms.
+- **State.** R4/R5/R6 work committed on `experiment/cbf-reactivity` with this entry, not pushed.
+- **Exact next action.** R7 (obstacle-aware reference), approved by the user on 2026-12-14, on its own branch
+  `experiment/obstacle-aware-reference`.
