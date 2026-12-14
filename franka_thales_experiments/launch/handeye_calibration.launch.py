@@ -9,9 +9,9 @@ that one.
   ros2 launch franka_thales_experiments handeye_calibration.launch.py tag_size:=0.0885 num_samples:=30
   ros2 launch franka_thales_experiments handeye_calibration.launch.py robot:=false   # the robot already started
   ros2 launch franka_thales_experiments handeye_calibration.launch.py robot:=false \\
-    dataset:=/ws/experiment_logs/handeye/handeye_<data>.yaml      # solves without moving the robot
+    dataset:=/ros2_ws/src/experiment_logs/handeye/handeye_<data>.yaml      # solves without moving the robot
 
-Writes franka_thales_experiments/config/camera_extrinsics.yaml (base_link →
+Writes franka_thales_experiments/config/camera_extrinsics.yaml (base →
 camera_color_optical_frame) if the error on the test set is under 10 mm. At the end the launch
 closes by itself, the robot included. The full procedure is in the README (section 5).
 """
@@ -74,11 +74,12 @@ def setup(context):
     arg = lambda name: LaunchConfiguration(name).perform(context)  # noqa: E731
     actions = []
     if arg("robot") == "true":
-        actions.append(include("kuka_thales_bringup", "iisy.launch.py", {
-            "mode": arg("mode"),
+        if arg("mode") not in ("hardware", "mock"):
+            raise RuntimeError(f"mode must be hardware or mock, not '{arg('mode')}'")
+        actions.append(include("franka_thales_experiments", "fr3_robot.launch.py", {
             "controller": "trajectory",
-            "auto_activate": "true",
-            "rviz": arg("rviz"),
+            "robot_ip": arg("robot_ip"),
+            "use_fake_hardware": "true" if arg("mode") == "mock" else "false",
         }))
     mode = arg("camera")
     if mode not in ("auto", "true", "false"):
@@ -118,6 +119,7 @@ def generate_launch_description():
             "joint_ranges": ParameterValue(arg("joint_ranges"), value_type=List[float]),
             "max_speed": ParameterValue(arg("max_speed"), value_type=float),
             "max_attempts": ParameterValue(arg("max_attempts"), value_type=int),
+            "min_flange_z_m": ParameterValue(arg("min_flange_z_m"), value_type=float),
         }],
     )
     view = Node(
@@ -132,23 +134,25 @@ def generate_launch_description():
                               description="starts and activates the robot (false: already started)"),
         DeclareLaunchArgument("mode", default_value="hardware",
                               description="robot:=true: hardware or mock (a test without the robot)"),
-        DeclareLaunchArgument("rviz", default_value="false", description="robot:=true: opens RViz"),
+        DeclareLaunchArgument("robot_ip", default_value="192.168.1.10"),
         DeclareLaunchArgument("tag_size", default_value="0.0885",
                               description="side of the tag's black square [m]"),
         DeclareLaunchArgument("tag_id", default_value="0"),
         DeclareLaunchArgument("num_samples", default_value="25"),
-        DeclareLaunchArgument("joint_ranges", default_value="[0.30, 0.15, 0.20, 0.60, 0.40, 0.90]",
+        DeclareLaunchArgument("joint_ranges", default_value="[0.30, 0.15, 0.15, 0.20, 0.60, 0.40, 0.90]",
                               description="half-width around the start per joint [rad]"),
         DeclareLaunchArgument("max_speed", default_value="0.3", description="peak joint speed [rad/s]"),
         DeclareLaunchArgument("max_attempts", default_value="60"),
+        DeclareLaunchArgument("min_flange_z_m", default_value="0.30",
+                              description="lowest flange height [m]: the Franka Hand reaches 21 cm below it"),
         DeclareLaunchArgument("dataset", default_value="",
                               description="file of an earlier acquisition: solves "
                               "without moving the robot"),
         DeclareLaunchArgument("camera", default_value="auto",
                               description="auto: starts the RealSense only if not already started; "
                               "true: always; false: never"),
-        DeclareLaunchArgument("camera_serial", default_value="_318122301442",
-                              description="serial of the camera to calibrate (default: the D455)"),
+        DeclareLaunchArgument("camera_serial", default_value="_318122300288",
+                              description="serial of the camera to calibrate (default: the D455 of the FR3 lab)"),
         DeclareLaunchArgument("view", default_value="true",
                               description="opens rqt_image_view on the image with the detected tag"),
         OpaqueFunction(function=setup),

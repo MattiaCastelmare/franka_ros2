@@ -4,7 +4,11 @@ Detection: OpenCV AprilTag 36h11 + solvePnP on the colour image. Motion: random 
 around the start, through the joint_trajectory_controller. Sample: after settle_time, samples_per_pose detections,
 outliers dropped, averaged; kept if the mean's uncertainty is under max_sem_lateral_mm / max_sem_depth_mm and the tag
 tilt under max_tilt_deg. camera_extrinsics.yaml and ee_tag_extrinsics.yaml written only with a test error under
-10 mm and 5 deg; the raw dataset is always saved (dataset:=<file> solves it again). Start with the tag in view."""
+10 mm; the raw dataset is always saved (dataset:=<file> solves it again). Start with the tag in view.
+
+As the KUKA's node (same solver, utils/handeye.py), with what the FR3 needs (11/12/2026): 7 joints, the flange fr3_link8, the topics
+of the driver under /NS_1, and min_flange_z_m: the Franka Hand reaches 21 cm below the flange, so no pose nor path between two
+poses brings the flange lower than that over the table (base frame, z = 0 at the base of the robot)."""
 
 import datetime
 import os
@@ -54,11 +58,16 @@ class HandEyeCalibration(Node):
             "image_topic": "/camera/camera/color/image_raw",
             "camera_info_topic": "/camera/camera/color/camera_info",
             "base_frame": "base",
-            "ee_frame": "flange",
+            "ee_frame": "fr3_link8",          # the flange of the FR3
             "num_samples": 25,
             "max_attempts": 60,
-            # Half-width of the box around the start pose, per joint [rad]
-            "joint_ranges": [0.30, 0.15, 0.20, 0.60, 0.40, 0.90],
+            # Half-width of the box around the start pose, per joint [rad]: the KUKA's values on the joints with the same job (base,
+            # shoulder, elbow, forearm roll, wrist, flange) and 0.15 on joint 3, the upper arm roll that the KUKA does not have
+            "joint_ranges": [0.30, 0.15, 0.15, 0.20, 0.60, 0.40, 0.90],
+            "min_flange_z_m": 0.30,           # lowest flange height [m], see above
+            # The trajectory controller commands torques (no integral): friction leaves a small error. The samples use the
+            # measured joints, so it does not enter the calibration
+            "move_tolerance_rad": 0.05,
             "min_joint_distance": 0.15,       # minimum distance from the previous pose [rad]
             # Minimum distance from the URDF joint limits: past them the KUKA controller stops
             # the external control with "Joint limits violated"
@@ -76,7 +85,11 @@ class HandEyeCalibration(Node):
             # real robot the activation may wait for SPOC, AUT or the enabling switch in T1
             "ready_timeout": 60.0,
             "trajectory_controller": "joint_trajectory_controller",
-            "velocity_controller": "joint_velocity_controller",
+            "velocity_controller": "rt_torque_controller",   # the follower's: stopped if active
+            "joint_states_topic": "/NS_1/joint_states",
+            "robot_description_topic": "/NS_1/robot_description",
+            "controller_manager": "/NS_1/controller_manager",
+            "trajectory_topic": "/NS_1/joint_trajectory_controller/joint_trajectory",
         }
         self.par = {n: self.declare_parameter(n, v).value for n, v in defaults.items()}
 
@@ -93,20 +106,21 @@ class HandEyeCalibration(Node):
         self.detections = []     # (stamp [s], T_C_T)
         self.joints = None
         self.limits = None       # (lower, upper) per JOINTS, from the URDF
+        self.chain = None
         cb = ReentrantCallbackGroup()
         subscribe_robot_description(self, self.par["base_frame"], self.par["ee_frame"],
-                                    self.on_chain)
+                                    self.on_chain, topic=self.par["robot_description_topic"])
         self.create_subscription(CameraInfo, self.par["camera_info_topic"], self.on_info, 1,
                                  callback_group=cb)
         self.create_subscription(Image, self.par["image_topic"], self.on_image, 2,
                                  callback_group=cb)
-        self.create_subscription(JointState, "/joint_states", self.on_joints, 10,
+        self.create_subscription(JointState, self.par["joint_states_topic"], self.on_joints, 10,
                                  callback_group=cb)
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.pub = self.create_publisher(
-            JointTrajectory, f"/{self.par['trajectory_controller']}/joint_trajectory", 10)
-        self.switcher = ControllerSwitcher(self)
+            JointTrajectory, self.par["trajectory_topic"], 10)
+        self.switcher = ControllerSwitcher(self, controller_manager=self.par["controller_manager"])
         # Image with the detected tag and the status, to watch with rqt_image_view
         self.overlay_pub = self.create_publisher(Image, "~/image_overlay", 2)
         self.status = "Waiting for the robot and the camera"
@@ -124,6 +138,30 @@ class HandEyeCalibration(Node):
         if all(j in index for j in JOINTS):
             self.limits = (np.array([chain.lower[index[j]] for j in JOINTS]),
                            np.array([chain.upper[index[j]] for j in JOINTS]))
+            self.chain = chain
+
+    def _q_chain(self, q):
+        """q in JOINTS order -> the chain's order."""
+        idx = {n: i for i, n in enumerate(self.chain.joint_names)}
+        out = np.zeros(self.chain.n_joints)
+        for k, j in enumerate(JOINTS):
+            out[idx[j]] = q[k]
+        return out
+
+    def _fk(self, q):
+        return self.chain.forward(self._q_chain(q))
+
+    def path_is_high(self, q0, q1):
+        """The flange stays over min_flange_z_m on the whole joint-space segment q0 -> q1."""
+        return all(self._fk(q0 + s * (q1 - q0))[2, 3] >= self.par["min_flange_z_m"]
+                   for s in np.linspace(0.0, 1.0, 21))
+
+    def check_start_height(self, q):
+        z = self._fk(q)[2, 3]
+        if z < self.par["min_flange_z_m"]:
+            raise RuntimeError(f"Start pose with the flange {z:.2f} m over the base, under min_flange_z_m "
+                               f"({self.par['min_flange_z_m']:.2f} m): the Franka Hand could touch the table. Raise the "
+                               "robot and start again (the robot does not move)")
 
     def on_joints(self, msg):
         pos = dict(zip(msg.name, msg.position))
@@ -210,20 +248,20 @@ class HandEyeCalibration(Node):
         delta = float(np.max(np.abs(q_target - self.joints)))
         # Start and stop at rest: the cubic profile peaks at 1.5 times the mean
         duration = max(self.par["min_move_time"], 1.5 * delta / self.par["max_speed"])
-        point = JointTrajectoryPoint(positions=list(map(float, q_target)), velocities=[0.0] * 6)
+        point = JointTrajectoryPoint(positions=list(map(float, q_target)), velocities=[0.0] * len(JOINTS))
         point.time_from_start = DurationMsg(sec=int(duration),
                                             nanosec=int((duration % 1) * 1e9))
         self.pub.publish(JointTrajectory(joint_names=JOINTS, points=[point]))
         time.sleep(duration + self.par["settle_time"])
         error = float(np.max(np.abs(self.joints - q_target)))
-        if error > 0.02:
+        if error > self.par["move_tolerance_rad"]:
             raise RuntimeError(f"Motion not completed (error {error:.3f} rad): "
                                "external control stopped?")
 
     def wait_ready(self):
         timeout = self.par["ready_timeout"]
         self.get_logger().info(
-            f"Waiting for /joint_states, the camera and the robot TF (max {timeout:.0f} s)")
+            f"Waiting for {self.par['joint_states_topic']}, the camera and the robot TF (max {timeout:.0f} s)")
         start = time.monotonic()
         while time.monotonic() - start < timeout:
             if self.joints is not None and self.K is not None and self.limits is not None:
@@ -233,12 +271,12 @@ class HandEyeCalibration(Node):
                 except tf2_ros.TransformException:
                     pass
             time.sleep(0.2)
-        missing = [n for n, ok in (("/joint_states", self.joints is not None),
+        missing = [n for n, ok in (("joint_states", self.joints is not None),
                                    ("camera_info", self.K is not None),
-                                   ("/robot_description", self.limits is not None)) if not ok]
-        hint = {"/joint_states": "is the robot driver started and active?",
+                                   ("robot_description", self.limits is not None)) if not ok]
+        hint = {"joint_states": f"is the robot driver started, FCI on? ({self.par['joint_states_topic']})",
                 "camera_info": f"is the RealSense started? ({self.par['camera_info_topic']})",
-                "/robot_description": "is the driver's robot_state_publisher started?"}
+                "robot_description": f"is the driver's robot_state_publisher started? ({self.par['robot_description_topic']})"}
         raise RuntimeError(f"Nothing arrives on {', '.join(missing) or 'the robot TF'}: "
                            + " ".join(hint[m] for m in missing))
 
@@ -270,6 +308,9 @@ class HandEyeCalibration(Node):
                 f"of {', '.join(outside)}: move it away from the limit and start again (the robot does not "
                 "move)")
         ranges = np.array(self.par["joint_ranges"])
+        if len(ranges) != len(JOINTS):
+            raise RuntimeError(f"joint_ranges needs {len(JOINTS)} values, one per joint, not {len(ranges)}")
+        self.check_start_height(start_q)
         box_lo = np.maximum(start_q - ranges, lower)
         box_hi = np.minimum(start_q + ranges, upper)
         for i in range(len(JOINTS)):
@@ -283,10 +324,13 @@ class HandEyeCalibration(Node):
         try:
             while len(A) < self.par["num_samples"] and attempts < self.par["max_attempts"]:
                 attempts += 1
-                for _ in range(100):
+                for _ in range(200):
                     q = rng.uniform(box_lo, box_hi)
-                    if np.max(np.abs(q - last_q)) >= self.par["min_joint_distance"]:
+                    if (np.max(np.abs(q - last_q)) >= self.par["min_joint_distance"]
+                            and self.path_is_high(last_q, q) and self.path_is_high(q, start_q)):
                         break
+                else:
+                    raise RuntimeError("No pose found over min_flange_z_m: start higher over the table")
                 self.status = (f"Campioni {len(A)}/{self.par['num_samples']} - "
                                f"movimento {attempts}")
                 self.move_to(q)

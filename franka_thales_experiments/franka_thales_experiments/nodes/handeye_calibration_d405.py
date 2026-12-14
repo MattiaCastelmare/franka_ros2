@@ -36,36 +36,17 @@ class HandEyeCalibrationD405(HandEyeCalibration):
         "aim_jitter_deg": 8.0,
         "roll_deg": 25.0,            # rotation about the optical axis from the start
         "max_joint_delta": 0.6,      # [rad] from the start, per joint (short cable)
-        "min_tag_distance": 0.12,    # [m] camera - tag
+        "min_tag_distance": 0.20,    # [m] camera - tag (KUKA 0.12): the fingertips are 14 cm nearer the table than the D405
         "max_tag_distance": 0.50,
         "extrinsics_file": "d405_extrinsics.yaml",
     }
-
-    def __init__(self):
-        self.chain = None
-        super().__init__()
 
     def _par(self, name):
         if name not in self.par:
             self.par[name] = self.declare_parameter(name, self.EXTRA[name]).value
         return self.par[name]
 
-    def on_chain(self, chain):
-        super().on_chain(chain)
-        self.chain = chain
-
     # ── Pose ───────────────────────────────────────────────────────────────
-
-    def _q_chain(self, q):
-        """q in JOINTS order -> the chain's order."""
-        idx = {n: i for i, n in enumerate(self.chain.joint_names)}
-        out = np.zeros(self.chain.n_joints)
-        for k, j in enumerate(JOINTS):
-            out[idx[j]] = q[k]
-        return out
-
-    def _fk(self, q):
-        return self.chain.forward(self._q_chain(q))
 
     def _ik(self, T_target, q0):
         idx = {n: i for i, n in enumerate(self.chain.joint_names)}
@@ -116,6 +97,8 @@ class HandEyeCalibrationD405(HandEyeCalibration):
                         or np.linalg.norm(cam - tag_base) < self._par("min_tag_distance")):
                     ok = False
                     break
+            # FR3: the fingers never under min_flange_z_m, on the way there and on the way back to the start
+            ok = ok and self.path_is_high(q_now, q) and self.path_is_high(q, q_start)
             if ok and np.max(np.abs(q - q_now)) >= self.par["min_joint_distance"] / 2:
                 return q
         return None
@@ -129,6 +112,7 @@ class HandEyeCalibrationD405(HandEyeCalibration):
                                       [self.par["velocity_controller"]]):
             raise RuntimeError("Cannot activate the joint_trajectory_controller")
         start_q = self.joints.copy()
+        self.check_start_height(start_q)
         self.status = "Checking the tag at the start pose"
         T_ct0 = self.wait_stable_tag()
         if T_ct0 is None:

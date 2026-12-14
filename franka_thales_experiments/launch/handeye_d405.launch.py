@@ -1,18 +1,21 @@
 """Hand-eye calibration of the D405 on the flange, with the AprilTag still on the table (5/11/2026).
 
-The robot driver must already be started and active (pose.launch.py mode:=hardware), the robot in
-a pose where the D405 sees the tag. Starts the D405 (if not already started) and the
+The robot driver must already be started (fr3_robot.launch.py controller:=trajectory), the robot in
+a pose where the D405 sees the tag, the flange at least 30 cm over the table. Starts the D405 (if not already started) and the
 handeye_calibration_d405 node; writes config/d405_extrinsics.yaml if the test error is under 10 mm.
   ros2 launch franka_thales_experiments handeye_d405.launch.py
   ros2 launch franka_thales_experiments handeye_d405.launch.py offset_m:=0.08 max_travel_m:=0.15
-  ros2 launch franka_thales_experiments handeye_d405.launch.py dataset:=/ws/experiment_logs/handeye/handeye_d405_<data>.yaml
+  ros2 launch franka_thales_experiments handeye_d405.launch.py dataset:=/ros2_ws/src/experiment_logs/handeye/handeye_d405_<data>.yaml
 """
 
 import os
+import tempfile
 
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, EmitEvent, GroupAction, IncludeLaunchDescription, RegisterEventHandler
+from launch.actions import (DeclareLaunchArgument, EmitEvent, GroupAction, IncludeLaunchDescription, OpaqueFunction,
+                            RegisterEventHandler)
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
 from launch.events import Shutdown
@@ -22,15 +25,28 @@ from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
-def generate_launch_description():
-    arg = LaunchConfiguration
-    camera = GroupAction([IncludeLaunchDescription(
+def start_camera(context):
+    a = lambda name: LaunchConfiguration(name).perform(context)  # noqa: E731
+    if a("camera") != "true":
+        return []
+    args = {"camera_namespace": "d405", "camera_name": "d405", "serial_no": a("camera_serial"),
+            "enable_depth": "false", "enable_infra1": "false", "enable_infra2": "false",
+            "depth_module.color_profile": "1280,720,30"}
+    if a("exposure") != "auto":
+        # FR3 lab: with auto exposure the tag on the white desk was never detected, with 6000 always
+        # (franka_experiments handeye_eye_in_hand_calibration.launch.py)
+        with tempfile.NamedTemporaryFile("w", prefix="handeye_d405_", suffix=".yaml", delete=False) as f:
+            yaml.safe_dump({"depth_module.enable_auto_exposure": False, "depth_module.exposure": int(a("exposure")),
+                            "depth_module.gain": int(a("gain"))}, f)
+        args["config_file"] = f.name
+    return [GroupAction([IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(
             get_package_share_directory("realsense2_camera"), "launch", "rs_launch.py")),
-        launch_arguments={"camera_namespace": "d405", "camera_name": "d405", "device_type": "d405",
-                          "enable_depth": "false", "enable_infra1": "false", "enable_infra2": "false",
-                          "depth_module.color_profile": "1280,720,30"}.items())],
-        scoped=True, forwarding=False, condition=IfCondition(arg("camera")))
+        launch_arguments=args.items())], scoped=True, forwarding=False)]
+
+
+def generate_launch_description():
+    arg = LaunchConfiguration
     calibration = Node(
         package="franka_thales_experiments", executable="handeye_calibration_d405", output="screen",
         parameters=[{
@@ -47,6 +63,7 @@ def generate_launch_description():
             "roll_deg": ParameterValue(arg("roll_deg"), value_type=float),
             "max_joint_delta": ParameterValue(arg("max_joint_delta"), value_type=float),
             "dataset": arg("dataset"),
+            "min_flange_z_m": ParameterValue(arg("min_flange_z_m"), value_type=float),
             # at 0.2-0.4 m the tag depth is good: tighter thresholds than the D455 at 1.4 m
             "max_sem_depth_mm": 2.0,
         }],
@@ -55,6 +72,11 @@ def generate_launch_description():
                 arguments=["/handeye_calibration/image_overlay"], condition=IfCondition(arg("view")), output="log")
     return LaunchDescription([
         DeclareLaunchArgument("camera", default_value="true", description="starts the D405 (false: already started)"),
+        DeclareLaunchArgument("camera_serial", default_value="_126122270738", description="the D405 of the FR3 lab"),
+        DeclareLaunchArgument("exposure", default_value="6000", description="manual exposure, or auto"),
+        DeclareLaunchArgument("gain", default_value="16", description="with manual exposure"),
+        DeclareLaunchArgument("min_flange_z_m", default_value="0.25",
+                              description="lowest flange height [m]: the Franka Hand reaches 21 cm below it"),
         DeclareLaunchArgument("tag_id", default_value="0"),
         DeclareLaunchArgument("tag_size", default_value="0.0885", description="side of the black square [m]"),
         DeclareLaunchArgument("num_samples", default_value="20"),
@@ -69,7 +91,7 @@ def generate_launch_description():
         DeclareLaunchArgument("max_joint_delta", default_value="0.6", description="[rad] from the start"),
         DeclareLaunchArgument("dataset", default_value=""),
         DeclareLaunchArgument("view", default_value="true"),
-        camera,
+        OpaqueFunction(function=start_camera),
         calibration,
         view,
         RegisterEventHandler(OnProcessExit(target_action=calibration,

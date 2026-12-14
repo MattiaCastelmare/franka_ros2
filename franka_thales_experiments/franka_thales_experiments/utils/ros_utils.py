@@ -92,8 +92,8 @@ class JointStateCache:
         return self.position is not None
 
 
-def subscribe_robot_description(node, base_link, tip_link, callback):
-    """Chiama callback(chain) appena arriva /robot_description."""
+def subscribe_robot_description(node, base_link, tip_link, callback, topic="/robot_description"):
+    """Calls callback(chain) as soon as the URDF arrives on topic (the FR3 driver: /NS_1/robot_description)."""
 
     def on_description(msg):
         try:
@@ -104,7 +104,7 @@ def subscribe_robot_description(node, base_link, tip_link, callback):
         callback(chain)
 
     return node.create_subscription(
-        String, "/robot_description", on_description, ROBOT_DESCRIPTION_QOS
+        String, topic, on_description, ROBOT_DESCRIPTION_QOS
     )
 
 

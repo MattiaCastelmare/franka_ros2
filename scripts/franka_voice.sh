@@ -13,7 +13,7 @@
 #   3   home: the brain's HOME (the KUKA uses pose_server with its trajectory controller; the FR3's torque stack has none)
 #   4   commander: stack:=commander (handover_manager + ruckig_follower 1 kHz), follow profile fast7
 #   6   voice checks (microphone node, level, robot voice, Whisper), as lab_voice.sh
-# Variables as lab_voice.sh: RECORD=0, GESTURES=1, ASR, MIC_MIN_DBFS, MIC_GAIN_DB, SPEAKER, WAKE=0, VOICE_ARGS, EXEC_ARGS, FOL_ARGS,
+# Variables as lab_voice.sh: RECORD=0, REC_IMAGES=1, GESTURES=1, ASR, MIC_MIN_DBFS, MIC_GAIN_DB, SPEAKER, WAKE=0, VOICE_ARGS, EXEC_ARGS, FOL_ARGS,
 # POSE_ARGS, FOLLOW_PROFILE, FORCE=1, D455_SERIAL / D405_SERIAL; FR3: ROBOT_IP, FAKE=1 (use_fake_hardware, no robot).
 C=${FR3_CONTAINER:-franka_ros2}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -37,6 +37,8 @@ if [ "${RECORD:-1}" != 0 ]; then
   /handover/d455_hold /handover/d405_hold /handover/d405_object /handover/d405_hand /handover/grasp_pose /handover/gesture /handover/distance
   /handover/world_state /handover/gripper_state /voice/transcription /voice/say /voice/recording /handover/gesture_mode
   /camera/camera/color/camera_info /d405/d405/color/camera_info /tf /tf_static"
+  # REC_IMAGES=1 (as lab_voice.sh): also the raw D455 images, for scripts/calib_from_bags.sh
+  [ "${REC_IMAGES:-0}" = 1 ] && TOPICS="$TOPICS /camera/camera/color/image_raw /camera/camera/aligned_depth_to_color/image_raw"
   docker exec -d $C bash -c "$R && setsid ros2 bag record -o $LOG/bag --compression-mode message --compression-format zstd $(echo $TOPICS) > $LOG/record.log 2>&1"
   echo "   recording: experiment_logs/$RUN/bag"
 fi

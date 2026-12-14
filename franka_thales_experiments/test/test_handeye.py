@@ -85,3 +85,61 @@ def test_noisy_tag_rotation_does_not_spoil_the_camera():
     t_mm, r_deg = _err(out["X"], X)
     assert t_mm < 6.0 and r_deg < 0.5, (t_mm, r_deg)
     assert out["acceptable"]
+
+
+# ── FR3 (11/12/2026): what differs from the KUKA ──────────────────────────────
+
+def _fr3_launch(name):
+    import importlib.util
+    import os
+    path = os.path.join(os.path.dirname(__file__), "..", "launch", name)
+    spec = importlib.util.spec_from_file_location(name.split(".")[0], path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _default(module, name):
+    from launch.actions import DeclareLaunchArgument
+    for entity in module.generate_launch_description().entities:
+        if isinstance(entity, DeclareLaunchArgument) and entity.name == name:
+            return "".join(s.text for s in entity.default_value)
+    raise AssertionError(f"no launch argument {name}")
+
+
+def test_fr3_one_range_per_joint():
+    import yaml
+    from franka_thales_experiments.nodes.handeye_calibration import JOINTS
+    assert len(JOINTS) == 7
+    assert len(yaml.safe_load(_default(_fr3_launch("handeye_calibration.launch.py"), "joint_ranges"))) == 7
+
+
+def test_fr3_trajectory_controller_on_the_seven_joints():
+    import yaml
+    cfg = yaml.safe_load(_fr3_launch("fr3_robot.launch.py").trajectory_controllers_yaml("fr3", False))["/**"]
+    jtc = cfg["joint_trajectory_controller"]["ros__parameters"]
+    assert jtc["command_interfaces"] == ["effort"]
+    assert jtc["joints"] == [f"fr3_joint{i}" for i in range(1, 8)] == list(jtc["gains"])
+    assert cfg["controller_manager"]["ros__parameters"]["update_rate"] == 1000
+
+
+def test_fr3_low_paths_are_refused():
+    """The hand reaches 21 cm below the flange: a path that dips under min_flange_z_m is refused, also between two high poses."""
+    from franka_thales_experiments.nodes.handeye_calibration import HandEyeCalibration, JOINTS
+    from franka_thales_experiments.utils.robot_description import urdf_xml
+    from franka_thales_experiments.utils.urdf_chain import KinematicChain
+
+    class Stub:
+        chain = KinematicChain.from_urdf(urdf_xml(), "base", "fr3_link8")
+        par = {"min_flange_z_m": 0.30}
+        _q_chain, _fk = HandEyeCalibration._q_chain, HandEyeCalibration._fk
+        path_is_high = HandEyeCalibration.path_is_high
+
+    home = np.array([0.0, -np.pi / 4, 0.0, -3 * np.pi / 4, 0.0, np.pi / 2, np.pi / 4])
+    assert len(home) == len(JOINTS)
+    s = Stub()
+    assert s.path_is_high(home, home + 0.1)
+    low = home.copy()
+    low[1] += 1.0                                  # shoulder forward: the flange goes down
+    assert s._fk(low)[2, 3] < 0.30
+    assert not s.path_is_high(home, low)
