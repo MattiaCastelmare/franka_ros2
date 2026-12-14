@@ -262,7 +262,7 @@ class ParamsMixin:
         self.pad_track_deg = float(par('grasp_agree_deg'))  # 1/12: the same agreement as the commit (declared once)
         self.gc = GraspCommit(n_commit=int(par('grasp_commit_n')), agree_deg=self.pad_track_deg, keep_s=float(par('grasp_keep_s')),
                               n_switch=int(par('grasp_switch_n')), hold_s=float(par('grasp_switch_hold_s')),
-                              abs_pad=bool(par('grasp_commit_abs_pad')))   # 12/12
+                              abs_pad=bool(par('grasp_commit_abs_pad')), abs_pad_s=float(par('grasp_commit_abs_pad_s')))   # 12/12
         self.grip = GripOffset(prior=(self.prior_radial, 0.0), max_rate=float(par('grip_offset_max_rate_m_s')))  # prior: view_offset_prior_radial_m
         self.palm_gap_v = 0.0
         self.lost_grace = bool(par('palm_lost_grace'))  # tried 8/11 (test K): 191456 at 222 s unchanged, 172406 at 85.9 s (recorded D405) 1.64 -> 2.87 s: off
@@ -355,6 +355,7 @@ class ParamsMixin:
         self.holding, self.base_task = False, 'grasp'
         self.give_hits = []  # (t, object centroid or None): the D455 positives, for the empty-hand test of the give
         self.give_above = float(par('give_above_palm_m'))     # TCP over the palm: the object hangs ~5 cm under the TCP
+        self.give_obj_clear = float(par('give_obj_clear_m'))   # 14/12: air under the object's bottom in a give (<0: off)
         self.give_pull = float(par('give_pull_n'))
         self.give_drop = float(par('give_release_drop_n'))
         # Give compliance off: the force read from the torques looped with the motion it caused.

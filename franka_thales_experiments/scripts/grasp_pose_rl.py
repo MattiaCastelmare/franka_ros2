@@ -282,6 +282,13 @@ class RLPoseNode(HP.PriorPoseNode):
             # left hand's were from above): rules_tilt_w > 0 = grasp_rules' tilt weight (0.7), rules_hand_prefer_m > 0 = its HAND_PREFER
             # (8 mm: grasps nearer the hand go after all the others, whatever their tilt); 0 = as they are
             # 13/12: rules_margin_w > 0 = the fingers' gap to the object on the way in (grasp_rules.finger_margin) in the rules' cost
+            # 14/12: rules_side_deep = side grasps close at the middle of the object (grasp_rules.SIDE_DEEP)
+            if bool(par('rules_side_deep', False)):
+                GRm.SIDE_DEEP = True
+            if bool(par('rules_full_slice', False)):      # 14/12: grasp_rules.FULL_SLICE
+                GRm.FULL_SLICE = True
+            if bool(par('rules_stand_from_palm', False)):  # 14/12: grasp_rules.STAND_FROM_PALM
+                GRm.STAND_FROM_PALM = True
             mw_ = float(par('rules_margin_w', 0.0))
             if mw_ > 0.0:
                 GRm.MARGIN_ON = True

@@ -91,14 +91,30 @@ def finger_margin(p, R, P, opening=0.08):
     return m
 
 
+# 14/12/2026 (twin, 32 side grasps of the can: the TCP >= 2 cm in front of its axis held 9/16, within 2 cm 15/16; a round object
+# seen from the side shows only its front half, so 0.5 x the depth seen put the fingers ~1.8 cm in, closing in front of the axis: the
+# can squeezed out of the fingers): SIDE_DEEP = for an approach nearly horizontal the deepest close reaches half the slice's width
+# (the middle of a round or square object) instead of half the depth seen; the hand-clearance check still drops what touches the hand
+SIDE_DEEP = False
+# 14/12 (twin, all variants: the mouse closed along its 11 cm length 0/9, the box along its 11 cm 0/5: the top slice of a dome or of
+# a lying box looked narrow, the fingers pinched only its top): FULL_SLICE = a closing whose slice is wider than the opening at ANY
+# depth is not taken (the fingers cannot go down past it)
+FULL_SLICE = False
+# 14/12 (twin: the can taken from above 39/65, from the side 20/23; standing() wants 8 cm of height in the D405's points, the can's
+# lower part hidden by the hand / out of view): STAND_FROM_PALM = the height is also measured from the giver's palm under the object
+STAND_FROM_PALM = False
 MARGIN_ON = False                      # 13/12: the grasp node sets it with rules_margin_w > 0 (the margin costs time)
 MARGIN_FAR = 0.015                     # 13/12: the fingers this far from the object on the way in: no cost (rules_margin_w)
 
 
-def standing(P):
+def standing(P, H=None):
     """An object standing up (the user: "the can standing on the palm: from the side; lying: from above"): taller than 8 cm and than
     1.2 times its horizontal long side."""
     h = float(np.ptp(P[:, 2]))
+    if STAND_FROM_PALM and H is not None and len(H):
+        Hn = H[np.linalg.norm(H[:, :2] - P[:, :2].mean(0), axis=1) < 0.06]       # the hand under the object
+        if len(Hn):
+            h = max(h, float(P[:, 2].max() - np.percentile(Hn[:, 2], 90)))
     A = P[:, :2] - P[:, :2].mean(0)
     long_ = max(float(np.ptp(A @ np.array([np.cos(t), np.sin(t)]))) for t in np.radians(np.arange(0.0, 180.0, 15.0)))
     return h >= 0.08 and h >= 1.2 * long_
@@ -118,7 +134,12 @@ def across(P, ctr, a, y, H, r, reach, preopen, side, kind, out):
         if len(S) < 8:
             continue
         yy, zz, xs0 = (S - ctr) @ y, (S - ctr) @ a, (S - ctr) @ x - s
-        for d_ in sorted({min(m, 0.5 * np.ptp(zz) + 0.002) for m in (0.014, 0.022, 0.032)}):
+        if FULL_SLICE and float(np.ptp(yy)) > MAX_OPEN:
+            continue
+        cap = 0.5 * np.ptp(zz) + 0.002
+        if SIDE_DEEP and abs(a[2]) < 0.7:
+            cap = max(cap, 0.5 * float(np.ptp(yy)))
+        for d_ in sorted({min(m, cap) for m in (0.014, 0.022, 0.032)}):
             z0 = zz.min() + d_
             n = zz <= z0 + 0.012                     # what is between the fingers: down to their tips
             if n.sum() < 6:
@@ -211,7 +232,7 @@ def candidates(P, H, r, reach=False, preopen=True):
             if phi and behind(a):
                 continue
             across(P, ctr, a, np.cross(a, l), H, r, reach, preopen, abs(phi), 'across', out)
-    seen, up = [], standing(P)
+    seen, up = [], standing(P, np.asarray(H, float) if H is not None else None)
     for tilt in TILTS:
         for az in (AZIMUTHS if tilt > 0 else (0.0,)):
             t, f = np.radians(tilt), to_obj + np.radians(az)          # az 0: coming from the robot's side

@@ -206,6 +206,7 @@ hold_s: 1.5
 grasp_enabled: false
 give_after_grasp: false
 give_above_palm_m: 0.13
+give_obj_clear_m: 0.03             # 14/12: the TCP at least (TCP over the palm at the grasp) + this over the receiver's palm (-1: off)
 give_pull_n: 5.0
 give_release_drop_n: 2.0
 give_timeout_s: 15.0
@@ -448,6 +449,7 @@ grasp_standoff_goal: false       # 10/12: with a fresh grasp the follow's goal i
 grasp_standoff_wait_s: 0.0       # 10/12: > 0: the standoff gate the only blocker this long -> descend anyway
 grasp_standoff_keep: false       # 12/12: true = the standoff wait's clock is not reset by an instant at the standoff (the standoff moves with the palm: the descent never started)
 grasp_commit_abs_pad: false      # 12/12: true = the committed grasp changes only with its heading, its pad the median of the newest poses (base frame), not palm + offset
+grasp_commit_abs_pad_s: 0.5       # 14/12: the committed pad = the median of the poses of this long (twin: ~8 D405 masks/s, ~1 cm per pose)
 grasp_retry_grace_s: 0.0         # 12/12: after a missed grasp (gripper still armed) the object is not called gone for this long: the retry happens
 grasp_heading_rare: false        # 12/12: the grasp's heading kept (the one nearer the tool), the other only if not feasible or clearly better
 follow_goal_band_xy_m: 0.0       # 12/12: > 0: soft dead band on the approach goal, sideways (the tracked palm's noise not followed)
@@ -497,6 +499,12 @@ give_need_hand_m: 0.30            # a release needs the palm seen within this of
 give_need_hand_s: 2.0             # ... in the last this long (<= 0 m: no hand needed)
 give_in_flight: false             # an empty hand held out while returning with the object: give at once
 give_push_reject_cos: 2.0         # 13/12: <= 1: a force pointing towards the robot's base by more than this share is not a take (0.7 ~ 45 deg); > 1 off
+give_touch_m: 0.15                # 13/12 night: the grip loosened only with the receiver's palm within this of the TCP (<= 0: always)
+give_soft_weight_k: 4.0           # ... and never below this x the object's weight (0: give_soft_force_n alone, as before)
+give_max_hold_s: 0.05             # a pull over give_max_n releases once it has lasted this long (0: at once, as before)
+give_yield_release_m: 0.03        # 14/12: the arm having followed a pull this far releases (0: never)
+give_lift_m: 0.03                 # 14/12: the object resting on the palm at the zero (reads up): up this much, a new zero (0: never)
+give_down_reject_cos: 0.8         # 14/12: a force within ~37 deg of straight down is not a take (> 1: any)
 give_loosen_on_approach: false   # 13/12: true: in PRESENT the receiver's hand APPROACHING (observer) loosens the grip before the pull
 gripper_force_topic: ''           # 13/12: the twin: grip force / opening speed on this topic (Float64MultiArray [N, m/s]); '' = the Franka Hand actions
 give_flight_wait_s: 0.3           # ... the hand held out and slow this long

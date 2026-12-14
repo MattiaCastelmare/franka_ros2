@@ -1140,11 +1140,21 @@ class GraspCycleMixin:
                 self.set_phase('RETURN', 'hand gone' if not far else 'hand out of reach')
                 return home_p, home_R
             palm = palm if palm is not None and fresh else ok[1]
-            goal = palm + np.array([0.0, 0.0, self.give_above])
+            # 14/12: the object's bottom over the palm (obj_below: TCP over the palm at the grasp), give_obj_clear_m of air under it
+            above = max(self.give_above, (getattr(self, 'obj_below', None) or 0.0) + self.give_obj_clear)
+            goal = palm + np.array([0.0, 0.0, above])
             goal[2] = max(goal[2], self.min_tcp_z)
             goal = self.give_clamp(goal)   # 19/11: no stretched elbow
             slow = self.palm_v is None or float(np.linalg.norm(self.palm_v)) < 0.08
             near = float(np.linalg.norm(goal - self.p_t)) < 0.03
+            # 14/12/2026 night (twin R2K7 t7: the arm over the held-out hand for 12 s, 0.3 cm from its goal, never PRESENT: the palm's
+            # velocity from the D455, the hand half under the gripper, over 0.08 m/s with the hand still): near for 1.5 s with the palm
+            # within 3 cm over the last second is still too
+            self.offer_palms = [x for x in getattr(self, 'offer_palms', []) if now - x[0] <= 1.0] + [(now, palm.copy())]
+            self.offer_near_t = (getattr(self, 'offer_near_t', None) or now) if near else None
+            if not slow and self.offer_near_t is not None and now - self.offer_near_t >= 1.5 and len(self.offer_palms) >= 5:
+                P_ = np.array([x[1] for x in self.offer_palms])
+                slow = float(np.max(np.linalg.norm(P_ - np.median(P_, axis=0), axis=1))) <= 0.03
             self.give_still_t = (self.give_still_t or now) if (slow and near) else None
             if self.give_still_t is not None and now - self.give_still_t >= 0.5:
                 self.give_goal_p, self.give_peak, self.give_pull_t = self.p_t.copy(), 0.0, None

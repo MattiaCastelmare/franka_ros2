@@ -22,6 +22,9 @@ class Fake(GiveForceMixin):
         self.gf_pull_hold, self.gf_share, self.gf_share_min, self.gf_max = 0.1, 0.7, 2.5, 20.0
         self.gf_open_speed, self.gf_hand_m, self.gf_hand_s = 0.05, 0.30, 2.0
         self.gf_push_cos, self.give_pull = push_cos, 5.0
+        self.gf_touch_m, self.gf_soft_wk, self.gf_max_hold, self.gf_hand_touch_t = 0.15, 4.0, 0.05, -1e9
+        self.gf_loosen_approach, self.grips, self.gf_yield_rel = False, [], 0.03
+        self.gf_lift_m, self.gf_down_cos = 0.03, 0.8
         self.gf_force_pub, self.gf_grasp_cli, self.gf_move_cli = None, None, None
         self.F, self.F_t, self.F_hist, self.F_empty = None, -1e9, [], np.zeros(3)
         self.gf, self.gf_hand_seen_t = None, -1e9
@@ -52,6 +55,7 @@ class Fake(GiveForceMixin):
         self.opened = True
 
     def gf_regrasp(self, force, why):
+        self.grips.append(force)
         return True
 
     def feed(self, F, seconds, dt=0.01):
@@ -121,3 +125,121 @@ def test_a_sideways_pull_releases():
     side = np.array([-b.p_t[1], b.p_t[0], 0.0]) / np.linalg.norm(b.p_t[:2])   # square to the radial direction (the person across the table)
     b.feed(WEIGHT + 8.0 * side, 0.3)
     assert b.opened
+
+
+def test_no_loosening_with_the_hand_far():
+    """R2C6 t11: a 2.3 N wobble loosened the grip with the receiver 20 cm away: the bottle slid out."""
+    b = _start()
+    b.palm = b.palm_raw = np.array([0.7, -0.2, 0.40])   # the palm 20 cm away
+    b.feed(WEIGHT + np.array([0.0, 0.0, 2.5]), 0.3)
+    assert b.grips == []
+
+
+def test_the_loosened_grip_holds_the_weight():
+    b = _start()
+    out = np.r_[b.p_t[:2], 0.0] / np.linalg.norm(b.p_t[:2])
+    b.feed(WEIGHT + 3.0 * out, 0.05)
+    assert b.grips and b.grips[0] >= 15.0
+    b2 = Fake()
+    b2.feed(np.array([0.0, 0.0, -6.0]), 0.5)           # a 600 g object: 4 x 6 N = 24 N
+    b2.feed(np.array([0.0, 0.0, -6.0]) + 3.0 * out, 0.05)
+    assert b2.grips and b2.grips[0] >= 24.0 - 1e-6
+
+
+def test_a_short_hit_does_not_release():
+    """R2C6 t3: the receiver's hand arriving hit the object at 22 N for a moment: not a take."""
+    b = _start()
+    out = np.r_[b.p_t[:2], 0.0] / np.linalg.norm(b.p_t[:2])
+    b.feed(WEIGHT + 25.0 * out, 0.03)
+    b.feed(WEIGHT, 0.3)
+    assert not b.opened
+
+
+def test_a_hard_pull_releases_after_it_lasts():
+    b = _start()
+    out = np.r_[b.p_t[:2], 0.0] / np.linalg.norm(b.p_t[:2])
+    b.feed(WEIGHT + 25.0 * out, 0.08)
+    assert b.opened
+
+
+def test_a_hand_reaching_for_the_object_is_not_gone():
+    """R2F8 t11: the receiver's hand moving 10+ cm TOWARDS the object was 'the hand went away': the robot left with it."""
+    b = _start()
+    b.palm = b.palm_raw = np.array([0.7, -0.25, 0.30])     # held out 20 cm off ...
+    b.gf['palm_d0'] = None
+    b.feed(WEIGHT, 0.1)
+    b.palm = b.palm_raw = b.palm_v = None
+    b.palm = b.palm_raw = np.array([0.52, -0.2, 0.36])    # ... then reaching to just under the object
+    b.palm_v = np.zeros(3)
+    b.feed(WEIGHT, 0.5)
+    assert b.phase == 'PRESENT' and not b.opened
+
+
+def test_the_hand_going_away_pulling_releases():
+    """R2F7 t4: the receiver pulled the pen 10 cm away, the arm yielding, the force under the thresholds: 'gone', back home with it."""
+    b = _start()
+    toward = np.array([0.25, 0.0, 0.0])
+    b.feed(WEIGHT + np.array([6.0, 0.0, 0.0]), 0.05)        # a pull, too short to release
+    b.feed(WEIGHT + np.array([1.0, 0.0, 0.0]), 0.05)
+    b.palm = b.palm_raw = b.palm + toward                   # the hand 25 cm away with it
+    b.feed(WEIGHT + np.array([1.0, 0.0, 0.0]), 0.2)
+    assert b.opened and 'RETURN' not in b.phases
+
+
+def test_the_arm_following_the_pull_releases():
+    b = _start()
+    out = np.r_[b.p_t[:2], 0.0] / np.linalg.norm(b.p_t[:2])
+    b.give_pull = 50.0                                      # the force rules out of the way: only the yield
+    b.gf_max, b.gf_share = 1e9, 1e9
+    b.feed(WEIGHT + 12.0 * out, 1.5)
+    assert b.opened
+
+
+def test_after_a_pull_the_robot_never_takes_it_back():
+    b = _start()
+    b.feed(WEIGHT + np.array([6.0, 0.0, 0.0]), 0.05)
+    b.palm = b.palm_raw = b.palm + np.array([0.12, 0.0, 0.0])
+    b.feed(WEIGHT, 1.0)
+    assert 'RETURN' not in b.phases
+
+
+def test_an_object_resting_on_the_palm_is_lifted_and_rezeroed():
+    """R2L7 t21: the zero read 40 N up (the can stood on the palm): up 3 cm, a new zero, no 160 N grip."""
+    b = Fake()
+    z0 = b.p_t[2]
+    b.feed(np.array([0.0, 0.0, 40.0]), 0.5)
+    assert b.gf['p0'][2] > z0 + 0.02
+    b.feed(WEIGHT, 0.5)                                   # lifted off the palm: the weight
+    assert b.gf['F0'] is not None and b.gf['F0'][2] < 0.0
+
+
+def test_the_loosened_grip_never_over_the_grasp_force():
+    b = Fake()
+    b.feed(np.array([0.0, 0.0, -30.0]), 0.5)              # a heavy object: 4 x 30 N = 120 N
+    out = np.r_[b.p_t[:2], 0.0] / np.linalg.norm(b.p_t[:2])
+    b.feed(np.array([0.0, 0.0, -30.0]) + 3.0 * out, 0.05)
+    assert b.grips and b.grips[0] <= 40.0
+
+
+def test_a_support_taken_away_is_not_a_take():
+    """R2L7 t21: the palm under the object withdrawn: the change points straight down."""
+    b = _start()
+    b.feed(WEIGHT + np.array([0.0, 0.0, -9.0]), 0.5)
+    assert not b.opened
+
+
+def test_weight_on_a_palm_going_away_does_not_release():
+    """R2L5 t22: the receiver's palm withdrawn as the object came to rest on it."""
+    b = _start()
+    b.palm_v = np.array([0.0, -0.2, 0.0])
+    b.feed(WEIGHT * 0.1, 0.4)
+    assert not b.opened
+
+
+def test_a_palm_coming_up_under_the_object_is_not_lifted_away():
+    """R2M5 t16: the receiver's hand reaching under the cup pushed it up: no lift away from the hand."""
+    b = Fake()
+    b.palm_v = np.array([0.0, 0.0, 0.2])
+    z0 = b.p_t[2]
+    b.feed(np.array([0.0, 0.0, 10.0]), 0.5)
+    assert b.gf['p0'][2] < z0 + 0.01

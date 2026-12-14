@@ -55,6 +55,24 @@ class GiveForceMixin:
         # table pulls along -y, nearly square to the radial direction); > 1 = any direction (as before)
         self.gf_push_cos = float(par('give_push_reject_cos'))
         self.gf_loosen_approach = bool(par('give_loosen_on_approach'))
+        # 13/12 night (twin R2B6 t11, R2C6 t11: a 0.45 kg bottle loosened to 15 N on a 2.3 N wobble of the arm stopping, the receiver's
+        # hand still 20 cm away: it slid out, the weight gone read as 'the hand carries 100 %', opened, dropped): the grip is loosened
+        # only with the receiver's palm within give_touch_m of the TCP, and never below give_soft_weight_k x the object's weight
+        # (friction ~0.4 on two pads: 4 x W holds it with a margin of ~3); a pull over give_max_n releases only once it has lasted
+        # give_max_hold_s (R2C6 t3: the receiver's hand arriving from 19 cm hit the object at 22 N, the hand opened on the hit, before
+        # the fingers had closed on it: dropped)
+        self.gf_touch_m = float(par('give_touch_m'))
+        self.gf_soft_wk = float(par('give_soft_weight_k'))
+        self.gf_max_hold = float(par('give_max_hold_s'))
+        self.gf_hand_touch_t = -1e9
+        # 14/12/2026 night (twin R2F7 t4: the receiver pulling a pen, the arm yielding 3 cm, the force under the thresholds while the hand
+        # moved 10 cm with it: 'the hand went away with no pull', the grip back to 40 N and home, a tug of war at 239 N. R2F8 t11: the
+        # receiver's hand REACHING for the bottle moved 10 cm from where it was: 'gone', the robot took it away twice): the arm having
+        # followed a pull give_yield_release_m releases (the giver lets go once the receiver has moved it: Medina et al. 2016);
+        # 'gone' is the palm farther from the TCP by give_leave_m, never after a pull (then it is a take: released)
+        self.gf_yield_rel = float(par('give_yield_release_m'))
+        self.gf_lift_m = float(par('give_lift_m'))
+        self.gf_down_cos = float(par('give_down_reject_cos'))
         # the twin's Franka Hand (no franka_gripper action servers in the lockstep): grip force / opening speed on this topic, then the
         # gripper service closes / opens; '' = the Franka Hand's grasp / move actions (the real robot)
         from std_msgs.msg import Float64MultiArray
@@ -136,6 +154,20 @@ class GiveForceMixin:
             self.gf_hand_seen_t = now
         return self.gf_hand_m <= 0.0 or now - self.gf_hand_seen_t <= self.gf_hand_s
 
+    def gf_hand_touch(self, now):
+        """The receiver's palm seen within give_touch_m of the TCP in the last 0.5 s (<= 0: always)."""
+        palm = getattr(self, 'palm_raw', None)
+        if palm is not None and self.hand_fresh(now) and float(np.linalg.norm(palm - self.p_t)) <= self.gf_touch_m:
+            self.gf_hand_touch_t = now
+        return self.gf_touch_m <= 0.0 or now - self.gf_hand_touch_t <= 0.5
+
+    def gf_soft_grip(self, g):
+        """The loosened grip force: give_soft_force_n, at least give_soft_weight_k x the object's weight."""
+        W = g.get('W') if g is not None else None
+        k = self.gf_soft_wk * float(np.linalg.norm(W)) if W is not None and W[2] < 0.0 else 0.0   # a weight reads down
+        # 14/12 (R2L7 t21: the palm pressing the can up read as a 40 N 'weight', 4 x 40 = 160 N asked): never over the grasp's force
+        return min(max(self.gf_soft_force, k), self.gf_grasp_force)
+
     def gf_end(self, now, phase, why):
         """The give ends without a release: the grip force back, the phase asked."""
         g = self.gf
@@ -157,8 +189,8 @@ class GiveForceMixin:
         # 13/12 give_loosen_on_approach: the receiver's hand coming (observer APPROACHING) loosens the grip before the pull, as a
         # giver adapts the grip to the receiver's reach (Controzzi et al., Exp Brain Res 2018)
         if (getattr(self, 'gf_loosen_approach', False) and not g['soft'] and self.gf_soft_force > 0.0
-                and self.observer_state(now) == 'APPROACHING'):
-            self.gf_regrasp(self.gf_soft_force, 'the receiver\'s hand is coming: loosened')
+                and self.observer_state(now) == 'APPROACHING' and self.gf_hand_touch(now)):
+            self.gf_regrasp(self.gf_soft_grip(g), 'the receiver\'s hand is coming: loosened')
             g['soft'] = True
         # opened: RELEASED once the fingers have moved 1 cm apart (or 0.6 s), the arm where it gave
         if g['open_t'] is not None:
@@ -181,6 +213,20 @@ class GiveForceMixin:
                 g['F0'] = np.mean(fs, axis=0) if fs else self.F.copy()
                 if self.F_empty is not None:
                     W = g['F0'] - self.F_empty
+                    # 14/12/2026 (twin R2L7 t21: a 12 cm can held 8 cm over the palm stood on it: the zero read 40 N UP, the palm's push;
+                    # the hand withdrawn later, the support gone read as a pull: released, the can fell): the object resting on the palm
+                    # at the zero -> up give_lift_m and a new zero (twice at most)
+                    # once, with the palm still (R2M5 t16: the receiver's hand reaching under a cup pushed it up, lifted twice away from
+                    # it, released 12 cm over it: dropped); a palm coming up under the object is the receiver taking its weight
+                    still_ = getattr(self, 'palm_v', None) is None or float(np.linalg.norm(self.palm_v)) < 0.05
+                    if (W[2] > 2.0 and W[2] > 0.5 * float(np.linalg.norm(W)) and g.get('lifts', 0) < 1 and still_
+                            and getattr(self, 'gf_lift_m', 0.0) > 0.0):
+                        g['lifts'] = g.get('lifts', 0) + 1
+                        g['p0'] = g['p0'] + np.array([0.0, 0.0, self.gf_lift_m])
+                        g['t0'], g['F0'] = now + 0.3, None                 # the new zero once the arm is up (3 cm in ~0.3 s)
+                        self.get_logger().info(f'give: the object rests on the palm ({W[2]:.1f} N up at the zero): up {100 * self.gf_lift_m:.0f} cm, '
+                                               f'a new zero')
+                        return g['p0'], home_R
                     g['W'] = W if float(np.linalg.norm(W)) >= self.gf_share_min else None
                     if W[2] > 0.5 * float(np.linalg.norm(W)) and float(np.linalg.norm(W)) >= 2.0:
                         self.get_logger().warn(f'give: the object\'s weight reads UP ({np.round(W, 1).tolist()} N): ext_wrench_sign wrong?')
@@ -203,8 +249,8 @@ class GiveForceMixin:
         goal = p0 + g['d']
         goal[2] = max(goal[2], self.min_tcp_z)
         # loosen the grip at the first pull
-        if not g['soft'] and self.gf_soft_force > 0.0 and f >= self.gf_soft_n:
-            self.gf_regrasp(self.gf_soft_force, f'pull {f:.1f} N: loosened')
+        if not g['soft'] and self.gf_soft_force > 0.0 and f >= self.gf_soft_n and self.gf_hand_touch(now):
+            self.gf_regrasp(self.gf_soft_grip(g), f'pull {f:.1f} N: loosened')
             g['soft'] = True
         # the release
         f_rel = f
@@ -212,20 +258,31 @@ class GiveForceMixin:
             out = np.r_[p0[:2], 0.0] / max(float(np.linalg.norm(p0[:2])), 1e-6)       # away from the robot's base
             if -float(dF @ out) / f >= self.gf_push_cos:
                 f_rel = 0.0                                                            # pushed towards the robot: not a take
+        # 14/12 (R2L7 t21): a force (nearly) straight down is a push on the object or a support taken away, not a take
+        if self.gf_down_cos <= 1.0 and f > 1e-6 and -float(dF[2]) / f >= self.gf_down_cos:
+            f_rel = 0.0
         g['pull_t'] = (g['pull_t'] or now) if f_rel >= self.give_pull else None
         share = None
         if g['W'] is not None:
             Wn = float(np.linalg.norm(g['W']))
             share = float(-(dF @ g['W']) / (Wn * Wn))   # 1 = the receiver carries all of the weight
-        g['share_t'] = (g['share_t'] or now) if share is not None and share >= self.gf_share else None
+        # 14/12 (twin R2L5 t22: a bottle sliding in the grip came to rest on a palm being withdrawn: 'the hand carries 100 %', released,
+        # it fell): carrying the weight counts with the palm still (under 0.08 m/s)
+        still_ = getattr(self, 'palm_v', None) is None or float(np.linalg.norm(self.palm_v)) < 0.08
+        # (R2N5 / R2N8 t21: a can sliding out of the grip, the receiver's palm 20 cm away: a weight lost with no palm at it is a slip)
+        g['share_t'] = (g['share_t'] or now) if share is not None and share >= self.gf_share and still_ and self.gf_hand_touch(now) else None
+        g['max_t'] = (g.get('max_t') or now) if f_rel >= self.gf_max else None
         why = None
-        if f_rel >= self.gf_max:
+        yld = float(np.linalg.norm(g['d']))
+        if g['max_t'] is not None and now - g['max_t'] >= self.gf_max_hold:
             why = f'pull {f:.1f} N over {self.gf_max:.0f} N'
         elif g['pull_t'] is not None and now - g['pull_t'] >= self.gf_pull_hold:
             why = f'pull {f:.1f} N for {1000 * (now - g["pull_t"]):.0f} ms'
         elif g['share_t'] is not None and now - g['share_t'] >= 0.15:
             why = f'the hand carries {100 * share:.0f} % of the weight'
-        if why is not None and not hand_near and f_rel < self.gf_max:
+        elif self.gf_yield_rel > 0.0 and yld >= self.gf_yield_rel and f_rel >= self.gf_dead:
+            why = f'the arm followed the pull {100 * yld:.1f} cm'
+        if why is not None and not hand_near and g['max_t'] is None:
             self.get_logger().warn(f'give: {why} but no hand at the object: not released', throttle_duration_sec=1.0)
             why = None
         if why is not None:
@@ -239,7 +296,17 @@ class GiveForceMixin:
                                throttle_duration_sec=0.5)
         # no pull: the hand moved and stopped elsewhere -> over it again; gone or timeout -> home with the object
         fresh = self.hand_fresh(now) and self.palm is not None
-        if fresh and self.give_palm0 is not None and f < self.gf_soft_n:
+        pulled = g['peak'] >= self.give_pull                                  # the receiver has pulled: never 'gone', never elsewhere
+        if g.get('palm_d0') is None and fresh:
+            g['palm_d0'] = float(np.linalg.norm(self.palm - p0))
+        away = (float(np.linalg.norm(self.palm - p0)) - g['palm_d0']) if fresh and g.get('palm_d0') is not None else 0.0
+        if fresh and pulled and away > self.give_leave and hand_near:
+            g['open_t'], g['why'], g['w_open'] = now, f'the hand went away pulling it, peak {g["peak"]:.1f} N, yield {100 * yld:.1f} cm', \
+                getattr(self, 'hand_width', None)
+            self.get_logger().info(f'give: release ({g["why"]}, {now - g["t0"]:.2f} s after PRESENT)')
+            self.gf_open('give: the hand went away pulling it')
+            return goal, home_R
+        if fresh and self.give_palm0 is not None and f < self.gf_soft_n and not pulled and away > -0.02:
             dm = float(np.linalg.norm(self.palm - self.give_palm0))
             still = self.palm_v is None or float(np.linalg.norm(self.palm_v)) < 0.05
             if self.give_move_m < dm <= self.give_leave and still:
@@ -250,9 +317,14 @@ class GiveForceMixin:
                     return goal, home_R
             else:
                 self.give_moved_t = None
-        gone = ((fresh and self.give_palm0 is not None and float(np.linalg.norm(self.palm - self.give_palm0)) > self.give_leave)
-                or (not fresh and now - self.hand_t > 1.0))
-        if (gone and f < self.gf_soft_n) or now - self.phase_t > self.give_timeout:
+        gone = ((fresh and self.give_palm0 is not None and away > self.give_leave) or (not fresh and now - self.hand_t > 1.0))
+        if now - self.phase_t > self.give_timeout and f_rel >= self.give_pull and hand_near:
+            # never take the object back from a hand that holds it (a tug of war): the timeout with a pull on it releases
+            g['open_t'], g['why'], g['w_open'] = now, f'give timeout with a pull of {f:.1f} N on it', getattr(self, 'hand_width', None)
+            self.get_logger().info(f'give: release ({g["why"]})')
+            self.gf_open('give: timeout with a pull on it')
+            return goal, home_R
+        if (gone and f < self.gf_soft_n and not pulled) or now - self.phase_t > self.give_timeout:
             self.get_logger().warn('give: ' + ('the hand went away' if gone else 'timeout') + ' with no pull: not given, back home holding it')
             self.gf_end(now, 'RETURN', 'hand gone, the object still in the gripper' if gone else 'give timeout, the object still in the gripper')
             return home_p, home_R

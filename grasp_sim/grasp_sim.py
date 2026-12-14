@@ -115,6 +115,7 @@ SLIP_M = 0.03
 R2H = os.environ.get('GRASP_SIM_R2H', '0') == '1'
 R2H_REACT_S, R2H_PULL_M, R2H_PULL_S = 0.4, 0.10, 0.8
 R2H_NOTAKE_N, R2H_WAIT_S, R2H_GIVEN_S = 2, 15.0, 1.0   # the last R2H_NOTAKE_N hand-overs of a run: the hand never takes
+R2H_TOUCH_N = 15.0   # 13/12 night (R2C7 t7: the reaching hand drove into the gripper at 1238 N): a person stops the reach on touching
 MULTI_PIECE = os.environ.get('GS_MULTI_PIECE', '0') == '1'  # object outline with all its pieces (see detect)
 PRESERVE_HOLES = os.environ.get('GS_PRESERVE_HOLES', '0') == '1'
 EMPTY_WIDTH_M = 0.002
@@ -326,6 +327,13 @@ class GraspSim(Node):
             self.last_grasp_obj = [np.round(o[1].T @ (g - o[0]), 4).tolist(),
                                    np.round(o[1].T @ scene.quat_matrix((q.w, q.x, q.y, q.z)), 4).tolist(),
                                    round(float(msg.width), 4)]
+            # 14/12/2026 night: every grasp's offset from the object's origin ALONG THE FINGER AXIS (what puts a finger on the edge of a
+            # wide object) against the TCP's distance from the object (the D405's range): where the error comes from
+            tcp_ = self.pose('fr3_hand_tcp')
+            if self.trial is not None and tcp_ is not None:
+                y_ = scene.quat_matrix((q.w, q.x, q.y, q.z))[:, 1]
+                self.trial.setdefault('pad_err', []).append((round(100 * float(np.linalg.norm(tcp_[0] - o[0])), 1),
+                                                             round(100 * float((g - o[0]) @ y_), 2)))
         if self.trial is not None:
             self.trial['grasps'] += 1
         source = (msg.source_stamp.sec, msg.source_stamp.nanosec)
@@ -984,7 +992,9 @@ class GraspSim(Node):
         tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
         if rr['present_t'] is not None and rr['open_t'] is None:   # the force the receiver feels until the robot opens
             rr['peak'] = max(rr['peak'], getattr(self, 'f_ext', 0.0) - rr.setdefault('f0', getattr(self, 'f_ext', 0.0)))
-        if self.phase != 'PRESENT' and rr.get('reach_t') is not None and rr['grab_t'] is None:
+        # 13/12 night: only while the robot still holds it (R2B: the reach cleared by the RELEASED after an open on the palm's touch
+        # scored those hand-overs 'released without a take')
+        if self.phase != 'PRESENT' and rr.get('reach_t') is not None and rr['grab_t'] is None and rr['open_t'] is None:
             rr['reach_t'] = None
             self.move(rr['palm'], 0.6)                                             # back under, waiting for the next presentation
             self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
@@ -1003,12 +1013,25 @@ class GraspSim(Node):
         if (rr['mode'] == 'take' and rr['grab_t'] is None and rr['open_t'] is None and self.phase == 'PRESENT'
                 and rr['present_t'] is not None and obj is not None and rr.get('reach_t') is None and t - self.phase_t >= R2H_REACT_S):
             rr['reach_t'] = t
-            self.move(np.asarray(obj[0], float) - 0.035 * rr['R'][:, 2], 0.4)   # the palm just under the object
+            # 13/12 night (R2C6 t3: the palm sent 3.5 cm under the CENTRE of a tall object went into it at 22-55 N): the palm 1 cm under
+            # the object's lowest point along the palm's normal (its extent from scene.OBJECTS dimensions and its pose)
+            n_ = rr['R'][:, 2]
+            dims = np.asarray(scene.OBJECTS.get(tr['object'], {}).get('dimensions', (0.07, 0.07, 0.07)), float)
+            half = 0.5 * float(np.abs(np.asarray(obj[1], float).T @ n_) @ dims)
+            rr['near_m'] = max(0.10, half + 0.02)                                  # the palm at the object's bottom: grab it
+            self.move(np.asarray(obj[0], float) - (half + 0.01) * n_, 0.4)   # the palm just under the object
             self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
+        if (rr['mode'] == 'take' and rr.get('reach_t') is not None and rr['grab_t'] is None and not rr.get('stopped')
+                and getattr(self, 'f_ext', 0.0) - rr.get('f0', getattr(self, 'f_ext', 0.0)) > R2H_TOUCH_N):
+            rr['stopped'] = True                                                   # the reach stops where the hand touched
+            self.move(self.hand[0], 0.05)
+            self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
+            self.get_logger().info(f'R2H: the reaching hand touched ({getattr(self, "f_ext", 0.0):.0f} N on the robot): stops there')
         if (rr['mode'] == 'take' and rr['grab_t'] is None and rr['open_t'] is None and self.phase == 'PRESENT'
                 and rr.get('reach_t') is not None and t - rr['reach_t'] >= 0.45 and obj is not None
-                and float(np.linalg.norm(obj[0] - self.hand[0])) < 0.10):
+                and float(np.linalg.norm(obj[0] - self.hand[0])) < rr.get('near_m', 0.10)):
             rr['grab_t'], rr['tcp0'] = t, None if tcp is None else tcp[0].copy()
+            rr['grab_d'] = float(np.linalg.norm(obj[0] - self.hand[0]))           # the object's distance from the hand when taken
             self.r2h_pub.publish(Bool(data=True))
             self.move(self.hand[0] + (rr['pull'] - rr['palm']), R2H_PULL_S)   # the pull from where the hand took it
             self.motion = (self.motion[0], self.motion[1], self.motion[2], self.motion[3], rr['R'])
@@ -1022,11 +1045,16 @@ class GraspSim(Node):
             near = obj is not None and float(np.linalg.norm(obj[0] - self.hand[0])) < 0.15
             if rr.get('reach_t') is not None and rr['open_t'] >= rr['reach_t'] and (rr['grab_t'] is None or rr['open_t'] < rr['grab_t']):
                 # 13/12 (R2B: released as the palm came up under the object, before the fingers closed on it): the hand was there
+                near = obj is not None and float(np.linalg.norm(obj[0] - self.hand[0])) < max(0.15, rr.get('near_m', 0.0) + 0.05)
                 done = 'given (on the palm)' if near else 'dropped'
             elif rr['grab_t'] is None or rr['open_t'] < rr['grab_t']:
                 done = 'released without a take'
             else:
-                near = obj is not None and float(np.linalg.norm(obj[0] - self.hand[0])) < 0.15
+                # 14/12 night (R2F6 / R2G6 t11: a 20 cm bottle taken by its bottom, tilted in the hand, its origin 19 cm from it, held,
+                # seen in the video, scored 'dropped'): taken = still up (over 0.15 m) and within 0.30 m of the hand; a dropped object
+                # ends on the table or the floor (z < 0.10)
+                near = (obj is not None and float(obj[0][2]) > 0.15
+                        and float(np.linalg.norm(obj[0] - self.hand[0])) < max(0.30, rr.get('grab_d', 0.0) + 0.05))
                 done = 'given' if near else 'dropped'
         elif rr['mode'] == 'notake' and rr['present_t'] is not None and t - rr['present_t'] >= 4.0 and rr['withdraw_t'] is None:
             rr['withdraw_t'] = t                                                  # the hand goes away without taking
@@ -1045,7 +1073,9 @@ class GraspSim(Node):
                   r2h_yield_cm=round(100 * rr['yield_m'], 1),
                   r2h_release_s=None if rr['grab_t'] is None or rr['open_t'] is None else round(rr['open_t'] - rr['grab_t'], 2))
         self.get_logger().info(f'trial {tr["n"]} R2H: {done}, take -> open {tr["r2h_release_s"]} s, peak {tr["r2h_peak_n"]} N, '
-                               f'arm followed {tr["r2h_yield_cm"]} cm')
+                               f'arm followed {tr["r2h_yield_cm"]} cm, object '
+                               + ('-' if obj is None else f'at z {obj[0][2]:.2f} m, {100 * float(np.linalg.norm(obj[0] - self.hand[0])):.0f} cm from the hand')
+                               + (f' ({100 * rr["grab_d"]:.0f} cm when taken)' if rr.get('grab_d') is not None else ''))
         self.r2h_pub.publish(Bool(data=False))
         self.finish(True, '')
 
