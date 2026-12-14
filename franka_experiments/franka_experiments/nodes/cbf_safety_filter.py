@@ -73,6 +73,7 @@ from franka_experiments.utils.cbf_zones import ladder_from_params, ZONE_NAMES
 from franka_experiments.utils.stamped_nominal import NominalAgeStats, nominal_age_gate
 from franka_experiments.utils.cbf_qp_rows import RowSlackQP, decompose_rows
 from franka_experiments.utils.go_around import GoAroundState, go_around_step
+from franka_experiments.utils import tppc as tppc_mod  # R6, opt-in
 from franka_experiments.utils.cbf_qp_assembly import (
     LEVEL_NAMES,
     OSQP_LEVEL_BOX,
@@ -114,6 +115,7 @@ from franka_experiments.utils.cbf_state_rows import (
     row_slack_slots,
 )
 from franka_experiments.utils.compute_opts import parse_compute_opts
+from franka_experiments.utils import wei_circulation as wei
 from franka_experiments.utils.sc_tick_refresh import (
     JointStateHistory,
     ScTickRefresher,
@@ -474,6 +476,9 @@ class CBFSafetyFilter(Node):
         self._nom_prev = np.zeros(NV)   # last tick's (biased) nominal, for the livelock test
         self._tan_bias = np.zeros(NV)   # EMA state for tangential_bias, below
         self._around = GoAroundState(bias=np.zeros(NV))  # side, weight, bias
+        self._tppc = tppc_mod.TPPCState(bias=np.zeros(NV))   # R6 TPPC (opt-in)
+        self._tppc_prev = None                                # (receipt time, parsed preview)
+        self._tppc_v2 = tppc_mod.TPPCV2State()                # R6 v2 rollout selector (opt-in)
         self._esc_bias = np.zeros(NV)   # EMA state for the lateral-evasion bias
         self._outrun_bias = np.zeros(NV)  # EMA state for the Phase-2 escape bias
 
@@ -630,6 +635,66 @@ class CBFSafetyFilter(Node):
             self._gov_diag_pub = self.create_publisher(
                 Float64MultiArray,
                 topics.get('state_governor_diag', '/NS_1/state_governor_diag'), 10)
+        # ── R4 (experiment/cbf-reactivity, opt-in): Wei et al. circulation inequality ──
+        # 'off' (default) leaves STEP 5 exactly as it was: _solve is called and nothing below runs.
+        self._wei_mode = wei.MODES.index(P.wei_circulation)
+        if self._wei_mode:
+            if P.cbf_slack_mode != 'family' or self._n_slot or P.cbf_row_normalize:
+                raise ValueError('wei_circulation needs the default formulation: cbf_slack_mode '
+                                 'family, obstacle_slack_mode family, cbf_row_normalize false')
+            self._wei_prob, self._wei_key = None, None
+            self._wei_counts = [0] * len(wei.STATUS_NAMES)
+            self._wei_pub = self.create_publisher(
+                Float64MultiArray,
+                topics.get('cbf_circulation_diag', '/NS_1/cbf_circulation_diag'), 10)
+            self._wei_msg = Float64MultiArray()
+            if self._wei_mode == 2:
+                self._wei_P_soft, _ = wei.soft_objective(self._P_csc, self._qvec,
+                                                         P.wei_circ_rho)
+            self.get_logger().warn(
+                f'EXPERIMENT wei_circulation={P.wei_circulation}: L={P.wei_circ_length_scale:g} m, '
+                f'eta={P.wei_circ_eta:g}, d1..d5={P.wei_circ_d1:g},{P.wei_circ_d2:g},'
+                f'{P.wei_circ_d3:g},{P.wei_circ_d4:g},{P.wei_circ_d5:g}'
+                + (f', rho_c={P.wei_circ_rho:g}' if self._wei_mode == 2 else ''))
+        # ── R6 (experiment/cbf-reactivity, opt-in): TPPC v0 (utils/tppc.py) ──
+        # Off (default): no subscription, STEP 3b' unchanged.
+        if P.tppc_enabled:
+            if P.enable_go_around:
+                raise ValueError('tppc_enabled and enable_go_around are mutually exclusive')
+            self.create_subscription(Float64MultiArray, P.tppc_preview_topic, self._on_task_preview,
+                                     QoSProfile(depth=1), callback_group=grp_io)
+            self.get_logger().warn(
+                f'EXPERIMENT tppc v0: preview {P.tppc_preview_topic}, r_o={P.tppc_obstacle_radius:g} m, '
+                f'engage={P.tppc_engage_margin:g} m, cut={P.tppc_cut_margin:g} m, '
+                f'commit={P.tppc_commit_margin:g} m, k={P.tppc_gain:g}, v={P.tppc_speed:g} m/s')
+        # R6 v1 (opt-in, tppc_qp_row: soft): soft circulation row in a SECOND, lexicographic QP (R4 machinery).
+        # 'off' (default): STEP 5 unchanged, nothing below runs.
+        self._tppc_row = getattr(P, 'tppc_qp_row', 'off') == 'soft'
+        self._tppc_rollout = getattr(P, 'tppc_policy', 'geometric') == 'rollout'
+        if self._tppc_rollout:
+            if not (P.tppc_enabled and self._tppc_row):
+                raise ValueError('tppc_policy=rollout (v2) needs tppc_enabled and tppc_qp_row=soft')
+            self.get_logger().warn(
+                f'EXPERIMENT tppc v2: rollout policy selection {tppc_mod.POLICIES}, every '
+                f'{P.tppc_v2_period_s:g} s, H={P.tppc_v2_horizon_s:g} s / {P.tppc_v2_steps} steps, '
+                f'hysteresis={P.tppc_v2_hysteresis:g}, dwell={P.tppc_v2_dwell_s:g} s')
+        self._tppc_rowinfo = None
+        if self._tppc_row:
+            if not P.tppc_enabled:
+                raise ValueError('tppc_qp_row=soft needs tppc_enabled')
+            if self._wei_mode:
+                raise ValueError('tppc_qp_row and wei_circulation are mutually exclusive')
+            if P.cbf_slack_mode != 'family' or self._n_slot or P.cbf_row_normalize:
+                raise ValueError('tppc_qp_row needs the default formulation: cbf_slack_mode '
+                                 'family, obstacle_slack_mode family, cbf_row_normalize false')
+            self._wei_prob, self._wei_key = None, None          # the R4 second OSQP instance
+            self._tppc_P_soft, _ = wei.soft_objective(self._P_csc, self._qvec, P.tppc_row_rho)
+            self._tppc_stats = dict(counts=[0] * len(tppc_mod.ROW_STATUS), needed=0, sc_sum=0.0,
+                                    sc_max=0.0, dat_sum=0.0, dan_min=float('inf'), kap_abs_sum=0.0,
+                                    tprog_sum=0.0, tprog_neg=0, tprog_n=0, tx_neg=0, active=0)
+            self.get_logger().warn(
+                f'EXPERIMENT tppc v1: soft circulation row, rho={P.tppc_row_rho:g}, '
+                f'slack_tol={P.tppc_row_slack_tol:g}, normal guard on')
         self._status_msg = Float64MultiArray()
         # The eleven historical fields, then the rest of the schema at "not
         # measured". _publish_status builds the row POSITIONALLY, and this is
@@ -935,6 +1000,12 @@ class CBFSafetyFilter(Node):
                 self._diag_qddot_real = a * self._diag_qddot_real + (1.0 - a) * raw
         self._diag_qdot_prev = qdot
         self._diag_t_prev    = t_hdr
+
+    def _on_task_preview(self, msg: Float64MultiArray) -> None:
+        """R6 TPPC: the commander's reference preview (subscribed only with tppc_enabled)."""
+        prev = tppc_mod.parse_preview(msg.data)
+        if prev is not None:
+            self._tppc_prev = (time.monotonic(), prev)   # one atomic assignment
 
     def _on_qddot_nom(self, msg: Float64MultiArray) -> None:
         data = np.asarray(msg.data, dtype=np.float64)
@@ -1616,6 +1687,56 @@ class CBFSafetyFilter(Node):
             self._rows.diag_ga_vt = float(ga_diag.get('vt', 0.0))
             self._rows.diag_ga_head = int(ga_diag.get('head_on', 0))
 
+        # ── STEP 3b'' (R6, opt-in): Task-Preserving Predictive Circulation v0 ──
+        # Same contract as the go-around above (QP target only, rate-limited,
+        # fades out when blind or when the task preview is stale).
+        if P.tppc_enabled:
+            geom = (con.tppc_geom if (n_c > 0 and con is not None) else None)
+            prev = None
+            if self._tppc_prev is not None and (time.monotonic() - self._tppc_prev[0]
+                                                <= P.tppc_preview_max_age_s):
+                prev = self._tppc_prev[1]
+            tp_diag: dict = {}
+            if self._tppc_rollout:
+                v2 = self._tppc_v2
+                qddot_nom = qddot_nom + tppc_mod.tppc_step_v2(
+                    self._tppc, v2, qddot_nom, js.q, self._qdot_cbf, geom, prev, self._dt_qp, now,
+                    lo=self._lb, hi=self._ub, qd_max=self._qdot_max, q_lo=self._q_min, q_hi=self._q_max,
+                    period=P.tppc_v2_period_s, horizon=P.tppc_v2_horizon_s, steps=P.tppc_v2_steps,
+                    hysteresis=P.tppc_v2_hysteresis, dwell=P.tppc_v2_dwell_s,
+                    d_safe=P.d_safe, r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin,
+                    h_cut=P.tppc_cut_margin, h_commit=P.tppc_commit_margin, k_c=P.tppc_gain,
+                    v_c=P.tppc_speed, a_max=P.tppc_max_accel, max_bias=P.tppc_max_bias,
+                    max_jerk=P.tppc_max_jerk, damping=P.tppc_damping, turn_tau=P.tppc_turn_tau,
+                    diag=tp_diag)
+                self._rows.diag_tppc_v2 = (
+                    f'{tppc_mod.POLICIES[v2.k] if v2.k >= 0 else "-"}/'
+                    + (','.join(f'{c:+.2f}' for c in v2.costs) if v2.costs is not None else '-'))
+                self.get_logger().info(
+                    f'TPPCV2 runs={v2.runs} ms_mean={v2.ms_sum / max(v2.runs, 1):.2f} '
+                    f'ms_max={v2.ms_max:.2f} switches={v2.switches} '
+                    f'picks={dict(zip(tppc_mod.POLICIES, v2.picks or [0] * 4))}',
+                    throttle_duration_sec=2.0)
+            else:
+                qddot_nom = qddot_nom + tppc_mod.tppc_step(
+                    self._tppc, qddot_nom, self._qdot_cbf, geom, prev, self._dt_qp,
+                    d_safe=P.d_safe, r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin,
+                    h_cut=P.tppc_cut_margin, h_commit=P.tppc_commit_margin, k_c=P.tppc_gain,
+                    v_c=P.tppc_speed, a_max=P.tppc_max_accel, max_bias=P.tppc_max_bias,
+                    max_jerk=P.tppc_max_jerk, damping=P.tppc_damping, turn_tau=P.tppc_turn_tau,
+                    diag=tp_diag)
+            self._rows.diag_tppc_on = True
+            self._rows.diag_tppc_w = float(tp_diag.get('w', 0.0))
+            self._rows.diag_tppc_hhat = float(tp_diag.get('h_hat', float('inf')))
+            self._rows.diag_tppc_vt = float(tp_diag.get('vt', 0.0))
+            self._rows.diag_tppc_src = str(tp_diag.get('src', '-'))
+            if self._tppc_row:
+                self._tppc_rowinfo = tppc_mod.circulation_row(
+                    self._tppc, geom, (con.tppc_jd if con is not None else None), self._qdot_cbf,
+                    k_c=P.tppc_gain, v_c=P.tppc_speed, a_max=P.tppc_max_accel)
+                if self._tppc_rowinfo is not None:
+                    self._tppc_rowinfo['tprog'] = tppc_mod.task_progress_cos(self._tppc.t, prev)
+
         # ── STEP 3c: get OUT OF THE WAY when backing off cannot work ────
         # The tangential bias above uses the directions the barrier leaves
         # free, from the arm's own intent. This one answers a different
@@ -1762,7 +1883,12 @@ class CBFSafetyFilter(Node):
                                        throttle_duration_sec=5.0)
 
         # ── STEP 5: solve ───────────────────────────────────────────────
-        qddot_safe, slack, solve_ms, res, level = self._solve(G, h_qp, n_c, qdot)
+        if self._wei_mode:
+            qddot_safe, slack, solve_ms, res, level = self._solve_wei(G, h_qp, n_c, qdot, con, now)
+        elif self._tppc_row:
+            qddot_safe, slack, solve_ms, res, level = self._solve_tppc(G, h_qp, n_c, qdot)
+        else:
+            qddot_safe, slack, solve_ms, res, level = self._solve(G, h_qp, n_c, qdot)
         self._diag_solve_ms = solve_ms
         if level != OSQP_LEVEL_FULL:
             fault = 1.0                     # the barrier was off for this tick
@@ -2154,6 +2280,196 @@ class CBFSafetyFilter(Node):
                 self._diag_slack[G_OBS] = max(self._diag_slack[G_OBS],
                                               float(np.max(x[NX:])))
         return x[:NV], float(self._diag_slack.max()), solve_ms, res, level
+
+    def _solve_wei(self, G, h_qp, n_c, qdot, con, now):
+        """R4: STEP 5 with Wei's circulation row (utils/wei_circulation.py). Same contract as _solve.
+
+        'hard': the baseline problem plus the hard row cᵀq̈ >= d in one solve; if that solve fails, the
+        UNCHANGED baseline _solve answers (status hard_infeasible — never counted as a hard success).
+        'soft': the baseline _solve first; then the circulation row with its own slack s_c and every
+        family slack capped at the baseline's; accepted only if solved and the caps hold.
+        No obstacle row, or ||c|| < min_norm: the baseline _solve, status inactive / degenerate.
+        """
+        P = self.P
+        nan = float('nan')
+        info = (wei.circulation_row(con.A, con.h_bar, con.group, n_c, qdot, P)
+                if (n_c and G is not None and con is not None)
+                else dict(n_obs=0, phi=nan, h_min=nan, d=nan, c=None, a_phi=None, c_norm=0.0,
+                          a_norm=0.0, orth=nan, w_max=nan, i_max=-1, status=wei.ST_INACTIVE))
+        s_base = ctq_base = None
+        s_c, circ_ms, iters = nan, 0.0, 0
+        if info['status'] != wei.ST_SOLVED:
+            out = self._solve(G, h_qp, n_c, qdot)
+        elif self._wei_mode == 1:
+            Ax, l, u, nr = wei.hard_problem(G, h_qp, info['c'], info['d'], self._box_lb,
+                                            self._box_ub, n_slack=N_SLACK,
+                                            block=self.P.qp_row_block)
+            x, res, circ_ms = self._wei_osqp(('hard', nr), self._P_csc, self._qvec, Ax, l, u,
+                                             self._box_lb, self._box_ub)
+            if x is None:
+                info['status'] = wei.ST_HARD_INFEASIBLE
+                out = self._solve(G, h_qp, n_c, qdot)
+                out = (out[0], out[1], out[2] + circ_ms, out[3], out[4])
+            else:
+                iters = int(res.info.iter)
+                out = self._wei_accept(x, N_SLACK, res, circ_ms)
+        else:
+            out = self._solve(G, h_qp, n_c, qdot)
+            s_base = np.array(self._diag_slack_full[:N_SLACK], dtype=np.float64)
+            ctq_base = float(info['c'] @ out[0])
+            if out[4] != OSQP_LEVEL_FULL:
+                info['status'] = wei.ST_BASE_FAILED
+            else:
+                Ax, l, u, nr = wei.soft_problem(G, h_qp, info['c'], info['d'], self._box_lb,
+                                                self._box_ub, s_base, n_slack=N_SLACK,
+                                                block=self.P.qp_row_block,
+                                                tol=P.wei_circ_slack_tol)
+                qx = np.append(self._qvec, 0.0)
+                x, res, circ_ms = self._wei_osqp(('soft', nr), self._wei_P_soft, qx, Ax, l, u,
+                                                 l[-(NV + N_SLACK + 1):], u[-(NV + N_SLACK + 1):])
+                if x is None:
+                    info['status'] = wei.ST_SOFT_FAILED
+                elif not wei.priority_ok(x[NV:NX], s_base, tol=P.wei_circ_slack_tol,
+                                         solver_tol=wei.SOLVER_TOL):
+                    info['status'] = wei.ST_SOFT_PRIORITY
+                else:
+                    iters = int(res.info.iter)
+                    s_c = float(x[-1])
+                    base_ms = out[2]
+                    out = self._wei_accept(x[:-1], N_SLACK, res, base_ms + circ_ms, count=False)
+                if info['status'] != wei.ST_SOLVED:
+                    out = (out[0], out[1], out[2] + circ_ms, out[3], out[4])
+        self._wei_counts[info['status']] += 1
+        q_out = out[0]
+        try:
+            self._wei_msg.data = wei.diag_row(
+                now, self._wei_mode, info, float(np.linalg.norm(qdot)),
+                float(info['c'] @ q_out) if info['c'] is not None else nan, s_c,
+                ctq_base if ctq_base is not None else nan, s_base,
+                np.array(self._diag_slack_full[:N_SLACK]), circ_ms, iters)
+            self._wei_pub.publish(self._wei_msg)
+        except Exception as exc:                     # noqa: BLE001 — a diagnostic must not stop the loop
+            self.get_logger().warn(f'cbf_circulation_diag publish failed: {exc}',
+                                   throttle_duration_sec=5.0)
+        if info['status'] in (wei.ST_HARD_INFEASIBLE, wei.ST_SOFT_FAILED, wei.ST_SOFT_PRIORITY):
+            self.get_logger().warn(
+                f'wei circulation: {wei.STATUS_NAMES[info["status"]]} (d={info["d"]:.3g}, '
+                f'phi={info["phi"]:.4g}) -> baseline command '
+                f'[counts {dict(zip(wei.STATUS_NAMES, self._wei_counts))}]',
+                throttle_duration_sec=2.0)
+        return out
+
+    def _solve_tppc(self, G, h_qp, n_c, qdot):
+        """R6 TPPC v1: STEP 5 with the soft circulation row (utils/tppc.py). Same contract as _solve.
+
+        Lexicographic, as R4 'soft': the UNCHANGED baseline _solve first; then one more solve with every
+        baseline row and box, every family slack capped at the baseline's (+ tppc_row_slack_tol), the row
+        cᵀq̈ + s_c ≥ d (s_c ≥ 0, price ρ) and the normal guard a_nᵀq̈ ≥ a_nᵀq̈_base. Accepted only if solved
+        and the caps and the guard hold (solver tolerance); otherwise the baseline command stands.
+        """
+        P = self.P
+        info = self._tppc_rowinfo if (n_c and G is not None) else None
+        out = self._solve(G, h_qp, n_c, qdot)
+        st, sc, dat, dan = tppc_mod.RS_INACTIVE, float('nan'), float('nan'), float('nan')
+        if info is not None:
+            q_base = out[0]
+            ctq_base = float(info['c'] @ q_base)
+            an_base = float(info['a_n'] @ q_base)
+            s_base = np.array(self._diag_slack_full[:N_SLACK], dtype=np.float64)
+            if out[4] != OSQP_LEVEL_FULL:
+                st = tppc_mod.RS_BASE_FAILED
+            else:
+                Ax, l, u, nr = tppc_mod.soft_guarded_problem(
+                    G, h_qp, info['c'], info['d'], info['a_n'], an_base, self._box_lb, self._box_ub,
+                    s_base, n_slack=N_SLACK, block=P.qp_row_block, tol=P.tppc_row_slack_tol)
+                qx = np.append(self._qvec, 0.0)
+                x, res, circ_ms = self._wei_osqp(('tppc', nr), self._tppc_P_soft, qx, Ax, l, u,
+                                                 l[-(NV + N_SLACK + 1):], u[-(NV + N_SLACK + 1):])
+                if x is None:
+                    st = tppc_mod.RS_FAILED
+                elif (not wei.priority_ok(x[NV:NX], s_base, tol=P.tppc_row_slack_tol,
+                                          solver_tol=wei.SOLVER_TOL)
+                      or float(info['a_n'] @ x[:NV]) < an_base - wei.SOLVER_TOL):
+                    st = tppc_mod.RS_PRIORITY
+                else:
+                    sc = float(x[-1])
+                    st = (tppc_mod.RS_SATISFIED if tppc_mod.row_satisfied(sc, info['d'], ctq_base)
+                          else tppc_mod.RS_RELAXED)
+                    dat = float(info['c'] @ x[:NV]) - ctq_base
+                    dan = float(info['a_n'] @ x[:NV]) - an_base
+                    out = self._wei_accept(x[:-1], N_SLACK, res, out[2] + circ_ms, count=False)
+                if st in (tppc_mod.RS_FAILED, tppc_mod.RS_PRIORITY):
+                    out = (out[0], out[1], out[2] + circ_ms, out[3], out[4])
+            S = self._tppc_stats
+            S['active'] += 1
+            S['needed'] += int(ctq_base < info['d'] - tppc_mod.S_C_SATISFIED)
+            S['kap_abs_sum'] += abs(info['kappa'])
+            S['tx_neg'] += int(info['t'][0] < -0.5)
+            if np.isfinite(info['tprog']):
+                S['tprog_n'] += 1
+                S['tprog_sum'] += info['tprog']
+                S['tprog_neg'] += int(info['tprog'] < 0.0)
+            if st in (tppc_mod.RS_SATISFIED, tppc_mod.RS_RELAXED):
+                S['sc_sum'] += sc
+                S['sc_max'] = max(S['sc_max'], sc)
+                S['dat_sum'] += dat
+                S['dan_min'] = min(S['dan_min'], dan)
+        self._tppc_stats['counts'][st] += 1
+        self._rows.diag_tppc_v1 = (
+            f'{tppc_mod.ROW_STATUS[st]}/{sc:.3f}/'
+            + (f"{info['kappa']:+.2f}/{info['tprog']:+.2f}/{info['t'][0]:+.2f}/{info['d']:+.2f}"
+               if info is not None else 'nan/nan/nan/nan') + f'/{dat:+.2f}')
+        S = self._tppc_stats
+        na = max(S['active'], 1)
+        ns = max(S['counts'][tppc_mod.RS_SATISFIED] + S['counts'][tppc_mod.RS_RELAXED], 1)
+        self.get_logger().info(
+            f'TPPCV1 counts={dict(zip(tppc_mod.ROW_STATUS, S["counts"]))} needed={S["needed"]} '
+            f'sc_mean={S["sc_sum"] / ns:.4f} sc_max={S["sc_max"]:.4f} dat_mean={S["dat_sum"] / ns:.3f} '
+            f'dan_min={S["dan_min"]:.4f} kap_abs_mean={S["kap_abs_sum"] / na:.3f} '
+            f'tprog_mean={S["tprog_sum"] / max(S["tprog_n"], 1):+.3f} tprog_neg={S["tprog_neg"]}/'
+            f'{S["tprog_n"]} tx_toward_base={S["tx_neg"]}/{S["active"]}',
+            throttle_duration_sec=2.0)
+        return out
+
+    def _wei_osqp(self, key, P_csc, q, Ax, l, u, box_lb, box_ub):
+        """One solve on the circulation instance: (x or None, res, ms). Same settings as _solve
+        (warm start, max_iter, OSQP default tolerances); re-setup only when the pattern key changes."""
+        res, x = None, None
+        t0 = time.perf_counter()
+        try:
+            if key != self._wei_key or self._wei_prob is None:
+                self._wei_key = key
+                self._wei_prob = osqp.OSQP()
+                self._wei_prob.setup(P=P_csc, q=q, A=Ax, l=l, u=u, warm_start=True,
+                                     max_iter=self.P.osqp_max_iter, verbose=False)
+            else:
+                self._wei_prob.update(q=q, l=l, u=u, Ax=Ax.data)
+            res = self._wei_prob.solve()
+            x = accept_iterate(
+                res.x, res.info.status_val, box_lb, box_ub, NV,
+                solved=osqp.constant('OSQP_SOLVED'),
+                inaccurate=(osqp.constant('OSQP_SOLVED_INACCURATE')
+                            if self.P.accept_inaccurate_qp else -999))
+        except Exception as exc:                     # noqa: BLE001 — same policy as _solve
+            self.get_logger().warn(f'wei circulation solve raised {type(exc).__name__}: {exc}',
+                                   throttle_duration_sec=2.0)
+            x = None
+        if x is None:
+            self._wei_prob, self._wei_key = None, None
+        return x, res, (time.perf_counter() - t0) * 1e3
+
+    def _wei_accept(self, x, n_slack, res, ms, count=True):
+        """_solve's bookkeeping for an accepted circulation iterate (level FULL)."""
+        if count:
+            self._fallback_count[OSQP_LEVEL_FULL] += 1
+        self._last_level = OSQP_LEVEL_FULL
+        tail = np.asarray(x[NV:NV + n_slack], dtype=np.float64)
+        full = getattr(self, '_diag_slack_full', None)
+        if full is None or full.shape[0] != tail.shape[0]:
+            self._diag_slack_full = np.zeros(tail.shape[0])
+        np.copyto(self._diag_slack_full, tail)
+        np.copyto(self._diag_slack, x[NV:NX])
+        return (np.array(x[:NV]), float(self._diag_slack.max()), ms, res, OSQP_LEVEL_FULL)
 
     def _solve_rows(self, G, h_qp, n_c, qdot):
         """Stage 5 P2/P3 STEP 5 (cbf_slack_mode != family). Same contract as _solve.

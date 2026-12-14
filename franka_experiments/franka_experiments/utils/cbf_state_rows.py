@@ -2187,6 +2187,15 @@ class ConstraintSnap(NamedTuple):
                            # or no obstacle row was built. Consumed by the QP
                            # tick's go-around bias (utils.go_around); the
                            # geometry is frozen at this rebuild like every row.
+    tppc_geom: Optional[tuple] = None
+                           # R6 (opt-in): (h̄, Jp, n̂, label, p_cp, o, v_o, offset)
+                           # of the CLOSEST obstacle row, or None when
+                           # tppc_enabled is off. offset = d_ctr − d. Consumed
+                           # only by utils.tppc (QP target, never a row).
+    tppc_jd: Optional[np.ndarray] = None
+                           # R6 v1 (opt-in): J̇ₚq̇ (3,) of the same CLOSEST row as
+                           # tppc_geom (None when tppc_enabled is off). Used only
+                           # by the v1 circulation row's drift term.
     # ── provenance: how old this snapshot is, and what it cost ──────────────
     # Published on /cbf_status so the age of the geometry a command came from is
     # readable off a bag. `t_dist` above is the RECEIPT time of that frame;
@@ -2651,6 +2660,9 @@ class ConstraintBuilder:
         lock_rows: list = []
         around_best = None          # (h̄, Jp, n̂, label) of the closest obstacle row
         go_on = bool(getattr(self._P, 'enable_go_around', False))
+        tppc_best = None            # R6: (h̄, Jp, n̂, label, p_cp, o, v_o, offset)
+        tppc_on = bool(getattr(self._P, 'tppc_enabled', False))
+        tppc_jd = None              # R6 v1: J̇ₚq̇ of the tppc_best row
         gate_on = bool(getattr(self._P, 'margin_gate_on_approach', False))
         gate_v = float(getattr(self._P, 'margin_gate_ref_speed', 0.15))
         self.diag_gate_w = 1.0      # smallest approach weight applied this rebuild
@@ -3350,6 +3362,12 @@ class ConstraintBuilder:
                                 lbl=lbl, d=float(ob.d))
                 if go_on and (around_best is None or h < around_best[0]):
                     around_best = (float(h), Jp, n_w, lbl)
+                if tppc_on and (tppc_best is None or h < tppc_best[0]):
+                    tppc_best = (float(h), Jp, n_w, lbl, np.array(ob.pr, dtype=np.float64),
+                                 np.array(ob.ph, dtype=np.float64),
+                                 None if ob.v_vec is None else np.array(ob.v_vec, dtype=np.float64),
+                                 float(d_ctr - ob.d))
+                    tppc_jd = np.array(Jpd @ js.qdot, dtype=np.float64) if Jpd is not None else None
 
                 # Retreat cap for THIS control point, on the same normal. One
                 # per kept obstacle row, so the cap set follows the barrier set
@@ -4052,6 +4070,8 @@ class ConstraintBuilder:
                                     k0_row, k1_row, zone_row, h_pen_row,
                                     kappa_v,
                                     around_geom=around_best,
+                                    tppc_geom=tppc_best,
+                                    tppc_jd=tppc_jd,
                                     d_ssb_min=float(d_ssb_min),
                                     n_ssb=int(n_ssb),
                                     capture_stamp=float(getattr(obs, 't_cap',

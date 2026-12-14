@@ -266,6 +266,12 @@ class PentagonQddotCommander(Node):
         # publisher(s). The late-nominal mode lags by ≈ this many samples (a
         # reliable in-order backlog); 1 bounds it to one sample. 10 = historical.
         self.declare_parameter('nominal_pub_qos_depth', 10)
+        # R6 EXPERIMENT (opt-in, default off): publish a preview of the reference,
+        # p_ref(s + s_dot*tau_k), for the filter's TPPC (utils/tppc.py). Off = no publisher.
+        self.declare_parameter('publish_task_preview', False)
+        self.declare_parameter('task_preview_topic', '/NS_1/task_preview')
+        self.declare_parameter('task_preview_horizon_s', 1.5)
+        self.declare_parameter('task_preview_points', 10)
         self.declare_parameter('cbf_status_topic',   '/NS_1/cbf_status')
         # ── ISO layer: the independent monitor's stop ────────────────────
         # While iso_safety_monitor has a stop latched the commander publishes
@@ -687,6 +693,15 @@ class PentagonQddotCommander(Node):
                 self.get_clock(), Float64StampedArray)
             self.get_logger().info(f'stamped nominal ALSO published on {_st_topic} (P1)')
         self._sp_pub  = self.create_publisher(SensorJointState,  q_des_topic,  10)
+        self._prev_pub = None
+        if bool(self.get_parameter('publish_task_preview').value):
+            _K = max(1, int(self.get_parameter('task_preview_points').value))
+            _H = float(self.get_parameter('task_preview_horizon_s').value)
+            self._prev_tau = np.linspace(_H / _K, _H, _K)
+            self._prev_pub = self.create_publisher(
+                Float64MultiArray, str(self.get_parameter('task_preview_topic').value), 1)
+            self._prev_msg = Float64MultiArray()
+            self.get_logger().warn(f'EXPERIMENT task preview published: K={_K}, H={_H:g} s (R6 TPPC)')
         # Depth 1 and preallocated messages: these are a DIAGNOSTIC stream on a
         # 100 Hz control tick. A viewer that falls behind must see the newest
         # point, never a backlog, and the tick must not pay for its slowness.
@@ -986,6 +1001,17 @@ class PentagonQddotCommander(Node):
         p_d = self._path.position(s)
         v_d = self._path.velocity(s, s_dot_t)
         a_d = self._path.acceleration(s, s_dot_t, s_ddot_t)
+        if self._prev_pub is not None:
+            # [stamp, p_ee(3), K, tau(K), P(3K)]; s advanced at the current phase rate
+            # position() returns a VIEW of a cached buffer (p_d is one): copy each preview point,
+            # then re-evaluate at s so the buffer p_d points into holds P(s) again.
+            _P = [np.array(self._path.position(s + s_dot_t * tk)) for tk in self._prev_tau]
+            _p_chk = self._path.position(s)
+            assert _p_chk is p_d or np.array_equal(_p_chk, p_d)
+            self._prev_msg.data = ([float(t), *map(float, self._p_ee), float(len(self._prev_tau)),
+                                    *map(float, self._prev_tau)]
+                                   + [float(x) for pk in _P for x in pk])
+            self._prev_pub.publish(self._prev_msg)
 
         # 6D error
         np.subtract(p_d, self._p_ee, out=self._tmp3)

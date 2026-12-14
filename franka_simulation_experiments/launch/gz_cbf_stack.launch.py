@@ -122,7 +122,9 @@ BAG_TOPICS = ['/NS_1/franka/joint_states', '/NS_1/joint_states', '/NS_1/qddot_no
               # Stage 5 P1; published only with stage5_set:=publish_stamped_nominal=true / nominal_source=stamped
               '/NS_1/qddot_nom_stamped', '/NS_1/cbf_nominal_diag',
               # Stage 5 extension; published only with stage5_set:=cbf_timing_diag=true
-              '/NS_1/cbf_timing_diag']
+              '/NS_1/cbf_timing_diag',
+              # R4; published only with stage5_set:=wei_circulation=hard|soft
+              '/NS_1/cbf_circulation_diag']
 
 
 def _simexp():
@@ -180,6 +182,21 @@ _STAGE5_KEYS = (
     'self_collision_pieces',
     # 2026-12-01: opt-in computational optimisations (utils/compute_opts.py)
     'compute_opts',
+    # R4 (2026-12-01): Wei et al. circulation inequality (utils/wei_circulation.py), and the tangential
+    # bias gain, so that the comparison arms can switch the legacy mechanism off in condition full
+    'wei_circulation', 'wei_circ_length_scale', 'wei_circ_eta', 'wei_circ_d1', 'wei_circ_d2',
+    'wei_circ_d3', 'wei_circ_d4', 'wei_circ_d5', 'wei_circ_rho', 'wei_circ_slack_tol',
+    'wei_circ_min_norm', 'cbf_tangential_gain',
+    # R6 (2026-12-02): TPPC v0 (utils/tppc.py; filter) and the commander's task preview
+    'tppc_enabled', 'tppc_obstacle_radius', 'tppc_engage_margin', 'tppc_cut_margin',
+    'tppc_commit_margin', 'tppc_gain', 'tppc_speed', 'tppc_max_accel', 'tppc_max_bias',
+    'tppc_max_jerk', 'tppc_damping', 'tppc_turn_tau', 'tppc_preview_max_age_s',
+    'publish_task_preview', 'task_preview_horizon_s', 'task_preview_points',
+    # R6 v1 (2026-12-02): soft circulation row (filter)
+    'tppc_qp_row', 'tppc_row_rho', 'tppc_row_slack_tol',
+    # R6 v2 (2026-12-02): rollout policy selection (filter)
+    'tppc_policy', 'tppc_v2_period_s', 'tppc_v2_horizon_s', 'tppc_v2_steps', 'tppc_v2_hysteresis',
+    'tppc_v2_dwell_s',
 )
 
 
@@ -192,6 +209,13 @@ def _stage5_params(p: dict) -> dict:
     if out.get('nominal_source') == 'stamped' and out.get('publish_stamped_nominal') is not True:
         raise RuntimeError('stage5_set: nominal_source=stamped needs publish_stamped_nominal=true '
                            '(otherwise nothing publishes the stamped topic and the filter brakes)')
+    if out.get('tppc_policy', 'geometric') != 'geometric' and out.get('tppc_qp_row') != 'soft':
+        raise RuntimeError('stage5_set: tppc_policy=rollout needs tppc_qp_row=soft and tppc_enabled=true')
+    if out.get('tppc_qp_row', 'off') != 'off' and out.get('tppc_enabled') is not True:
+        raise RuntimeError('stage5_set: tppc_qp_row needs tppc_enabled=true (and publish_task_preview=true)')
+    if out.get('tppc_enabled') is True and out.get('publish_task_preview') is not True:
+        raise RuntimeError('stage5_set: tppc_enabled=true needs publish_task_preview=true '
+                           '(otherwise TPPC never sees a preview and stays inert)')
     return out
 
 

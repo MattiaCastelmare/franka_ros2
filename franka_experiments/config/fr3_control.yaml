@@ -409,6 +409,24 @@ params:
   # of the computational optimisations in utils/compute_opts.py. Each is meant to leave the
   # filter's mathematics unchanged (profiling F-8-129…F-8-135). '' (default) = the historical code.
   compute_opts: ''
+  # wei_circulation (R4, experiment/cbf-reactivity, opt-in; docs/framework_study/refactoring/
+  # R4_WEI_CIRCULATION.md): Wei et al. Sec. VII-B circulation inequality as a LITERATURE COMPARATOR.
+  # off (default) = STEP 5 unchanged. hard = one extra hard row c^T qdd >= d (infeasible -> the unchanged
+  # baseline solve, reported). soft = safety-priority two-solve (baseline, then the row with its own slack
+  # and every family slack capped at the baseline's). Needs the default formulation (family slack).
+  # d1..d5 and eta are the PAPER's numbers (Sec. VIII-A); wei_circ_length_scale L [m] is the only
+  # conversion: d_ours = L * d_paper(phi / L, |qdot|), eta_ours = eta / L (L from the authors' ellipsoids).
+  wei_circulation: 'off'
+  wei_circ_length_scale: 0.045    # [m] paper barrier unit per metre of gap
+  wei_circ_eta: 5.0               # paper eta (smooth-min sharpness, dimensionless units)
+  wei_circ_d1: 600.0
+  wei_circ_d2: 2.0
+  wei_circ_d3: 0.02
+  wei_circ_d4: 0.1
+  wei_circ_d5: 10.0               # [rad/s]
+  wei_circ_rho: 1000.0            # soft only: price of the circulation slack (= rho_slack, obstacle rows)
+  wei_circ_slack_tol: 1.0e-6      # soft only: family slack cap = baseline slack + this
+  wei_circ_min_norm: 1.0e-6       # [m/rad] below this ||c|| the row is not added (degenerate)
   # sc_rows_refresh: snapshot (default) = the self-collision rows (a, h, ċ) come
   # from the cbf_update_rate_hz snapshot, i.e. a state 0..1/cbf_update_rate_hz
   # old; only their k1 term sees this tick's q̇. tick = the same pairs are
@@ -778,6 +796,38 @@ params:
   go_around_release_factor: 1.5     # side forgotten only once h_bar > factor * engage_margin
   go_around_max_jerk: 10.0          # [rad/s^3] max change rate of the go-around bias
   go_around_push_cut: 1.0           # fraction of the task's push INTO the obstacle removed at full engagement
+
+  # R6 EXPERIMENT (opt-in, default OFF): Task-Preserving Predictive Circulation v0 (utils/tppc.py).
+  # Objective-level only (QP target), like go-around; mutually exclusive with enable_go_around. Needs the
+  # commander's publish_task_preview: true. Off = nothing subscribed, nothing computed.
+  tppc_enabled: false
+  tppc_preview_topic: /NS_1/task_preview
+  tppc_preview_max_age_s: 0.2      # [s] older preview = absent (fade out)
+  tppc_obstacle_radius: 0.05       # [m] local sphere model, DIRECTION only (never safety)
+  tppc_engage_margin: 0.10         # [m] predicted task clearance above d_safe below which it engages
+  tppc_cut_margin: 0.10            # [m] barrier h_bar below which the inward push is cut (closing only)
+  tppc_commit_margin: 0.05         # [m] below this h_bar the side never flips
+  tppc_gain: 3.0                   # [1/s] tangential speed loop
+  tppc_speed: 0.25                 # [m/s] circulation speed of the control point (relative to the obstacle)
+  tppc_max_accel: 2.5              # [m/s^2]
+  tppc_max_bias: 8.0               # [rad/s^2]
+  tppc_max_jerk: 10.0              # [rad/s^3]
+  tppc_damping: 0.05               # [m] DLS
+  tppc_turn_tau: 0.3               # [s] tangent turn time constant (far from contact)
+  # v1 (opt-in): 'soft' adds the circulation row t^T(Jp q̈ + J̇p q̇) + s_c >= a_req in a SECOND QP after the
+  # unchanged baseline, with every family slack capped at the baseline's and the guard n^T Jp q̈ >= baseline;
+  # rejected -> baseline command. 'off' = v0 exactly. Needs tppc_enabled.
+  tppc_qp_row: 'off'
+  tppc_row_rho: 1000.0             # price of the circulation slack (= wei_circ_rho)
+  tppc_row_slack_tol: 1.0e-6       # family slack cap = baseline slack + this (= wei_circ_slack_tol)
+  # v2 (opt-in): 'rollout' picks the circulation direction among +t1, -t1, +t2, -t2 (obstacle tangent plane)
+  # by short kinematic rollouts (utils/tppc.py); 'geometric' = v0's tangent. Needs tppc_qp_row: soft.
+  tppc_policy: 'geometric'
+  tppc_v2_period_s: 0.1            # [s] selector period (10 Hz, QP at 100 Hz)
+  tppc_v2_horizon_s: 1.0           # [s] rollout horizon
+  tppc_v2_steps: 10                # rollout steps
+  tppc_v2_hysteresis: 0.2          # cost bonus of the held policy
+  tppc_v2_dwell_s: 0.4             # [s] minimum time between policy changes (unless the held one is unsafe)
 
   # QP cost: ||qddot - qddot_nom||²  (smoothing now via slew-rate QP constraint)
   # TODO[LEGACY]: read by no active node | confidence: high | superseded-by: none | flagged: 2026-09-01

@@ -491,6 +491,14 @@ def format_cbf_diag(*, now, con, rows, caps, h_qp, qdot, qdot_cbf,
         f'vcap={_iso_num(getattr(rows, "diag_ssm_cap", float("inf")))} '
         f'vcls={_iso_num(iso_v_closing)} '
         f'isostop={int(iso_stop)} '
+        # R6 TPPC (opt-in): weight / predicted task clearance above d_safe [m] /
+        # tangential CP speed [m/s] / side source. Absent with tppc_enabled off.
+        + (f'tppc={getattr(rows, "diag_tppc_w", 0.0):.2f}/'
+           f'{getattr(rows, "diag_tppc_hhat", float("inf")):.3f}/'
+           f'{getattr(rows, "diag_tppc_vt", 0.0):+.3f}/{getattr(rows, "diag_tppc_src", "-")} '
+           + (f'tppc1={rows.diag_tppc_v1} ' if getattr(rows, 'diag_tppc_v1', None) else '')
+           + (f'tppc2={rows.diag_tppc_v2} ' if getattr(rows, 'diag_tppc_v2', None) else '')
+           if getattr(rows, 'diag_tppc_on', False) else '')
         + _zone_field(con, i, w_task, getattr(rows, 'diag_rot_reject', 0))
         + _gov_field(gov) +
         f'w=[{w_txt}] wq=[{wq_txt}] '

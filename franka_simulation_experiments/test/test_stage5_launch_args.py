@@ -48,7 +48,9 @@ def test_every_accepted_key_is_declared_by_a_node():
     path = os.path.join(HERE, '..', '..', 'franka_experiments', 'config', 'fr3_control.yaml')
     with open(path) as f:
         params = yaml.safe_load(f)['params']
-    commander = ('publish_stamped_nominal', 'nominal_pub_qos_depth')
+    commander = ('publish_stamped_nominal', 'nominal_pub_qos_depth',
+                 # R6 TPPC: the commander's task preview
+                 'publish_task_preview', 'task_preview_horizon_s', 'task_preview_points')
     missing = [k for k in L._STAGE5_KEYS if k not in params and k not in commander]
     assert missing == []
 
@@ -62,5 +64,6 @@ def test_commander_keys_are_declared_by_the_commander():
     src = os.path.join(HERE, '..', '..', 'franka_experiments', 'franka_experiments', 'nodes',
                        'pentagon_qddot_commander.py')
     text = open(src).read()
-    for k in ('publish_stamped_nominal', 'nominal_pub_qos_depth'):
+    for k in ('publish_stamped_nominal', 'nominal_pub_qos_depth', 'publish_task_preview',
+              'task_preview_horizon_s', 'task_preview_points'):
         assert f"declare_parameter('{k}'" in text
