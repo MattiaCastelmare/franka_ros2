@@ -1,4 +1,4 @@
-"""handover_manager: the hand-over state machine (iisy with the passive gripper).
+"""handover_manager: the hand-over state machine (FR3 with the Franka Hand).
 
 HOME -> CONFIRM (a hand held out with an object: a small move towards it) -> FOLLOW (pregrasp over the hand) or
 back HOME (false alarm); then the grasp cycle (follow/grasp_cycle.py) and the give. A hand taken back -> HOLD,
@@ -74,7 +74,7 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
         # differentiating the poses.
         self.twist_pub = self.create_publisher(TwistStamped, '/handover/tcp_target_twist', 1)
         self.phase_pub = self.create_publisher(String, '/handover/grasp_phase', 10)
-        # 17/11 (the user: "with the gripper seen closed it must not start the grasp, it must tell me: rearm the gripper first")
+        # Do not start a grasp until the Franka Hand has opened.
         self.say_pub, self.rearm_said_t = self.create_publisher(String, '/voice/say', 10), -1e9
         # 20/11: bag replays (grasp node replay_arm_gate): the last D405 frame left out, the D405 showing the recorded arm's view
         self.create_subscription(Bool, '/handover/d405_replay_gated', lambda m: setattr(self, 'd405_gated_t', self.now()) if m.data else None, 5)
@@ -210,14 +210,14 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
         self.gstate_pub.publish(String(data=self.gripper_state(now)))
 
     def say_rearm(self, force=False):
-        """'Rearm the gripper first.' on the speaker (at most every 10 s; force: at a grasp command, at once)."""
+        """'The gripper is closed. Please wait.' on the speaker (at most every 10 s; force: at a grasp command, at once)."""
         now = self.now()
         if not force and now - self.cmd_t < 4.0:  # 17/11: the voice node has just said it at the command
             return
         if force or now - self.rearm_said_t >= 10.0:
             self.rearm_said_t = now
-            self.say_pub.publish(String(data='Rearm the gripper first.'))
-            self.get_logger().info('gripper seen closed: "Rearm the gripper first."')
+            self.say_pub.publish(String(data='The gripper is closed. Please wait.'))
+            self.get_logger().info('gripper seen closed: "The gripper is closed. Please wait."')
 
     def on_body(self, msg):
         from franka_thales_experiments.follow.gesture import parse_body, parse_body_extra
@@ -245,11 +245,13 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
             self.start_gesture()
             return
         if cmd == 'stop':  # the arm holds where it is; in a descent or a push it goes back up to where the descent started
-            p, R = self.p_t.copy(), self.R_t.copy()
+            self.frozen = None
             if self.phase in ('DESCEND', 'PUSH', 'GRIP') and self.descend is not None:
-                p, R = self.descend['g'] - self.descend['h0'] * self.descend['axis'], self.descend['R'].copy()
+                self.frozen = (self.descend['g'] - self.descend['h0'] * self.descend['axis'], self.descend['R'].copy())
+            elif self.p_t is not None and self.R_t is not None:
+                self.frozen = (self.p_t.copy(), self.R_t.copy())
             self.descend, self.settle_since = None, None
-            self.enabled, self.frozen, self.shake_resume = False, (p, R), None
+            self.enabled, self.shake_resume = False, None
             self.stop_on_arm, self.stop_gap = False, None
             self.set_phase('STOP', 'command')
             return

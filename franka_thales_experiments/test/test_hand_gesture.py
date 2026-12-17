@@ -69,33 +69,33 @@ def test_franka_wake_word():
 
 
 def test_named_poses():
-    for text, pose in (('Franka, go home.', 'home'), ('franka go to work', 'work'), ('Franca, go candle', 'candle')):
+    for text, pose in (('Franka, go home.', 'home'), ('franka go to ready', 'ready'), ('Franca, go handover', 'handover')):
         intent, rest = parse(text)
         assert intent in ('pose', 'home') and pose_of(rest) == pose, text
-    assert parse('go candle', require_wake=False)[0] == 'pose'
+    assert parse('go candle', require_wake=False)[0] is None
 
 
 def test_lab_transcriptions_11_11():
     assert parse('Frank go home')[0] == 'home'
     assert parse('Okay, go home.', require_wake=False)[0] == 'home'
-    assert parse('franka go to work', require_wake=False)[0] == 'pose'
+    assert parse('franka go to work', require_wake=False)[0] == 'unknown'
     assert parse("I don't know if it's true or not", require_wake=False)[0] is None
     assert parse('So you can see, you can see, you', require_wake=False)[0] is None
 
 
 def test_look_at_is_franka():
     assert parse('Franky go home')[0] == 'home'
-    assert parse('Franky, go to work.')[0] == 'pose'
+    assert parse('Franky, go to ready.')[0] == 'pose'
 
 
 def test_lab_transcriptions_11_11_b():
-    assert parse('Franky the work')[0] == 'pose' and pose_of('the work') == 'work'
-    assert parse('Franco go candle')[0] == 'pose'
+    assert parse('Franky the work')[0] == 'unknown' and pose_of('the work') is None
+    assert parse('Franco go candle')[0] == 'unknown'
     assert parse('No no no no no no no no no', require_wake=False)[0] is None
 
 
 def test_any_name_before_a_short_command():
-    assert parse('Look up go work', require_wake=False)[0] == 'pose'
+    assert parse('Look up go ready', require_wake=False)[0] == 'pose'
     assert parse("I'm ready for the money robber. United Europe robber. Cool game. Go work.", require_wake=False)[0] is None
     assert parse('Franco what are the legal Might', require_wake=False)[0] in (None, 'unknown')
 
@@ -115,7 +115,7 @@ def test_see_no():
 
 
 def test_sino():
-    assert parse('Kuga Sino', require_wake=False)[0] == 'no' and parse('Hold up, say no.', require_wake=False)[0] == 'no'
+    assert parse('Kuga Sino', require_wake=False)[0] is None and parse('Hold up, say no.', require_wake=False)[0] == 'no'
     assert parse('Okay, see you next.', require_wake=False)[0] is None
 
 
@@ -132,9 +132,9 @@ def test_said_no():
     assert parse('Could have said no', require_wake=False)[0] == 'no'
 
 
-def test_handle_is_candle():
+def test_handle_is_not_an_fr3_pose():
     i, r = parse('Franka book handle')
-    assert i == 'pose' and pose_of(r) == 'candle'
+    assert i == 'unknown' and pose_of(r) is None
 
 
 def test_lab_10x_test_11_11():
@@ -142,8 +142,8 @@ def test_lab_10x_test_11_11():
     assert P('Stop stop stop stop stop go go stop stop stop stop') == 'stop'
     assert P('Frank go home stop') == 'stop'
     assert P('Go home go home go home go home go home go home go home') == 'home'
-    assert P('Go go work go go work go go work go go work go go work') == 'pose'
-    assert P('Okay no work okay good work good work good work good work good work good work') == 'pose'
+    assert P('Go go ready go go ready go go ready go go ready go go ready') == 'pose'
+    assert P('Okay no ready okay good ready good ready good ready good ready good ready good ready') == 'pose'
     assert P('Coca, grass, coca, grass, coca, grass, coca, grass, coca, grass.') == 'grasp'
     assert P('I was following the discussion') is None
     assert P('go home and then follow me and go home') is None  # two different commands: nothing
@@ -189,5 +189,5 @@ def test_fist_is_never_a_start():
     assert out.count('fist') == 1 and 'thumbs_up' not in out
 
 
-def test_mode_and_kendo():
-    assert parse('franka, mode')[0] == 'status' and parse('Hook up and go, Kendo.', require_wake=False)[0] == 'pose' and pose_of('go kendo') == 'candle'
+def test_mode_and_unsupported_pose():
+    assert parse('franka, mode')[0] == 'status' and parse('Hook up and go, Kendo.', require_wake=False)[0] is None and pose_of('go kendo') is None

@@ -34,7 +34,7 @@ def test_the_lab_case_says_at_most_a_corrected_ready():
 
 def test_a_real_drop_is_said():
     said = run(step([(-9, 'closed_object'), (5.0, 'closed_empty')]), lambda t: 'HOME', lambda t: 0.8, 10.0)
-    assert [s for _, s in said] == ['I dropped it. Rearm the gripper.'] and 5.9 <= said[0][0] <= 6.6
+    assert [s for _, s in said] == ['I dropped it.'] and 5.9 <= said[0][0] <= 6.6
 
 
 def test_a_real_rearm_is_said_once_the_hand_is_away():
@@ -52,7 +52,7 @@ def test_a_drop_long_after_a_flicker_during_a_give_is_said():
     gripper = step([(-9, 'closed_object'), (1.0, 'closed_empty'), (1.5, 'closed_object'), (20.0, 'closed_empty')])
     phase = step([(-9, 'PRESENT'), (3.0, 'HOME')])
     said = run(gripper, phase, lambda t: 0.8, 25.0)
-    assert [s for _, s in said] == ['I dropped it. Rearm the gripper.']
+    assert [s for _, s in said] == ['I dropped it.']
 
 
 def test_empty_to_object_after_a_give_says_nothing():

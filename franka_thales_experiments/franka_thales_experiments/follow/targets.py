@@ -319,10 +319,20 @@ class TargetMixin:
         yaw = lambda R: float(np.arctan2(R[1, 0], R[0, 0]))
         T0 = self.fk(self.q)
         q1 = np.array(self.q, float).copy(); q1[6] += 0.05
-        s_ = (yaw(self.fk(q1)[:3, :3]) - yaw(T0[:3, :3])) / 0.05
+        delta = yaw(self.fk(q1)[:3, :3]) - yaw(T0[:3, :3])
+        s_ = ((delta + np.pi) % (2 * np.pi) - np.pi) / 0.05
         s_ = s_ if abs(s_) > 0.3 else (1.0 if s_ >= 0 else -1.0)
         dy = (yaw(Rc) - yaw(T0[:3, :3]) + np.pi) % (2.0 * np.pi) - np.pi
         return float(self.q[6]) + dy / s_
+
+    def camera_offset(self):
+        """Lens offset in TCP coordinates. Preserve the manual XY option and its off switch."""
+        xy = getattr(self, 'cam_xy', None)
+        if xy is None:
+            return None
+        if getattr(self, 'camera_3d', False) and getattr(self, 'cam', None) is not None:
+            return self.cam[0]
+        return np.array([xy[0], xy[1], 0.0])
 
     def camera_away(self, R_ref, R, p):
         """Of the two symmetric headings of a grasp R at p (the Franka Hand's fingers are symmetric):
@@ -348,11 +358,11 @@ class TargetMixin:
             qk = self.q7_after(keep) if lim_ > 0.0 else None
             qo = self.q7_after(other) if lim_ > 0.0 else None
             flip = qk is not None and abs(qk) > lim_ and (qo is None or abs(qo) <= lim_)
-            off = getattr(self, 'cam_xy', None)
+            off = self.camera_offset()
             if not flip and off is not None and self.palm is not None and p is not None and (qo is None or abs(qo) <= lim_):
                 pa = np.asarray(p, float)
-                d_k = float(np.linalg.norm(pa + keep[:, :2] @ off - self.palm))
-                d_o = float(np.linalg.norm(pa + other[:, :2] @ off - self.palm))
+                d_k = float(np.linalg.norm(pa + keep @ off - self.palm))
+                d_o = float(np.linalg.norm(pa + other @ off - self.palm))
                 flip = d_k < getattr(self, 'cam_min', 0.08) and d_o >= d_k + 0.04
             out = other if flip else keep
             if flip:
@@ -388,14 +398,14 @@ class TargetMixin:
                     return short if ok_s else other
                 if not ok_s:
                     return short if abs(qs) <= abs(qo) else other
-        off = getattr(self, 'cam_xy', None)
+        off = self.camera_offset()
         if off is None or self.palm is None or p is None:
             return short
         p = np.asarray(p, float)
-        d_s = float(np.linalg.norm(p + short[:, :2] @ off - self.palm))
+        d_s = float(np.linalg.norm(p + short @ off - self.palm))
         if d_s >= getattr(self, 'cam_min', 0.08):
             return short
-        d_o = float(np.linalg.norm(p + other[:, :2] @ off - self.palm))
+        d_o = float(np.linalg.norm(p + other @ off - self.palm))
         if lim > 0.0:
             qo = self.q7_after(other)
             if qo is not None and abs(qo) > lim:
@@ -433,6 +443,15 @@ class TargetMixin:
         if rmax > 0.0:
             while d > 0.04 and float(np.linalg.norm(p - d * R[:, 2] - sh)) > rmax:
                 d -= 0.01
+        if getattr(self, 'turn_clearance', False) and self.phase == 'FOLLOW' and self.q is not None:
+            # At the nominal standoff the TCP is clear but a tilted finger can
+            # already reach the rim. Project the two open finger boxes onto
+            # the intended approach, using the measured wrist orientation.
+            from franka_experiments.utils.grasp_rules import boxes
+            center, half = boxes(0.08)[1]  # the other finger mirrors this one along y
+            x, y, z = self.fk(self.q)[:3, :3].T @ R[:, 2]
+            front = half[0] * abs(x) + (center[1] + half[1]) * abs(y) + half[2] * abs(z) + center[2] * z
+            d += max(0.0, front - (half[2] + center[2]))
         return p - d * R[:, 2]
 
     def follow_goal(self, now):
@@ -456,6 +475,19 @@ class TargetMixin:
                 # 27/11 (lab 165126: the wrist turned -130 deg before the descent, +50 was the same grasp): of the two symmetric
                 # headings the one nearer the follow's own (R_view), not the present one (the turn crept after the grasps' headings)
                 return p, self.camera_away(R_view, c[1], c[0])   # 10/12: align_flip, the camera away from the hand
+            # At the outer reach limit the D405 can see the object but not the
+            # hand beside it. Move the viewpoint towards the base once, before
+            # a grasp is available. The normal approach limits still apply.
+            if (getattr(self, 'grasp_view_back', 0.) > 0. and self.phase == 'FOLLOW'
+                    and self.gc.t_commit is None and self.palm is not None and self.hand_fresh(now)
+                    and (self.grasp is None or self.grasp[2] < self.phase_t)):
+                wait = now - self.phase_t - self.search_quiet_s
+                radius = float(np.linalg.norm(self.palm[:2]))
+                if wait > 0. and radius > 0.:
+                    back = min(self.grasp_view_back, self.view_rate * wait)
+                    p = p.copy()
+                    p[:2] -= back * self.palm[:2] / radius
+                    R_view = look_at(R_view, np.r_[back * self.palm[:2] / radius, -self.view_m], np.radians(20.))
             return p, R_view
         if self.grasp_fresh(now):
             R = self.grasp[1]
@@ -552,6 +584,9 @@ class TargetMixin:
             return self.inspect_goal(now)
         if not self.enabled and self.phase != 'SHAKE':  # stopped by a command: the pose of the stop, or home (a shake asked
             # by voice, 11/11, runs while waiting at home)
+            if self.phase == 'STOP' and self.frozen is None:
+                # A stop can arrive before on_js initializes the first measured pose.
+                self.frozen = (self.p_t.copy(), self.R_t.copy())
             if self.frozen is not None:
                 return self.frozen
             if self.phase not in ('HOME', 'RETURN'):
@@ -561,7 +596,8 @@ class TargetMixin:
             return home_p, home_R
         # After a give given up: fingers closed in >= 90 % of at least late_fire_frames over the last second, at home, within
         # late_fire_s of the GRIP = the gripper fired late on the object: start a new verdict.
-        if (self.give_after_grasp and not self.give_on and self.phase == 'HOME' and now - self.give_failed_t <= self.late_fire_s
+        if (not getattr(self, 'gripper_active', False) and self.give_after_grasp and not self.give_on
+                and self.phase == 'HOME' and now - self.give_failed_t <= self.late_fire_s
                 and now - getattr(self, 'grip_t', -1e9) <= self.late_fire_s):
             fh = [f for t, f in getattr(self, 'fing_hist', []) if now - t <= 1.0]
             # Closed fingers are no proof of an object: only a NEW verdict from now, never for a grasp already called missed.
@@ -606,12 +642,11 @@ class TargetMixin:
                 return home_p, home_R  # the object just left on the table, next to the hand: no new start on a flicker
             # With the grasp cycle on a gripper seen fired stays home, whatever the task (the latch is independent of it).
             if getattr(self, 'await_cmd', False):   # 18/11: re-armed after a grasp: a new command first (follow / grasp / give)
-                self.get_logger().info('gripper re-armed: waiting for a new command', throttle_duration_sec=10.0)
+                self.get_logger().info('Franka Hand ready: waiting for a new command', throttle_duration_sec=10.0)
                 return home_p, home_R
             # The gripper's state (armed once seen armed for 0.5 s, until it fires or is seen closed) decides, as for the voice.
             if self.present and ((self.grasp_on and self.gripper_state(now) != 'armed') or self.rearm_wait):  # 17/11: armed SURE, not only 'not seen closed'  # 143051 twin at 92 s: 15 frames read 'armed' (hand + tape under the D405), a momentary True must not open it
-                self.get_logger().info('gripper not armed' + (' (fired at the last grasp: re-arm it, or say follow / grasp)' if self.rearm_wait else '')
-                                       + ': the arm stays home', throttle_duration_sec=3.0)
+                self.get_logger().info('Franka Hand not ready: the arm stays home', throttle_duration_sec=3.0)
                 # An object held out to a closed gripper is said; an empty hand gets nothing (it may wait for a give).
                 if self.offered(now) and confirmed:
                     self.say_rearm()
@@ -765,7 +800,7 @@ class TargetMixin:
         if self.phase in ('DESCEND', 'PUSH', 'GRIP'):
             return self.grasp_goal(now)
         if self.phase == 'LIFT':
-            if self.gripper_open(now) is False and not self.last_fired:  # 12/11: the latch can let go on the way up too
+            if not getattr(self, 'gripper_active', False) and not self.last_fired and self.gripper_open(now) is False:
                 self.last_fired = True
                 self.get_logger().info('fired during the lift')
             if np.linalg.norm(self.p_t - self.lift_goal[0]) < 0.01:

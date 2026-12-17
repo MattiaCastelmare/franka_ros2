@@ -32,10 +32,10 @@ class VoiceRecognition(Node):
         size = str(par('model_size'))
         if size != 'small':
             raise ValueError('This node uses Moonshine Small Streaming; model_size must be small.')
-        root = Path(os.environ.get('FRANKA_VOICE_ENV', '/opt/voce'))
+        root = Path(os.environ.get('FRANKA_VOICE_ENV', '/ros2_ws/src/.fr3_assets/voice'))
         model_path = Path(str(par('model_path', str(root / 'models/moonshine-small-streaming'))))
         if not model_path.is_dir():
-            raise FileNotFoundError(f'Moonshine Small model missing: {model_path}; run scripts/setup_voice_small.sh')
+            raise FileNotFoundError(f'Moonshine Small model missing: {model_path}')
         self.model = Transcriber(model_path=str(model_path), model_arch=ModelArch.SMALL_STREAMING,
                                  options={'max_tokens_per_second': 6.5})
         self.pub = self.create_publisher(String, '/voice/transcription', 10)
@@ -115,10 +115,20 @@ class VoiceSpeaker(Node):
         # said at once. Any other sentence is made when asked, as before, and kept too
         import threading
         self.cache, self.tts_lock = {}, threading.Lock()
+        self.prepare_stop = threading.Event()
+        self.prepare_thread = None
         if self.pipeline is not None:
-            threading.Thread(target=self.prepare, daemon=True).start()
+            self.prepare_thread = threading.Thread(target=self.prepare, daemon=True)
+            self.prepare_thread.start()
         self.create_subscription(String, '/voice/say', self.on_say, 10, callback_group=MutuallyExclusiveCallbackGroup())
         self.get_logger().info('speaker ready' if self.pipeline is not None else 'speaker: text only')
+
+    def destroy_node(self):
+        # Wait for the current Kokoro inference before Python tears down the torch runtime.
+        self.prepare_stop.set()
+        if self.prepare_thread is not None:
+            self.prepare_thread.join()
+        return super().destroy_node()
 
     def known_sentences(self):
         import re
@@ -129,14 +139,14 @@ class VoiceSpeaker(Node):
             out += re.findall(r"self\.say\('([^'{}]+)'\)", open(vc.__file__).read())
         except Exception:  # noqa: BLE001
             out = []
-        return list(dict.fromkeys(['Ready.', 'No.', 'Yes?', 'Got it.', 'Released.', 'Rearm the gripper first.', 'I have nothing to give. Rearm the gripper first.', 'I have nothing to give.',
+        return list(dict.fromkeys(['Ready.', 'No.', 'Yes?', 'Got it.', 'Released.', 'The gripper is closed. Please wait.', 'I have nothing to give.',
                                       # 20/11: said by handover_manager while it looks for a grasp, and the grasp results
                                       "I'm looking for a safe way to grasp it.", "I can't find a safe grasp. Please move your hand a little.",
-                                      "I missed it. I'll try again.", 'I missed it. Rearm the gripper.', 'I lost it. Rearm the gripper.',
+                                      "I missed it. I'll try again.", 'I missed it.', 'I lost it.',
                                       "I can't see your hand.", 'Hold your hand out towards me.', "Thanks. I'll try again.", "I see your hand, but I can't see an object in it.",
                                       'I already have the object. Hold out your hand to take it.',
                                       # 1/12: the gripper's changes (utils/voice_parsing.py, GripperAnnouncer)
-                                      'I dropped it. Rearm the gripper.', 'Gripper ready.', 'Sorry, the gripper is still closed.',
+                                      'I dropped it.', 'Gripper ready.', 'Sorry, the gripper is still closed.',
                                       'You have something in your hand. Put it down first, then I will give you mine.',
                                       'Sorry, I have the object after all.'] + out))
 
@@ -151,6 +161,8 @@ class VoiceSpeaker(Node):
             pass
         t0, n = time.perf_counter(), 0
         for text in self.known_sentences():
+            if self.prepare_stop.is_set():
+                return
             try:
                 if text not in self.cache:
                     self.cache[text] = self.make_audio(text)

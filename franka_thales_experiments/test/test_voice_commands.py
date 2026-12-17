@@ -93,3 +93,36 @@ def test_grasp_labels():
         assert parse(t, require_wake=True, bare_commands=False)[0] == 'label_bad', t
     assert parse('Franka, do not grasp.', require_wake=True, bare_commands=False)[0] == 'grasp_off'
     assert parse('Franka, grasp.', require_wake=True, bare_commands=False)[0] == 'grasp'
+
+
+@pytest.mark.parametrize('command', ['follow', 'grasp', 'give', 'home', 'gesture'])
+def test_other_robot_never_starts_franka(command):
+    for awake in (False, True):
+        for require_wake in (False, True):
+            assert parse('Kuka, ' + command, awake=awake, require_wake=require_wake)[0] is None
+    assert parse('Kuka, stop')[0] == 'stop'
+
+
+def test_stop_cancels_the_grasp_waiting_for_feedback(monkeypatch):
+    from unittest.mock import Mock
+    rclpy = pytest.importorskip('rclpy')
+    from std_msgs.msg import String
+    from franka_thales_experiments.nodes.voice_commands import make_node
+
+    # No executor, no microphone, and no commands published on the ROS graph.
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    rclpy.init(args=[])
+    try:
+        node = make_node()
+        node.cmd_pub, node.say = Mock(), Mock()
+        node.on_world(String(data='{"gripper":"unknown"}'))
+        node.on_text(String(data='Franka, grasp'))
+        assert node.pending is not None
+        node.on_text(String(data='Stop'))
+        node.on_world(String(data='{"gripper":"armed"}'))
+        assert node.pending is None
+        assert [call.args[0].data for call in node.cmd_pub.publish.call_args_list] == ['stop']
+    finally:
+        if 'node' in locals():
+            node.destroy_node()
+        rclpy.try_shutdown()

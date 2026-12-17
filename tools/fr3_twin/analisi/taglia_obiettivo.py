@@ -5,25 +5,28 @@ clip into ~/Desktop/annotazioni/prese_oltre_5s_2026-12-12 for player_obiettivo.p
   python3 taglia_obiettivo.py RUN [RUN ...]"""
 import csv, json, os, sys
 import cv2
-RIS = os.path.expanduser('~/Desktop/franka_ros2/risultati')
+from obiettivo import R as RIS, hand_force_text, held_times, low_contact
 OUT = os.path.expanduser(os.environ.get('TAGLIA_OUT', '~/Desktop/annotazioni/prese_oltre_5s_2026-12-12'))
 ALL = os.environ.get('TAGLIA_TUTTE', '0') == '1'   # 12/12 evening: every hand-over (the best configuration shown whole)
 
 
 def why(r):
-    c = [p[0] for p in r['phases'] if p[1] == 'CLOSE']
-    t = (r.get('close_s') or 0.0) + ((c[-1] - c[0]) if c else 0.0)
+    _, t = held_times(r)
     w = []
     if not r['success']:
         w.append('fallita: ' + r['outcome'].split(' (')[0])
+    elif t is None:
+        w.append('tempo di sollevamento assente')
     elif t > 5.0:
-        w.append(f'tenuta in {t:.1f} s')
+        w.append(f'sollevamento a {t:.3f} s')
     if (r.get('bump_n') or 0) >= 30:
         w.append(f"spinta {r['bump_n']:.0f} N")
     if r.get('clearance_cm') is not None and r['clearance_cm'] < 0:
         w.append(f"pinza sulla mano ({r['clearance_cm']} cm)")
-    if (r.get('hand_force_max_n') or 0) > 10:
-        w.append(f"forza sulla mano {r['hand_force_max_n']:.0f} N")
+    if (r.get('hand_force_max_n') or 0) > 0:
+        w.append(f"forza sulla mano {hand_force_text(r['hand_force_max_n'])}")
+    if not w and not low_contact(r, t):
+        w.append('misure di contatto incomplete')
     return w, t
 
 
@@ -42,7 +45,7 @@ def main():
             if not w and not ALL:
                 continue
             if not w:
-                w = [f'tenuta in {t:.1f} s']
+                w = [f'sollevamento a {t:.3f} s']
             t0, t1 = r['sim_t0'] - 0.5, r['sim_t1'] + 2.0
             f0 = next((i for i, x in enumerate(times) if x >= t0), len(times))
             f1 = next((i for i, x in enumerate(times) if x > t1), len(times))
@@ -56,7 +59,7 @@ def main():
                 vw.write(fr)
             vw.release()
             clips.append({'id': name[:-5], 'clip': 'clips/' + name, 'run': run, 'n': r['n'], 'object': r['object'], 'success': r['success'],
-                          'outcome': ' | '.join(w), 'close_s': round(t, 1), 'offer': r.get('offer'), 'hand_side': r.get('hand_side'),
+                          'outcome': ' | '.join(w), 'close_s': r.get('close_s'), 'lift_s': t, 'offer': r.get('offer'), 'hand_side': r.get('hand_side'),
                           'bump_n': r.get('bump_n'), 'clearance_cm': r.get('clearance_cm'), 'hand_force_n': r.get('hand_force_max_n'),
                           'seconds': round(t1 - t0, 1)})
         cap.release()

@@ -178,7 +178,7 @@ class ReleaseMixin:
                 # After a MISSED grasp the re-arm is the go-ahead: the grasp goes on by itself.
                 self.await_cmd = False
                 self.say_pub.publish(String(data="Thanks. I'll try again."))
-                self.get_logger().info('gripper re-armed after a missed grasp: the grasp goes on')
+                self.get_logger().info('Franka Hand reopened after a missed grasp: trying again')
             elif getattr(self, 'gripper_active', False) and self.grasp_on and self.cmd_t > (getattr(self, 'grip_t', None) or 0.0):
                 # 11/12 (the user, on the videos: "the robot moves only when I take the hand back and offer again"): the Franka Hand opens by
                 # itself, and the 'grasp' came after the last closing: that IS the new command. It was thrown away when the fingers had
@@ -188,7 +188,7 @@ class ReleaseMixin:
             else:
                 # 18/11 (the user: "after the re-arm it waits for a new command"): the task of before does not start again by itself
                 self.await_cmd = True
-                self.get_logger().info('gripper seen armed again: waiting for a new command (follow / grasp / give)')
+                self.get_logger().info('Franka Hand ready: waiting for a new command (follow / grasp / give)')
 
     def armed_sure(self, now):
         """17/11 (robot run 174845: twice the follow started with the gripper closed on an unsure or single 'armed' reading): armed in every

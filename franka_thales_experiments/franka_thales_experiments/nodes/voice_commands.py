@@ -8,6 +8,8 @@ A command counts only after the wake words ("franka", "hey robot" and how the re
 utterance with "stop" is obeyed without them. Say "take it", not "start grasping": Moonshine hears "start" as "stop".
 Parsing in utils/voice_parsing.py, without ROS (test/test_voice_commands.py)."""
 
+import math
+
 from franka_thales_experiments.utils.params import yaml_params
 from franka_thales_experiments.utils.voice_parsing import (EVENTS, GUIDE, GUIDE_FIXED, PHASE_SAY, QUIET, SAY, gesture_command, parse,
                                                           pose_of, side_of, split_commands)
@@ -33,7 +35,7 @@ def make_node():
             # follow / grasp start from the 'home' pose (10 cm higher than 'handover': the D405 frames the hand from farther).
             self.follow_pose = str(par('follow_pose'))  # 12/11: the task a thumb up starts first (lab_grasp.sh: grasp)
             self.cmd_pub = self.create_publisher(String, '/handover/command', 10)
-            # pose_server: "go home / work / candle" through the pose action (joint trajectory controller). Off in the hand-over
+            # pose_server: "go home / ready" through the pose action (joint trajectory controller). Off in the hand-over
             # runs, where the arm belongs to handover_manager.
             self.use_poses = bool(par('pose_server'))
             self.pose_goal = None
@@ -49,23 +51,23 @@ def make_node():
                 self.MoveToPose = MoveToPose
                 self.pose_client = ActionClient(self, MoveToPose, '/pose_server/move_to_pose')
                 # One arm, two controllers: poses (and "say no" when not following) through pose_server and the trajectory
-                # controller, follow / grasp / give through handover_manager and the velocity controller; switching stops the other.
+                # controller, follow / grasp / give through handover_manager and the torque controller; switching stops the other.
                 from controller_manager_msgs.srv import SwitchController
                 from sensor_msgs.msg import JointState
                 self.SwitchController = SwitchController
-                self.switch_client = self.create_client(SwitchController, '/controller_manager/switch_controller')
+                self.switch_client = self.create_client(SwitchController, '/NS_1/controller_manager/switch_controller')
                 self.arm = 'poses'  # the lab start: the trajectory controller is the active one (checked below)
                 from controller_manager_msgs.srv import ListControllers
-                lister = self.create_client(ListControllers, '/controller_manager/list_controllers')
+                lister = self.create_client(ListControllers, '/NS_1/controller_manager/list_controllers')
 
                 def listed(future):
                     active = {c.name for c in (future.result().controller if future.result() else []) if c.state == 'active'}
-                    self.arm = 'follow' if 'joint_velocity_controller' in active else 'poses'
+                    self.arm = 'follow' if 'rt_torque_controller' in active else 'poses'
                     self.get_logger().info(f'active controller at start: {self.arm}')
                 if lister.wait_for_service(timeout_sec=2.0):
                     lister.call_async(ListControllers.Request()).add_done_callback(listed)
                 self.lister, self.ListControllers = lister, ListControllers
-                # With a follow / grasp / give / gesture task and no pose move, check every second that the velocity controller is
+                # With a follow / grasp / give / gesture task and no pose move, check every second that the torque controller is
                 # the active one.
                 self.create_timer(1.0, self.check_controller)
                 self.q, self.shake_queue, self.js_sub, self.JointState = None, [], None, JointState
@@ -106,18 +108,6 @@ def make_node():
             self.gesture_filter = GestureFilter(float(par('gesture_hold_s')))
             # 24/11 evening: the GESTURE mode (follow/gesture.py): a closed hand held this long ends it
             self.teleop, self.teleop_filter = False, GestureFilter(float(par('gesture_stop_hold_s')))
-            # gesture_controller_off: the fist ends the KUKA external control (robot_manager deactivate), the thumb up opens it
-            # again (3-5 s). At start the session is closed.
-            self.gesture_off = bool(par('gesture_controller_off'))
-            self.session = None  # True active, False closed, None unknown / busy
-            if self.gesture_off:
-                from lifecycle_msgs.msg import Transition
-                from lifecycle_msgs.srv import ChangeState, GetState
-                self.Transition, self.ChangeState = Transition, ChangeState
-                self.lc_change = self.create_client(ChangeState, '/robot_manager/change_state')
-                self.lc_get = self.create_client(GetState, '/robot_manager/get_state')
-                self.GetState = GetState
-                self.session_timer = self.create_timer(1.0, self.close_at_start)
             self.create_subscription(String, '/handover/gesture', self.on_gesture, 10)
             self.say_pub = self.create_publisher(String, '/voice/say', 10)
             self.create_subscription(String, '/voice/transcription', self.on_text, 10)
@@ -144,7 +134,7 @@ def make_node():
             self.create_subscription(_Bool, '/handover/gripper_open_seen',
                                      lambda m: self.fingers.append((self.now(), bool(m.data))) or self.fingers.__setitem__(
                                          slice(None), [f for f in self.fingers if self.now() - f[0] <= 1.0]), 10)
-            self.get_logger().info('voice commands ready: "hey robot, follow me | take it | stop grasping | give it to me | stop | '
+            self.get_logger().info('voice commands ready: "Franka, follow me | take it | stop grasping | give it to me | stop | '
                                    'continue | go home | what are you doing"')
 
         def now(self):
@@ -159,41 +149,6 @@ def make_node():
             if not hasattr(self, 'up_t'):
                 self.up_t = self.now()
             return self.now() - self.up_t > 10.0 and self.now() - getattr(self, 'd405_t', -1e9) > 3.0
-
-        def close_at_start(self):
-            """Once, when robot_manager answers: an active session is closed (the arm waits for the first thumb up)."""
-            if not self.lc_get.service_is_ready():
-                return
-            self.session_timer.cancel()
-
-            def got(future):
-                r = future.result()
-                active = r is not None and r.current_state.id == 3  # PRIMARY_STATE_ACTIVE
-                if active:
-                    self.set_session(False, 'start: external control closed, waiting for a THUMB UP')
-                else:
-                    self.session = False
-                    self.get_logger().info('start: external control not active, waiting for a THUMB UP')
-            self.lc_get.call_async(self.GetState.Request()).add_done_callback(got)
-
-        def set_session(self, on, why, then=None):
-            """robot_manager activate (on) / deactivate; then() after a successful activate."""
-            if not self.lc_change.service_is_ready():
-                self.get_logger().warn('robot_manager not reachable: external control unchanged')
-                return
-            req = self.ChangeState.Request()
-            req.transition.id = self.Transition.TRANSITION_ACTIVATE if on else self.Transition.TRANSITION_DEACTIVATE
-            self.session = None
-
-            def done(future):
-                ok = future.result() is not None and future.result().success
-                self.session = on if ok else (not on if on else None)
-                self.get_logger().info(f'{why}: external control {"ON" if on else "OFF"} {"ok" if ok else "FAILED"}')
-                if on and not ok:
-                    self.say('I cannot start: check the pendant.')
-                if ok and then is not None:
-                    then()
-            self.lc_change.call_async(req).add_done_callback(done)
 
         def guide_text(self, busy):
             """25/11: (what the robot is doing, what the operator can say now) for a refused command."""
@@ -227,11 +182,11 @@ def make_node():
             self.result_t, self.result_kind = self.now(), r
             if r == 'held':
                 self.say('Got it.')
-            elif r == 'lost':   # 24/11: fired and empty: the object is not in it, the gripper must be re-armed
-                self.say('I lost it. Rearm the gripper.')
+            elif r == 'lost':   # 24/11: fired and empty: the object is not in it, the gripper is empty
+                self.say('I lost it.')
             elif r == 'missed':
                 if how == 'fired':   # (literal calls: voice_speech prepares the sentences it finds as self.say('...'))
-                    self.say('I missed it. Rearm the gripper.')
+                    self.say('I missed it.')
                 else:   # 20/11: the gripper still armed: the follow node tries again by itself
                     self.say("I missed it. I'll try again.")
 
@@ -324,7 +279,7 @@ def make_node():
                 self.mode = 'grasp'
             if (self.busy_task is None and self.task_on and phase in ('CONFIRM', 'FOLLOW', 'DESCEND', 'PUSH', 'GRIP', 'LIFT', 'OFFER', 'PRESENT')
                     and self.mode in ('follow', 'grasp', 'give')):
-                self.busy_task = self.mode   # 18/11: a task started late (after the re-arm) is running from here
+                self.busy_task = self.mode   # 18/11: a task started late (once the hand is ready) is running from here
             if phase == 'STOP' and self.phase != 'STOP' and self.busy_task is not None:
                 self.get_logger().info(f'{self.busy_task} over (the arm stopped): every command available again')
                 self.busy_task = None
@@ -337,7 +292,7 @@ def make_node():
 
         def on_gesture(self, msg):
             labels = dict(f.split('=') for f in msg.data.split() if '=' in f)
-            # 24/11 evening: in the GESTURE mode a closed hand (a fist held ~0.4 s, either hand) ends it, as "kuka, stop"
+            # 24/11 evening: in the GESTURE mode a closed hand (a fist held ~0.4 s, either hand) ends it, as "Franka, stop"
             if getattr(self, 'teleop', False):
                 fist = 'fist' if 'fist' in labels.values() else None
                 if self.teleop_filter.update(fist, self.now()) == 'fist':
@@ -358,17 +313,9 @@ def make_node():
             if cmd == 'start':
                 # 12/11: with the object in the gripper (stopped before the give) the thumb up goes on with the give, not a new grasp
                 task = 'give' if self.has_object() else (self.mode if self.mode in ('follow', 'grasp') else 'grasp')
-                if self.gesture_off and self.session is not True:
-                    if self.session is None:
-                        self.get_logger().info('thumb up: external control busy, ignored')
-                        return
-                    self.set_session(True, 'thumb up', lambda task=task: self.handle_text(String(data=task)))
-                else:
-                    self.handle_text(String(data=task))
+                self.handle_text(String(data=f'Franka, {task}'))
             else:
                 self.handle_text(String(data='stop'))
-                if self.gesture_off and self.session is not False:
-                    self.set_session(False, 'fist')
 
         def on_text(self, msg):
             # 11/11: an error in one utterance must never kill the node: without it no "stop" is heard any more
@@ -388,6 +335,8 @@ def make_node():
             if intent is None:
                 return
             self.awake_t = -1e9
+            if intent in ('stop', 'grasp_off', 'home', 'pose', 'follow', 'grasp', 'give', 'gesture', 'inspect'):
+                self.pending = None  # A later state update must not replay a superseded command.
             if intent == 'wake':
                 self.awake_t = self.now()
                 self.say('Yes?')
@@ -487,7 +436,7 @@ def make_node():
                 self.unplug_timer = self.create_timer(self.gesture_unplug_s, go)
                 return
             if intent == 'inspect':
-                # 27/11: over the spot the index finger points at (follow/inspect.py), with the velocity controller as gesture
+                # 27/11: over the spot the index finger points at (follow/inspect.py), with the torque controller as gesture
                 if self.has_object() or self.busy_task in ('follow', 'grasp', 'give', 'gesture'):
                     self.handle_text(String(data='stop'))
                 self.busy_task = 'inspect'
@@ -499,7 +448,7 @@ def make_node():
                     self.switch('follow', lambda: None)
                 return
             if intent == 'gesture':
-                # Gesture mode: the tracker's hand model on, the command first, then the velocity controller (it starts where the arm is).
+                # Gesture mode: the tracker's hand model on, the command first, then the torque controller (it starts where the arm is).
                 if self.has_object() or self.busy_task in ('follow', 'grasp', 'give'):
                     self.handle_text(String(data='stop'))
                 self.teleop = True
@@ -527,7 +476,7 @@ def make_node():
                 self.get_logger().info(f'command: gestures {"on" if self.gestures else "off"}')
                 self.say('Gestures on. Thumb up starts, fist stops.' if self.gestures else 'Gestures off.')
                 return
-            if intent == 'status':  # 11/11 (the user: "kuka, mode" tells the mode)
+            if intent == 'status':  # 11/11 (the user: "Franka, mode" tells the mode)
                 self.say(self.mode_text())
                 return
             side = side_of(rest)
@@ -596,7 +545,7 @@ def make_node():
                 # Refused for the gripper (closed / empty): NOT sent, nothing starts by itself after the re-arm.
                 refusal = self.gripper_refusal(intent)
                 if refusal:
-                    self.get_logger().info(f'command: {intent} ("{rest}") refused: {refusal} (not sent; say it again after the re-arm)')
+                    self.get_logger().info(f'command: {intent} ("{rest}") refused: {refusal} (not sent; say it again once the hand is ready)')
                     self.say(refusal)
                     return
             if intent in ('follow', 'grasp', 'give'):
@@ -608,9 +557,9 @@ def make_node():
             if intent in ('follow', 'grasp', 'give') and self.use_poses and self.arm != 'follow':
                 self.cancel_pose()
                 self.mode = intent
-                # pose_server takes the arm to the start pose slowly first; then the command, then the velocity controller (so it
+                # pose_server takes the arm to the start pose slowly first; then the command, then the torque controller (so it
                 # never sees a target left elsewhere).
-                self.get_logger().info(f'command: {intent} ("{rest}"): {self.follow_pose} pose, then the velocity controller')
+                self.get_logger().info(f'command: {intent} ("{rest}"): {self.follow_pose} pose, then the torque controller')
 
                 def start(intent=intent):
                     self.cmd_pub.publish(String(data=intent))
@@ -665,13 +614,13 @@ def make_node():
             g, ev = w.get('gripper'), w.get('event', '')
             # a command waiting for the state: run as soon as it is known, or dropped (said why) after 5 s
             if self.pending is not None:
-                if g != 'unknown':
+                if self.now() - self.pending[1] > 5.0:
+                    self.pending = None
+                    self.say("I can't see the gripper.")
+                elif g in ('armed', 'closed_empty', 'closed_object'):
                     m, _ = self.pending
                     self.pending = None
                     self.handle_text(m)
-                elif self.now() - self.pending[1] > 5.0:
-                    self.pending = None
-                    self.say("I can't see the gripper.")
             # the events of the gripper (docs/STATE_MACHINE.md): said by announce_gripper once stable; here only the unknown warning
             if not ev.startswith('gripper:'):
                 return
@@ -698,12 +647,10 @@ def make_node():
             if st is None:  # no state from handover_manager: the fingers seen on the D405
                 recent = [f for t, f in self.fingers if self.now() - t <= 1.0]
                 st = 'closed' if len(recent) >= 5 and sum(recent) < 0.8 * len(recent) else None
-            # follow / grasp with the gripper closed: only "rearm the gripper first" (the follow waits for the re-arm as the grasp).
+            # The Franka Hand reopens automatically after a miss.
             if intent in ('grasp', 'follow') and st in ('empty', 'closed'):
-                return 'Rearm the gripper first.'
-            if intent == 'give' and st == 'empty':
-                return 'I have nothing to give. Rearm the gripper first.'
-            if intent == 'give' and st == 'armed':
+                return 'The gripper is closed. Please wait.'
+            if intent == 'give' and st in ('empty', 'armed'):
                 return 'I have nothing to give.'
             if intent == 'grasp' and st == 'holding':   # 20/11: the cameras see the object in the gripper
                 return 'I already have the object. Hold out your hand to take it.'
@@ -781,7 +728,7 @@ def make_node():
                 return   # only with the arm still: a moving arm has other distances
             now = self.now()
             self.cbf_t0 = self.cbf_t0 if self.cbf_t0 is not None else now
-            near = [(l.robot_link_name, float(l.distance)) for l in msg.links if l.valid and l.robot_link_name in self.cbf_links]
+            near = [(l.robot_link_name, float(l.distance)) for l in msg.links if l.valid and l.robot_link_name in self.cbf_links and math.isfinite(l.distance)]
             self.cbf_rows = [r for r in self.cbf_rows if now - r[0] <= 3.0] + [(now, min(near, key=lambda x: x[1]) if near else None)]
             if self.gesture_blocked is None and now - self.cbf_t0 >= 3.0:   # the first reading, for the log (no longer a block)
                 self.gesture_blocked = ''
@@ -789,15 +736,19 @@ def make_node():
                 self.get_logger().info('cbf check: ' + ('ok, ' if ok else 'not clear now (checked again when you ask the gesture): ') + why)
 
         def zone_clear(self):
-            """(clear, text): clear when under 30 % of the last 3 s of messages put link_4 / link_5 / tool0 under the margin."""
+            """Require fresh distances for the monitored FR3 links before accepting a gesture."""
+            if not self.cbf_rows or not 0.0 <= self.now() - self.cbf_rows[-1][0] <= 0.3:
+                return False, 'missing or stale obstacle distances'
             rows = [r for _, r in self.cbf_rows]
             if len(rows) < 10 or self.cbf_rows[-1][0] - self.cbf_rows[0][0] < 2.5:
                 return False, 'not enough obstacle distances yet'
             low = [r for r in rows if r is not None and r[1] < self.cbf_margin]
             valid = [r for r in rows if r is not None]
-            if len(low) >= 0.3 * len(rows):
+            if rows[-1] is None or len(valid) < 10:
+                return False, 'missing valid FR3 obstacle distances'
+            if len(low) >= 0.3 * len(valid):
                 worst = min(low, key=lambda x: x[1])
-                return False, f'{worst[0]} at {100 * worst[1]:.1f} cm from an obstacle ({len(low)} of {len(rows)} messages under {100 * self.cbf_margin:.0f} cm)'
+                return False, f'{worst[0]} at {100 * worst[1]:.1f} cm from an obstacle ({len(low)} of {len(valid)} messages under {100 * self.cbf_margin:.0f} cm)'
             nearest = min((r[1] for r in valid), default=float('nan'))
             return True, f'nearest obstacle {100 * nearest:.1f} cm from the forearm / wrist / gripper ({len(rows)} messages): gesture available'
 
@@ -824,23 +775,23 @@ def make_node():
 
             def listed(future):
                 active = {c.name for c in (future.result().controller if future.result() else []) if c.state == 'active'}
-                if 'joint_velocity_controller' not in active and 'joint_trajectory_controller' in active \
+                if 'rt_torque_controller' not in active and 'joint_trajectory_controller' in active \
                         and self.busy_task in ('follow', 'grasp', 'give', 'gesture', 'inspect') and self.pose_goal is None:
-                    self.get_logger().warn(f'{self.busy_task}: the trajectory controller is active, not the velocity one: switching')
+                    self.get_logger().warn(f'{self.busy_task}: the trajectory controller is active, not the torque one: switching')
                     self.arm = 'poses'
                     self.switch('follow', lambda: None)
             self.lister.call_async(self.ListControllers.Request()).add_done_callback(listed)
 
         def switch(self, to, then):
-            """to 'follow' (joint_velocity_controller) or 'poses' (joint_trajectory_controller), then then()."""
+            """to 'follow' (rt_torque_controller) or 'poses' (joint_trajectory_controller), then then()."""
             if not self.switch_client.service_is_ready():
                 self.get_logger().warn('controller_manager not reachable: no switch')
                 self.say('I cannot switch controller.')
                 return
-            on, off = (('joint_velocity_controller', 'joint_trajectory_controller') if to == 'follow'
-                       else ('joint_trajectory_controller', 'joint_velocity_controller'))
+            on, off = (('rt_torque_controller', 'joint_trajectory_controller') if to == 'follow'
+                       else ('joint_trajectory_controller', 'rt_torque_controller'))
             req = self.SwitchController.Request(activate_controllers=[on], deactivate_controllers=[off],
-                                                strictness=self.SwitchController.Request.BEST_EFFORT)
+                                                strictness=self.SwitchController.Request.STRICT)
 
             def done(future):
                 ok = future.result() is not None and future.result().ok
@@ -867,7 +818,7 @@ def make_node():
 
         def say_no(self, spoken=False):
             """The head shake: the wrist turns +shake_deg, -shake_deg and back. Following: handover_manager's own shake (only
-            from HOME or STOP, 22/11 also following or giving); else three joint goals of pose_server on joint 6."""
+            from HOME or STOP, 22/11 also following or giving); else three joint goals of pose_server on joint 7."""
             if not spoken:
                 self.say('No.')  # 11/11: the answer at once, also before the joints are known
             if not self.use_poses or self.arm == 'follow':
@@ -878,10 +829,9 @@ def make_node():
                 if self.js_sub is None:
                     self.js_sub = self.create_subscription(self.JointState, '/NS_1/joint_states', self.on_js, 1)
                 return
-            import math
             q0, a = list(self.q), math.radians(self.shake_deg)
             self.cancel_pose()
-            self.shake_queue = [(q0[:5] + [q0[5] + a], self.shake_s), (q0[:5] + [q0[5] - a], 2.0 * self.shake_s),
+            self.shake_queue = [(q0[:-1] + [q0[-1] + a], self.shake_s), (q0[:-1] + [q0[-1] - a], 2.0 * self.shake_s),
                                 (q0, self.shake_s)]
             self.get_logger().info('command: say no (wrist shake with pose_server)')
             self.q = None  # fresh joints next time

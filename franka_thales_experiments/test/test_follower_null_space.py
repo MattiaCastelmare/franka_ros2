@@ -63,3 +63,16 @@ def test_person_term_moves_the_elbow_away_from_a_hand_at_it():
     pin.framesForwardKinematics(m, d, x2)
     moved = d.oMf[m.getFrameId('fr3_link4')].translation
     assert np.linalg.norm(moved - hand) > np.linalg.norm(elbow - hand)   # the elbow goes away from the hand
+
+
+def test_ik_error_corresponds_to_the_returned_joints():
+    def fk_jac(q, jac=True):
+        pose = np.eye(4)
+        pose[:3, 3] = q[:3]
+        return pose, np.eye(6, 7) if jac else None
+
+    f = _fake(fk_jac=fk_jac, ik_iters=1, ik_sleep=0., ik_w=np.ones(6))
+    target = np.eye(4)
+    target[0, 3] = 0.045
+    q, error = RuckigFollower.ik(f, target, np.zeros(7))
+    assert np.isclose(error, np.linalg.norm(target[:3, 3] - fk_jac(q)[0][:3, 3]))

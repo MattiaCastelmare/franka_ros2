@@ -3,7 +3,7 @@
 <package format="3">
   <name>franka_thales_experiments</name>
   <version>0.1.0</version>
-  <description>Handover persona-robot sul Franka FR3 (stessa struttura di kuka_thales_experiments della repo kuka-thales).</description>
+  <description>Handover persona-robot sul Franka FR3 con Franka Hand.</description>
   <maintainer email="federico@example.invalid">Federico Urbini</maintainer>
   <license>Apache-2.0</license>
 
@@ -16,7 +16,13 @@
   <exec_depend>control_msgs</exec_depend>
   <exec_depend>controller_manager_msgs</exec_depend>
   <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>franka_msgs</exec_depend>
   <exec_depend>franka_thales_msgs</exec_depend>
+  <exec_depend>franka_bringup</exec_depend>
+  <exec_depend>franka_gripper</exec_depend>
+  <exec_depend>controller_manager</exec_depend>
+  <exec_depend>geometry_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
   <exec_depend>sensor_msgs</exec_depend>
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>tf2_ros</exec_depend>
@@ -26,15 +32,13 @@
   <exec_depend>python3-scipy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
 
-  <!-- handover (tesi Federico Urbini) and the iisy robot layer -->
+  <!-- handover (tesi Federico Urbini) and the FR3 robot layer -->
   <exec_depend>ament_index_python</exec_depend>
-  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>franka_experiments</exec_depend>
   <exec_depend>franka_description</exec_depend>
   <exec_depend>message_filters</exec_depend>
   <exec_depend>pinocchio</exec_depend>
-  <exec_depend>python3-scipy</exec_depend>
   <exec_depend>xacro</exec_depend>
-  <exec_depend>realsense2_camera</exec_depend>
   <exec_depend>rosbag2_py</exec_depend>
   <exec_depend>franka_rt_controllers</exec_depend>
   <test_depend>python3-pytest</test_depend>

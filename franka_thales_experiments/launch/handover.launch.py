@@ -1,15 +1,12 @@
-"""Human-to-robot handover on the Franka FR3 (Franka Hand, D405 on the hand). The KUKA's launch (kuka_thales_experiments,
-repo kuka-thales) with the same nodes, arguments and topics; what differs is the robot's (1/12/2026).
+"""Human-to-robot handover on the Franka FR3 (Franka Hand, D405 on the hand).
 
 stack:=perception  D455 + D405 -> hand_tracker (with its Kalman, hand-state and distance/observer stages);
                    object_in_hand (YOLO object in hand, D405 + its D455 part), grasp pose node (grasp_method rl: the FR3 RL grasp),
                    obstacle_distance (obstacle distances for the gesture). No gripper_state: the Franka Hand reports its own state
                    (handover_manager, follow/franka_hand.py).
 stack:=commander   handover_manager (state machine) -> /handover/tcp_target -> ruckig_follower -> joint ACCELERATIONS at 1 kHz on
-                   /NS_1/qddot_nom (the KUKA: joint velocities). The driver is started apart, as the KUKA's iisy.launch.py:
-                   franka_experiments torque_control_stack.launch.py motion_source:=none (Mattia's CBF filter, qddot_to_torque,
-                   rt_torque_controller at 1 kHz).
-stack:=all         both. Run through scripts/franka_voice.sh (lab, as the KUKA's lab_voice.sh); the twin: tools/fr3_twin.
+                   /NS_1/qddot_nom. The driver starts separately via fr3_robot.launch.py without the CBF filter.
+stack:=all         both. Lab launcher in scripts/franka_voice.sh and twin in tools/fr3_twin.
 sim_clock:=true    every node on /clock (a bag played slower than real time)."""
 
 import os
@@ -30,6 +27,8 @@ def as_bool(value) -> bool:
 _QDDOT_NOM_TOPIC = '/qddot_nom'
 _QDDOT_SAFE_TOPIC = '/qddot_safe'
 PERCEPTION_ENV = {'OPENBLAS_NUM_THREADS': '1'}
+if os.path.isdir('/ros2_ws/src/.fr3_assets/rtmlib/hub'):
+    PERCEPTION_ENV['TORCH_HOME'] = '/ros2_ws/src/.fr3_assets/rtmlib'
 SOLVER_ENV = {'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'}
 
 
@@ -81,8 +80,13 @@ def _launch_setup(context):
         actions.append(Node(package='franka_thales_experiments', executable='ruckig_follower', name='ruckig_follower', additional_env=SOLVER_ENV,
                             output='screen', parameters=[{'use_sim_time': sim_time, 'k_pos': 0.5}],
                             arguments=['--ros-args', *arg('follower_args').split()] if arg('follower_args').strip() else []))
+        manager = {'use_sim_time': sim_time, 'grasp_enabled': arg('behavior') == 'grasp'}
+        # The merged joint_states topic can repeat an old finger width if the gripper stops.
+        # The twin and bag replay use their recorded combined joint stream.
+        if not sim_time:
+            manager['hand_joint_states_topic'] = '/NS_1/franka_gripper/joint_states'
         actions.append(Node(package='franka_thales_experiments', executable='handover_manager', name='handover_manager', additional_env=SOLVER_ENV,
-                            output='screen', parameters=[{'use_sim_time': sim_time, 'grasp_enabled': arg('behavior') == 'grasp'}],
+                            output='screen', parameters=[manager],
                             # 9/12: also BRAIN_ARGS from the environment (config/grasp_lab_9dic.sh: the new-offer rule), as in the twin
                             arguments=(['--ros-args', *arg('exec_args').split(), *os.environ.get('BRAIN_ARGS', '').split()]
                                        if (arg('exec_args').strip() or os.environ.get('BRAIN_ARGS', '').strip()) else [])))

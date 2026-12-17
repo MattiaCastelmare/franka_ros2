@@ -36,6 +36,7 @@ robot:
     - fr3_link6
     - fr3_link7
     - fr3_link8
+    - fr3_hand
     - fr3_hand_tcp
 
   # The robot as capsules, each RIGID on one link (p0, p1 in that link's frame, m). On the FR3 the links sit on the line through the
@@ -61,7 +62,8 @@ meshes:
   tool_link: fr3_link8
   tool_points_per_shape: 1000
   tool_shapes:
-    - {name: d405, type: box, center: [0.06, 0.0, 0.03], size: [0.025, 0.044, 0.044]}
+    # Axis-aligned bounds of the 42 x 42 x 23 mm body transformed into fr3_link8.
+    - {name: d405, type: box, center: [0.0408, -0.0433, 0.0498], size: [0.0596, 0.0596, 0.0234]}
   files:
     fr3_link0: meshes/robot_arms/fr3/collision/link0.stl
     fr3_link1: meshes/robot_arms/fr3/collision/link1.stl

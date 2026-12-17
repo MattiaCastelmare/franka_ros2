@@ -83,26 +83,70 @@ if os.environ.get('GRASP_SIM_REAL_MASK'):
     REAL_MASK = [r for r in json.load(open(os.environ['GRASP_SIM_REAL_MASK'])) if not r.get('none')]
 
 
+def _nearest_pixels(mask, noise, count, outside=False):
+    """Match scipy EDT and the original full sort on the D405 grid."""
+    # The foreground and a one-pixel border suffice for the inside EDT.
+    # For additions, any pixel beyond the crop costs at least margin + 1
+    # (noise is nonnegative). Fall back if the cutoff reaches that bound.
+    x, y, w, h = cv2.boundingRect((~mask if outside else mask).view(np.uint8))
+    margin = 1 + (max(8, int(count / max(w + h, 1))) if outside else 0)
+    if w and h and max(mask.shape) <= 1024:
+        left, top = max(x - margin, 0), max(y - margin, 0)
+        region = np.s_[top:y + h + margin, left:x + w + margin]
+        part = mask[region]
+        if part.size < mask.size * .8:
+            selected = _pixel_order(part, noise[region], count, outside, margin)
+            if selected is not None:
+                rows, cols = np.divmod(selected, part.shape[1])
+                return (rows + top) * mask.shape[1] + cols + left
+    return _pixel_order(mask, noise, count, outside)
+
+
+def _pixel_order(mask, noise, count, outside, margin=None):
+    idx = np.flatnonzero(mask)
+    if count >= len(idx) and margin is not None and outside:
+        return None
+    if count >= len(idx):
+        return idx
+    if mask.all() or max(mask.shape) > 1024:
+        from scipy import ndimage
+        dist = ndimage.distance_transform_edt(mask).ravel()[idx]
+    else:
+        # Squared pixel distances are integers. Recover the double-precision
+        # square roots before adding noise, including at the frame boundary.
+        d = cv2.distanceTransform(mask.view(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+        pixels = d.ravel()[idx].astype(float)
+        dist = np.sqrt(np.rint(pixels * pixels))
+    jitter = noise.ravel()[idx]
+    score = dist * (1. + jitter) if outside else dist + jitter
+    order = np.argpartition(score, count - 1)
+    cutoff = score[order[count - 1]]
+    if margin is not None and outside and cutoff >= margin + 1:
+        return None
+    if np.count_nonzero(score == cutoff) > 1:
+        if margin is not None and outside:
+            return None
+        order = np.argsort(score)
+    return idx[order[:count]]
+
+
 def real_mask_2d(mask, rng):
-    """mono8 perfect mask -> the detector-like mask (uint8 0/255) or None (not found)."""
-    from scipy import ndimage
+    """Keep the original detector error distribution and RNG state."""
     r = REAL_MASK[int(rng.integers(len(REAL_MASK)))]
     if not r['found']:
         return None
     gt = mask > 0
     k = int(gt.sum())
-    din = ndimage.distance_transform_edt(gt) + rng.uniform(0, 1.5, gt.shape)
+    noise = rng.uniform(0, 1.5, gt.shape)
     out = gt.copy()
     n_drop = int(round((1.0 - r['recall']) * k))
     if n_drop > 0:
-        idx = np.flatnonzero(gt)
-        out.flat[idx[np.argsort(din.flat[idx])[:n_drop]]] = False
+        out.flat[_nearest_pixels(gt, noise, n_drop)] = False
     kept = int(out.sum())
     n_add = int(round(kept * (1.0 / max(r['precision'], 0.2) - 1.0)))
     if n_add > 0 and kept:
-        dout = ndimage.distance_transform_edt(~gt) * (1.0 + rng.uniform(0, 0.3, gt.shape))
-        idx = np.flatnonzero(~gt)
-        out.flat[idx[np.argsort(dout.flat[idx])[:n_add]]] = True
+        noise = rng.uniform(0, .3, gt.shape)
+        out.flat[_nearest_pixels(~gt, noise, n_add, outside=True)] = True
     return out.astype(np.uint8) * 255
 
 
@@ -112,6 +156,7 @@ SLIP_M = 0.03
 # pulls it R2H_PULL_M towards the body in R2H_PULL_S (min-jerk); in the last R2H_NOTAKE_N hand-overs the hand is held out but never takes
 # (the robot must not let go). Scored: given / dropped / released without a take / not released, time from the take to the opening,
 # the peak external force on the robot, how far the arm followed the pull.
+AUDIT_WITHDRAWAL = (os.environ.get('GRASP_SIM_STRICT_CONTACT') == '1' and os.environ.get('GRASP_SIM_LOCKSTEP') == '1')
 R2H = os.environ.get('GRASP_SIM_R2H', '0') == '1'
 R2H_REACT_S, R2H_PULL_M, R2H_PULL_S = 0.4, 0.10, 0.8
 R2H_NOTAKE_N, R2H_WAIT_S, R2H_GIVEN_S = 2, 15.0, 1.0   # the last R2H_NOTAKE_N hand-overs of a run: the hand never takes
@@ -137,17 +182,25 @@ def min_jerk(p0, p1, s):
     return p0 + (p1 - p0) * (10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5)
 
 
-def segment_distance(a0, a1, b0, b1):
-    """Distance between the segments a0-a1 and b0-b1 (closest points, Ericson, Real-Time Collision Detection 5.1.9)."""
+def pad_clearance(pads, bones, p, R):
+    """Minimum gap for all pad/bone pairs, using the clamped segment projections."""
+    a0, a1 = np.asarray(pads).transpose(1, 0, 2)[:, :, None, :]
+    b0, b1, radii = zip(*bones)
+    b0, b1 = np.asarray([b0, b1]) @ R.T + p
     d1, d2, r = a1 - a0, b1 - b0, a0 - b0
-    a, e, f, c, b = d1 @ d1, d2 @ d2, d2 @ r, d1 @ r, d1 @ d2
+
+    def dot(u, v):
+        return np.einsum('...i,...i->...', u, v)
+
+    a, e, f, c, b = dot(d1, d1), dot(d2, d2), dot(d2, r), dot(d1, r), dot(d1, d2)
     denom = a * e - b * b
-    s = float(np.clip((b * f - c * e) / denom, 0.0, 1.0)) if denom > 1e-12 else 0.0
-    t = (b * s + f) / e
-    if t < 0.0 or t > 1.0:
-        t = float(np.clip(t, 0.0, 1.0))
-        s = float(np.clip((t * b - c) / a, 0.0, 1.0))
-    return float(np.linalg.norm(a0 + s * d1 - b0 - t * d2))
+    s = np.divide(b * f - c * e, denom, out=np.zeros_like(denom), where=denom > 1e-12)
+    np.clip(s, 0., 1., out=s)
+    raw = np.divide(b * s + f, e, out=np.zeros_like(s), where=e > 0.)
+    t = np.clip(raw, 0., 1.)
+    s = np.where((t != raw) | (e == 0.), np.clip((t * b - c) / a, 0., 1.), s)
+    gaps = np.linalg.norm(a0 + s[..., None] * d1 - b0 - t[..., None] * d2, axis=-1)
+    return float(np.min(gaps - .010 - radii))
 
 
 SWAY_SPREAD = float(os.environ.get('GRASP_SIM_SWAY_SPREAD', '0'))  # log-normal spread of the sway std per trial (see sway_at)
@@ -170,8 +223,8 @@ class GraspSim(Node):
         self.rng = np.random.default_rng(self.seed)
         self.plan = [o for _ in range(trials) for o in objects]
         self.offer_pub = self.create_publisher(String, '/grasp_sim/offer', 10)
-        # 9/12/2026: the KUKA-like brain waits for a new command after every grasp ('gripper re-armed: waiting for a new command',
-        # as in the lab, where the operator says "Kuka, grasp" for each object). GRASP_SIM_CMD_EACH_OFFER=1: the person says
+        # 9/12/2026: the handover manager waits for a new command after each grasp (Franka Hand ready,
+        # as in the lab, where the operator says "Franka, grasp" for each object). GRASP_SIM_CMD_EACH_OFFER=1: the person says
         # 'grasp' (/handover/command) at every new offer, so the trials after the first are not left at HOME.
         self.cmd_pub = self.create_publisher(String, '/handover/command', 10)
         # 2/12: the world's choice of the hand (the left one mirrored): the perception follows it
@@ -291,6 +344,9 @@ class GraspSim(Node):
         if phase == 'PREGRASP' and 'start_s' not in self.trial and self.trial.get('arrive_t'):
             self.trial['start_s'] = round(t - self.trial['arrive_t'], 2)
         if phase == 'CLOSE':
+            # A retry cannot inherit the opening measured during a previous lift.
+            self.trial.pop('width_mm', None)
+            self.trial.pop('lift_s', None)
             self.trial['close_s'] = round(t - self.trial['give_t'], 2) if self.trial.get('give_t') else None
             tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
             if tcp is not None and obj is not None:
@@ -305,6 +361,8 @@ class GraspSim(Node):
                     self.trial['hand_obj'] = [np.round(obj[1].T @ (hand[0] - obj[0]), 4).tolist(),
                                               np.round(obj[1].T @ hand[1], 4).tolist()]
         if phase == 'HOLD':
+            if self.trial.get('give_t') is not None and self.trial.get('close_s') is not None:
+                self.trial['lift_s'] = round(t - self.trial['give_t'], 3)
             self.trial['width_mm'] = round(1000 * float(self.fingers.sum()), 1)
 
     def on_lock(self, msg):
@@ -765,6 +823,10 @@ class GraspSim(Node):
             return
 
         tr, elapsed = self.trial, t - self.state_t
+        if self.state == 'FINAL_AWAY' and elapsed >= COME_S + 0.1:
+            self.write_result()
+            self.summary()
+            raise SystemExit
         stuck = self.state == 'AWAY' and elapsed > STUCK_S and self.phase != 'HOME'
         if stuck and not tr.get('stuck'):  # the next object goes ahead: its grasps replace the stale one
             self.get_logger().error(f'executor still in {self.phase} {STUCK_S:.0f} s after the trial: next trial anyway')
@@ -772,6 +834,8 @@ class GraspSim(Node):
             self.arm_home_pub.publish(Empty())  # 10/11: arm jammed, put back at the start pose (trial marked 'stuck')
         if (self.state == 'AWAY' and elapsed >= AWAY_S and t - self.motion[0] >= self.motion[1]
                 and (self.phase == 'HOME' or stuck) and (self.arm_at_home(elapsed) or stuck)):
+            if AUDIT_WITHDRAWAL and self.results:
+                self.write_result()
             self.held = tr['object']
             if getattr(self, '_pending_offer', None) is not None:   # GRASP_SIM_OFFER_AT_TAKE: now the person switches hands
                 self.offer_pub.publish(self._pending_offer)
@@ -789,7 +853,7 @@ class GraspSim(Node):
             self.move(np.array(tr['give']), BACK_S)  # ~0.5 m/s: the observer's approach is >= 0.3 m/s
             self.set_state('COME')
         elif self.state == 'GIVE':
-            # 10/12/2026: the brain waits for a new command after the gripper is re-armed (lab: the operator says "Kuka, grasp" once it
+            # 10/12/2026: the brain waits for a new command after the gripper is re-armed (lab: the operator says "Franka, grasp" once it
             # is armed). The person's 'grasp' at the offer came 1-3 s BEFORE the re-arm of the previous grasp and was lost: half the
             # offers ended "no grasp in 25 s" (vis10, 9/12 val9b). With the robot at HOME in front of the offer, the person says it
             # again every CMD_REPEAT_S, as the operator does
@@ -847,12 +911,15 @@ class GraspSim(Node):
                     tr['letgo'], tr['letgo_at_lift'] = tcp_[1].T @ (obj_[0] - tcp_[0]), True
             if self.phase in ('OPEN', 'RETREAT', 'RETURN', 'HOME'):
                 tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
-                if tr.get('letgo') is None or tcp is None or obj is None:
+                if 'width_mm' not in tr:
+                    # Only HOLD supplies the width at lift. An aborted close has no such measurement.
+                    self.finish(False, 'grasp not confirmed before lift')
+                elif tr.get('letgo') is None or tcp is None or obj is None:
                     self.finish(False, 'no TF')
                 else:
                     slip = float(np.linalg.norm(tcp[1].T @ (obj[0] - tcp[0]) - tr['letgo']))
                     tr['slip_cm'] = round(100 * slip, 1)
-                    empty = tr.get('width_mm', 0.0) < 1000 * EMPTY_WIDTH_M
+                    empty = tr['width_mm'] < 1000 * EMPTY_WIDTH_M
                     if R2H and slip < SLIP_M and not empty:
                         self.r2h_start(t)
                     else:
@@ -908,8 +975,7 @@ class GraspSim(Node):
         if any(f is None for f in fingers):
             return
         pads = [(f[0] + f[1] @ [0.0, 0.0095, 0.005], f[0] + f[1] @ [0.0, 0.0095, 0.05]) for f in fingers]
-        d = min(segment_distance(a0, a1, p + R @ b0, p + R @ b1) - 0.010 - r
-                for a0, a1 in pads for b0, b1, r in bones)
+        d = pad_clearance(pads, bones, p, R)
         tr['clearance_cm'] = round(100 * d, 1) if tr['clearance_cm'] is None else min(tr['clearance_cm'], round(100 * d, 1))
 
     def on_reflex(self, msg):
@@ -929,13 +995,29 @@ class GraspSim(Node):
 
     def on_hand_force(self, msg):
         tr = getattr(self, 'trial', None)
+        # AWAY already has the next trial's scenario. Charge the measured
+        # withdrawal to the preceding offer, even after an unsuccessful close.
+        if AUDIT_WITHDRAWAL and self.state in ('AWAY', 'FINAL_AWAY') and self.results:
+            tr = self.results[-1]
+            if len(msg.data) >= 2:
+                tr['withdrawal_force_t'] = float(msg.data[1])
         if tr is not None and msg.data:
-            tr['hand_force_max_n'] = round(max(tr.get('hand_force_max_n', 0.0), float(msg.data[0])), 2)
-            k = 'hand_force_release_n' if self.state in ('LETGO', 'AWAY') or self.close else 'hand_force_take_n'   # 11/12: the rigid fingers opening against the closed gripper
-            tr[k] = round(max(tr.get(k, 0.0), float(msg.data[0])), 2)
+            # Preserve even sub-centinewton contacts. Round only for display.
+            tr['hand_force_max_n'] = max(tr.get('hand_force_max_n', 0.0), float(msg.data[0]))
+            k = 'hand_force_release_n' if self.state in ('LETGO', 'AWAY', 'FINAL_AWAY') or self.close else 'hand_force_take_n'   # 11/12: the rigid fingers opening against the closed gripper
+            tr[k] = max(tr.get(k, 0.0), float(msg.data[0]))
             if len(msg.data) > 3 and self.state in ('COME', 'GIVE', 'LETGO'):   # 11/12: the robot pushing the held object, gripper open (COME: a push on the way to the standoff was missed)
                 tr['bump_n'] = round(max(tr.get('bump_n', 0.0), float(msg.data[2])), 1)
                 tr['push_cm'] = round(max(tr.get('push_cm', 0.0), 100.0 * float(msg.data[3])), 1)
+
+    def write_result(self):
+        row = self.results[-1]
+        if AUDIT_WITHDRAWAL:
+            # The world publishes one peak per 10 ms of simulated time.
+            row['withdrawal_verified'] = row.get('withdrawal_force_t', -1.) >= self.now() - 0.05
+            self.get_logger().info(f"trial {row['n']} through withdrawal: hand peak {row.get('hand_force_max_n')} N")
+        with open(os.path.join(self.out_dir, 'trials.jsonl'), 'a', encoding='utf-8') as file:
+            file.write(json.dumps(row) + '\n')
 
     def finish(self, success, why):
         tr = self.trial
@@ -949,11 +1031,16 @@ class GraspSim(Node):
         row = {k: v for k, v in tr.items() if k not in ('far', 'R', 't0', 'give_t', 'arrive_t', 'letgo', 'place', 'drop')}
         row['sim_t0'], row['sim_t1'] = round(float(tr['t0']), 3), round(float(self.now()), 3)   # 11/12: to cut the trial from GRASP_SIM_VIDEO
         self.results.append(row)
-        with open(os.path.join(self.out_dir, 'trials.jsonl'), 'a', encoding='utf-8') as file:
-            file.write(json.dumps(row) + '\n')
+        if not AUDIT_WITHDRAWAL:
+            self.write_result()
         self.held = ''
         if len(self.results) == len(self.plan):
             self.move(tr['far'], COME_S)
+            if AUDIT_WITHDRAWAL:
+                if self.cmd_pub is not None and FORCE_HOME_S > 0.0:
+                    self.cmd_pub.publish(String(data='home'))
+                self.set_state('FINAL_AWAY')
+                return
             self.summary()
             raise SystemExit
         # 10/12/2026 (the user: "after each grasp back to the initial pose", "put it back home by force"): the operator's 'home' (the
@@ -1154,6 +1241,8 @@ class GraspSim(Node):
 
 
 def main():
+    if REAL_MASK:
+        cv2.setNumThreads(1)  # Keep the EDT on one core alongside the lockstep workers.
     rclpy.init()
     node = GraspSim()
     try:

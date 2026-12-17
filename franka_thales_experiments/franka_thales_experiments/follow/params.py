@@ -322,6 +322,7 @@ class ParamsMixin:
         self.inspect_scan_r, self.inspect_scan_circle_s = float(par('inspect_scan_r_m')), float(par('inspect_scan_circle_s'))   # the gripper never under this in inspect (the obstacle limit still on)   # 27/11: an axis under this x the largest stays still (0 off)
         self.min_radius = float(par('min_tcp_radius_m'))
         self.view_m = float(par('view_m'))                 # TCP over the palm while no D405 grasp
+        self.grasp_view_back = float(par('grasp_view_back_m'))
         self.pregrasp_m = float(par('pregrasp_m'))          # TCP back from the D405 grasp along its approach
         self.rise_m = float(par('approach_rise_m'))         # extra height while far from the goal (8/11: 0, the arc made the 'waves' of the user's notes; a direct path is the predictable one)
         self.look_tilt = np.radians(float(par('look_tilt_deg')))
@@ -335,6 +336,8 @@ class ParamsMixin:
         self.confirm_above = float(par('confirm_above_m'))
         # 11/12 (the user: "it bumped the object at the start"): see targets.up_and_over
         self.over_object, self.over_radius = float(par('over_object_m')), float(par('over_radius_m'))
+        self.turn_clearance = bool(par('grasp_turn_clearance'))
+        self.camera_3d = bool(par('grasp_camera_3d'))
         self.obj_box = None   # (time, centre, size of the object's box along the base axes) from the D455
         self.confirm_fraction = float(par('confirm_fraction'))
         self.confirm_far_fraction, self.confirm_far_hits = float(par('confirm_far_fraction')), int(par('confirm_far_hits'))  # 16/11, see targets.py  # CONFIRM goes this far towards the view pose

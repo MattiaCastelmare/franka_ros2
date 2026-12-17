@@ -92,6 +92,9 @@ class GraspCommit:
             was = self.R is not None
             same = was and heading_err(self.R, med[1]) <= self.agree
             self.R, self.rel, self.t = (align_flip(self.R, med[1]) if same else med[1].copy()), np.mean([x[2] for x in group], axis=0), t
+            # Absolute pad samples belong to one heading. Mixing the old pad with
+            # the new rotation can put the fingers several centimetres off target.
+            self.pads = []
             self.t_commit = self.t_commit if same else t
             self.keep_t = t
             self.buf = []

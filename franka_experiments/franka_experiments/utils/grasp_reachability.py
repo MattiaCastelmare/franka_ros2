@@ -37,10 +37,13 @@ class GraspReachability:
             q[self.q_ids] = np.clip(q[self.q_ids] + step, lo, hi)
         return None
 
-    def factors(self, q, positions, rotations):
+    def tcp_rotation(self, q):
         pin.forwardKinematics(self.model, self.data, q)
         pin.updateFramePlacement(self.model, self.data, self.frame_id)
-        reference = self.data.oMf[self.frame_id].rotation.copy()
+        return self.data.oMf[self.frame_id].rotation.copy()
+
+    def factors(self, q, positions, rotations):
+        reference = self.tcp_rotation(q)
         factors = np.full(len(positions), 0.2)
         for i, (p, r) in enumerate(zip(positions, rotations)):
             r = closest_gripper_rotation(r, reference)

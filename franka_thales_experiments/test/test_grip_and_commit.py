@@ -69,3 +69,16 @@ def test_switch_does_not_stall_the_control_loop():
         gc.add(t, palm + [0.0, 0.0, 0.1] + rng.normal(0, 0.004, 3), R, palm)
         worst, t = max(worst, time.perf_counter() - t0), t + 1 / 55
     assert worst < 0.02, f'GraspCommit.add took {1e3 * worst:.0f} ms'
+
+
+def test_switch_cannot_reuse_old_absolute_pad():
+    gc = GraspCommit(n_commit=2, n_switch=2, abs_pad=True)
+    old, new = np.array([0.45, 0.1, 0.5]), np.array([0.5, 0.1, 0.5])
+    palm = np.array([0.5, 0.1, 0.42])
+    turn = Rotation.from_euler('z', 60, degrees=True).as_matrix()
+    for i in range(6):
+        gc.add(i * 0.02, old, np.eye(3), palm)
+    assert gc.add(0.13, new, turn, palm) is None
+    assert gc.add(0.15, new, turn, palm) == 'switch'
+    p, R = gc.current(0.15, palm)
+    assert np.allclose(p, new) and np.allclose(R, turn)

@@ -143,3 +143,14 @@ def test_fr3_low_paths_are_refused():
     low[1] += 1.0                                  # shoulder forward: the flange goes down
     assert s._fk(low)[2, 3] < 0.30
     assert not s.path_is_high(home, low)
+
+
+def test_fr3_only_spawns_the_hand_adapter_with_real_gripper_actions():
+    from launch import LaunchContext
+    module = _fr3_launch('fr3_robot.launch.py')
+    ctx = LaunchContext()
+    ctx.launch_configurations.update(arm_id='fr3', robot_ip='127.0.0.1', namespace='NS_1',
+                                     controller='velocity', control_delay_s='4')
+    for fake, gripper, count in [('true', 'true', 1), ('false', 'false', 1), ('false', 'true', 2)]:
+        ctx.launch_configurations.update(use_fake_hardware=fake, load_gripper=gripper)
+        assert len(module._setup(ctx)[-1].actions) == count

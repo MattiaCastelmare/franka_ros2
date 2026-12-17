@@ -334,7 +334,10 @@ class RuckigFollower(Node):
                 F, J = self.fk_jac(q)
                 Jp = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.eye(6))
                 q = np.clip(q + (np.eye(N) - Jp @ J) @ self.null_gradient(q, q0), self.lo, self.hi)
-        return q, float(np.linalg.norm(err[:3]))
+        # Compare the previous goal with the actual candidate, including the
+        # last IK iteration and any null-space or joint-limit correction.
+        final, _ = self.fk_jac(q, jac=False)
+        return q, float(np.linalg.norm(T[:3, 3] - final[:3, 3]))
 
     def null_gradient(self, q, q0):
         g = self.k_null * (self.q_rest - q)

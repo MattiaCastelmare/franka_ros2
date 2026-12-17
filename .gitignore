@@ -44,3 +44,6 @@ experiment_logs/
 risultati/
 .voice_out/
 .voice_player.pid
+
+# Local FR3 perception and speech runtimes, including model weights
+.fr3_assets/

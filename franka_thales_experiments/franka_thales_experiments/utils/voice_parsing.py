@@ -2,35 +2,34 @@
 (used by nodes/voice_commands.py; tested in test/test_voice_commands.py)."""
 import re
 
-# Wake-word spellings: "franka" and "hey robot" as the recognisers write them (1/12/2026, the FR3: the KUKA's list was "kuka" and
-# its mishearings; "robot" and its mishearings stay the same).
+# Wake-word spellings for "Franka" and "hey robot".
 NAME = (r'(?:robot|robots|robo|robert|roberts|rabbit|rabbits|robott|robbot|arab|arob|arobot'
         r'|franka|frankа|franca|franco|frank|franks|frankie|franky|franck|francka|frunka|fronka|branka|blanka|planka|franca\'s)')
-# "hey robot" anywhere, or the name alone within the first three words ("Okay so Kooka grasp").
+# "hey robot" anywhere, or the name alone within the first three words ("Okay so Franka grasp").
 WAKE = r'(?:\b(?:hey|hay|hi|hello|ok|okay|ehi|eh|hei)\s+' + NAME + r'\b|^(?:\w+\s+){0,2}' + NAME + r'\b)'
 INTENTS = [  # the first that matches
     # The user's verdict on the LAST grasp ("no grasp" / "bad grasp" / "good grasp"), over the robot's own; checked before
     # every other intent, it moves nothing.
     ('label_bad', r'\b(no|bad|wrong|failed|missed) (grasp|grasped|grab|grabbed|take|taken)\b|\bgrasp (failed|wrong|bad|no)\b|\bnot (taken|held)\b'),
     ('label_good', r'\b(good|nice|great|correct|yes) (grasp|grasped|grab|take|taken)\b|\bgrasp (ok|okay|good|yes)\b|\b(it s|its) (taken|held)\b'),
-    # "kuka, gestures" / "gestures off": the thumb-up / fist start-stop commands (and the tracker's hand model). Off at start.
+    # "Franka, gestures" / "gestures off": the thumb-up / fist start-stop commands (and the tracker's hand model). Off at start.
     ('gestures_off', r'\b(no|without|disable|turn off|switch off) (the )?(gesture|gestures|jester|jesters)\b|\b(gesture|gestures) (off|out)\b'),
-    # "kuka, gesture" = GESTURE mode (follow/gesture.py); the thumb-up / fist commands via "thumb gestures" / "gestures on".
+    # "Franka, gesture" = GESTURE mode (follow/gesture.py); the thumb-up / fist commands via "thumb gestures" / "gestures on".
     ('gestures_on', r'\b(thumb|thumbs) (gesture|gestures|up)\b|\b(gesture|gestures) on\b'),
     ('gesture', r'\b(gesture|gestures|gesture mode|jester|jesters|gestured)\b'),
-    # 27/11 "kuka, inspect there" = over the spot the index finger points at (follow/inspect.py)
+    # 27/11 "Franka, inspect there" = over the spot the index finger points at (follow/inspect.py)
     ('inspect', r'\b(inspect|inspects|inspected|inspection|inspector)\b'),
     ('status', r'\b(what are you doing|what is your (state|status)|status|state|mode|modality|what mode|which mode)\b'),  # 11/11: "franka, mode"
     ('no', r'\b((say|said|says|see|sea|so|si|set) ?(no|now|know)|sino|seno|saino|shake (your )?head|shake)\b'),  # 11/11 lab: "Who can see no?", "Kuga Sino"  # 11/11: the head shake of an offer out of reach
-    ('pose', r'\b(work|candle|handover|hand over|handle|kendo|candles|kindle)\b'),  # "Kooka book handle" = go candle (11/11)
-     # Named poses (pose_server); a "come" ending the utterance is home.
+    ('pose', r'\b(ready|handover|hand over)\b'),
+    # Moonshine may transcribe "home" as "come" at the end of the utterance.
     ('home', r'\b(go home|go back|come back|home|rest|park)\b|\bcome\W*$'),
     ('grasp_off', r"\b(stop|do not|don t|dont|no more|not)\b.*\b(grasp|grasping|grab|grabbing|take|taking|pick|picking)\b"),
     ('stop', r"\b(stop|halt|freeze|wait|stay|pause|do not move|don t move|dont move|enough)\b"),
     ('resume', r'\b(continue|resume|go on|carry on)\b'),  # 11/11 lab: not "again" ("Again, turn the signal." started the follow)
     ('give', r'\b(give|hand it|pass it|pass me|hand me|return it|bring it|let go|release)\b'),
     ('grasp', r'\b(grasp|grasping|grasped|grasps|gras|grass|gasp|ras|rasp|giraffe|giraffes|graph|brass|blast|flask|glass|crass|grab|crisp|rasp|girasp|take|pick|hand ?over|get it|get this|hold this)\b'),  # 20/11: no 'catch' ('catch you later' = grasp)  # 11/11 lab: Moonshine's grasp
-    ('follow', r'\b(follow|following|followed|follows|track|furlough|folo|follo|falo|fallo|holo|hollow|fondo)\b'),  # 13/11: not "come" (it was "home")  # 12/11 lab: "Kooka, Furlough.", "Kuka folo", "Coca holo"
+    ('follow', r'\b(follow|following|followed|follows|track|furlough|folo|follo|falo|fallo|holo|hollow|fondo)\b'),  # 13/11: not "come" (it was "home")
     ('hand', r'\b(left|last|right)\b|\b(any|either|both|nearest|closest) hands?\b'),
 ]
 SAY = {'follow': 'Following your hand.', 'grasp': 'Okay, I will take it.', 'grasp_off': 'Okay, I will not take it.',
@@ -46,7 +45,7 @@ EVENTS = {'SHAKE': 'Please come closer.',  # spoken when the phase starts (11/11
 # What can be said while a task runs, said after the phase sentence (both prepared by voice_speech).
 GUIDE = {'follow': 'Say stop, or grasp.', 'grasp_object': 'Say stop, or give me.', 'other': 'Only stop now.', 'no': 'Say stop first, then no.'}
 GUIDE_FIXED = ['I am moving. Wait, or say stop.', 'Gesture mode. Close your hand, or say stop.']
-QUIET = set()  # 11/11 lab: everything said to kuka gets an answer; only the '... reached.' stay silent without the param chatty
+QUIET = set()  # 11/11 lab: everything said to Franka gets an answer; only the '... reached.' stay silent without the param chatty
 
 
 STOP_SOUND = r'(stop|stopp|stock|stuck|stob|stap|stup|halt|freeze)'
@@ -55,7 +54,7 @@ FILLER = {'ok', 'okay', 'please', 'now', 'so', 'and', 'um', 'uh', 'a', 'the', 't
 
 def normalise(text):
     t = re.sub(r'\s+', ' ', re.sub(r"[^a-z0-9 ]", ' ', text.lower().replace("'", ' '))).strip()
-    return re.sub(r'(?<=[a-z])stop\b', ' stop', t)  # 11/11 lab: "kuka stop" written as "Mukastop": stop is the safe side
+    return re.sub(r'(?<=[a-z])stop\b', ' stop', t)
 
 
 def side_of(text):
@@ -67,10 +66,9 @@ def side_of(text):
 
 
 def pose_of(text):
-    """The named pose in "go home | go work | go candle | go handover" (config/poses.yaml), or None."""
-    m = re.search(r'\b(home|work|candle|handover|hand over|handle|kendo|candles|kindle)\b', text)  # "Hook up and go, Kendo."
-    return None if m is None else {'hand over': 'handover', 'handle': 'candle', 'kendo': 'candle', 'candles': 'candle',
-                                   'kindle': 'candle'}.get(m.group(1), m.group(1))
+    """The named pose in "go home | go ready | go handover" (config/poses.yaml), or None."""
+    m = re.search(r'\b(home|ready|handover|hand over)\b', text)  # "Hook up and go, Kendo."
+    return None if m is None else {'hand over': 'handover'}.get(m.group(1), m.group(1))
 
 
 def gesture_command(event, task_on):
@@ -92,7 +90,7 @@ def intent_of(text):
 
 
 def split_commands(text, stop_without_wake=True, require_wake=True, bare_commands=True):
-    """22/11 (the user, 171304 at 445 s: "Kuka, stop. Kuka, release." did the stop only): an utterance with the name more than once is
+    """22/11 (the user, 171304 at 445 s: "Franka, stop. Franka, release." did the stop only): an utterance with the name more than once is
     split at each name, the commands done in order. Only when EVERY piece is a command on its own (no wake alone, nothing not
     understood): talk with a name-like word in it ("look at the robot") stays one utterance."""
     ms = list(re.finditer(r'\b' + NAME + r'\b', text, re.IGNORECASE))
@@ -111,8 +109,8 @@ def parse(text, awake=False, stop_without_wake=True, require_wake=True, bare_com
     t = normalise(text)
     # A stop anywhere in an utterance stops, wake words or not (the safe side).
     t = re.sub(r'^sup$', 'stop', t)  # 11/11 lab test: a lone "stop" came out as "Sup"
-    # 17/11 calibration: "Kukaseno" (kuka, say no) came as one word: the name glued to the command is split
-    t = re.sub(r'\b(franka|franca|frank|franco)(seno|sino|saino|follow|grasp|gras|go|home|work|candle)', r'\1 \2', t)
+    # Split the wake word from a command when transcribed as one word.
+    t = re.sub(r'\b(franka|franca|frank|franco)(seno|sino|saino|follow|grasp|gras|go|home|ready)', r'\1 \2', t)
     # Anything that sounds like stop, also glued to another word, stops: a false stop costs nothing, a missed one can hurt.
     if stop_without_wake and re.search(STOP_SOUND, t) and not re.search(dict(INTENTS)['grasp_off'], t):
         return 'stop', t
@@ -120,6 +118,9 @@ def parse(text, awake=False, stop_without_wake=True, require_wake=True, bare_com
     core_ = [w for w in t.split() if w not in FILLER]
     if stop_without_wake and core_ and core_[-1] in ('top', 'tops') and len(core_) <= 3:
         return 'stop', t
+    # A command addressed to another arm must not become a bare command, even in the wake window.
+    if re.search(r'\b(?:kuka|kooka|kuga)\b', t):
+        return None, t
     # A short utterance (<= 5 words) starting with "say no" is the head shake without the name too.
     if re.match(r'^(say|said|says) (no|know)\b', t) and len(t.split()) <= 5:
         return 'no', t
@@ -131,7 +132,7 @@ def parse(text, awake=False, stop_without_wake=True, require_wake=True, bare_com
         return intent_of(t), t
     if m is not None:
         rest = t[m.end():].strip()
-        # The name with only filler words ("Kuka, go.") opens the wake window, as the name alone.
+        # The name with only filler words ("Franka, go.") opens the wake window, as the name alone.
         if not rest or set(rest.split()) <= {'go', 'please', 'now', 'ok', 'okay', 'so', 'and', 'the', 'to', 'uh', 'um', 'eh'}:
             return 'wake', ''
         return intent_of(rest) or 'unknown', rest
@@ -218,11 +219,11 @@ class GripperAnnouncer:
         if old == 'closed_object' and gripper == 'closed_empty':
             if (left_t is not None and left_t - self.give_t <= self.give_s) or verdict_said:
                 return None                   # taken by the person (the give says it), or the grasp verdict said it
-            return 'I dropped it. Rearm the gripper.'
+            return 'I dropped it.'
         if gripper == 'armed' and old != 'armed':
             self.ready_t = now
             return 'Gripper ready.'
-        if old == 'armed' and gripper.startswith('closed') and now - self.ready_t <= self.ready_fix_s:
+        if not verdict_said and old == 'armed' and gripper.startswith('closed') and now - self.ready_t <= self.ready_fix_s:
             return 'Sorry, the gripper is still closed.'   # the 'ready' just said was wrong (no grasp ran: it never fired)
         # A closed passive gripper cannot take an object without firing: empty -> object is the estimator's mistake (1/12 lab: the
         # hand rearming the fingers, 3 s after a give), except as the correction of a 'lost' / 'missed' verdict.

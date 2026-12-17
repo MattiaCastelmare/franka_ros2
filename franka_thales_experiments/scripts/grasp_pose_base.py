@@ -180,13 +180,70 @@ def collisions(points, t, R, widths, depths, heights, finger_w=0.01, finger_l=0.
     return hits / (volume / voxel ** 3 + 1e-6) > thresh
 
 
-# 10/12/2026 (the user: "neither the robot nor the camera may hit the hand or the object"): the D405 with its mount as a box in the
-# grasp frame (x approach from the tips at x = depth, y closing, z = -Franka x): the camera body 42 x 42 x 23 mm with its optical
-# origin at Franka TCP (-0.059, -0.009, -0.030) (d405_extrinsics on fr3_link8, checked on the twin's model), the mount plate behind it
-# up to the flange (+4.5 cm); + CAM_MARGIN. Side +1 = as published, -1 = the heading turned 180 deg (the fingers are symmetric)
-CAM_BOX_X = (-0.0415 - 0.0115 - 0.045, -0.0415 + 0.0115)     # along the approach, from the tips
-CAM_BOX_Y = (-0.009 - 0.022, -0.009 + 0.022)
-CAM_BOX_Z = (0.059 - 0.025, 0.059 + 0.021)
+def closing_clear(tips, axes, raw, t, wrist_radius, gap):
+    """Check the swept volume of both fingers, including the space between them."""
+    from franka_experiments.utils.grasp_rules import boxes
+    if raw is None or not abs(t - raw[0]) <= 0.15 or not np.isfinite(raw[1][0]).all():
+        return np.zeros(len(tips), dtype=bool)
+    kp = raw[1][np.isfinite(raw[1]).all(1)]
+    if len(kp) < 8:
+        return np.zeros(len(tips), dtype=bool)
+    radii = np.full(len(kp), BONE_R)
+    radii[0] = max(wrist_radius, BONE_R)
+    # Landmarks alone leave the middle of the palm empty. Sample the
+    # metacarpals between the wrist and the four knuckles as well.
+    knuckles = raw[1][[5, 9, 13, 17]]
+    knuckles = knuckles[np.isfinite(knuckles).all(1)]
+    if len(knuckles) < 2:
+        return np.zeros(len(tips), dtype=bool)
+    palm = kp[0] + np.arange(0.2, 1., 0.2)[:, None, None] * (knuckles - kp[0])
+    kp = np.vstack((kp, palm.reshape(-1, 3)))
+    radii = np.r_[radii, np.full(palm.size // 3, 0.012)]
+    center, half = boxes(0.08)[1]
+    # GraspNet axes are TCP z, y, -x. A full close sweeps the entire width.
+    points = np.matmul(kp[None] - tips[:, None], axes)
+    delta = np.abs(points - [center[2], 0., 0.]) - [half[2], center[1] + half[1], half[0]]
+    distance = np.linalg.norm(np.maximum(delta, 0.), axis=2)
+    return (distance >= radii + gap).all(axis=1)
+
+
+def palm_side_ok(approaches, normal, max_angle, top_deg):
+    """The same approach constraint for geometric selection and final publication."""
+    side = approaches @ -normal > np.cos(max_angle)
+    if top_deg > 0.0 and normal[2] / max(np.linalg.norm(normal), 1e-9) > -0.5:
+        # A vertical approach to a cup handle need not align with the palm.
+        side |= approaches[:, 2] < -np.cos(np.radians(top_deg))
+    return side
+
+
+# D405 body and bracket in the TCP frame, consistent with grasp_sim/mujoco_world.py.
+# The FR3 hand rotates -45 degrees about link8 z and the TCP is 103.4 mm below the flange.
+def d405_bounds(rotation, translation):
+    to_hand = Rotation.from_euler('z', 45, degrees=True).as_matrix()
+    optical = to_hand @ translation - np.array([0., 0., 0.1034])
+    axes = to_hand @ rotation
+    centre = optical + axes @ np.array([0.009, 0., -0.0115])
+    half = np.abs(axes) @ np.array([0.021, 0.021, 0.0115])
+    # Include the plate from the flange to the shelf, inset 25 mm from the lens.
+    radius = np.linalg.norm(optical[:2])
+    if not np.all(np.isfinite(centre)) or radius < 1e-6:
+        raise ValueError('Invalid FR3 D405 mount calibration')
+    radial = optical[:2] / radius
+    plate = optical[:2] - 0.025 * radial
+    span = 0.004 * np.abs(radial) + 0.022 * np.abs(radial[::-1])
+    lo = np.minimum(centre - half, np.r_[plate - span, -0.1034])
+    hi = np.maximum(centre + half, np.r_[plate + span, optical[2]])
+    return lo, hi
+
+
+def camera_collision(x, y, z, bounds):
+    lo, hi = bounds
+    m = CAM_MARGIN
+    inside = ((x > lo[0] - m) & (x < hi[0] + m) & (y > lo[1] - m) & (y < hi[1] + m)
+              & (z > lo[2] - m) & (z < hi[2] + m))
+    return inside.sum(1) >= CAM_MIN_PTS
+
+
 CAM_MARGIN = float(os.environ.get('GRASP_CAM_MARGIN_M', '0.008'))
 CAM_MIN_PTS = 2
 MIN_DEPTH = float(os.environ.get('GRASP_MIN_DEPTH_M', '-0.01'))   # 10/12: a grasp made shallower: its depth (RL: 0.02 = the TCP the evaluator chose) at least this (-0.01: the TCP at most 3 cm back)
@@ -211,15 +268,10 @@ def hand_body_hits(points, t, R, depths):
     return inside.sum(1) >= CAM_MIN_PTS
 
 
-def camera_hits(points, t, R, depths, side=1.0):
-    """True where the cloud (1 cm voxels) is inside the D405 + mount box of each grasp (side: the heading's two flips)."""
+def camera_hits(points, t, R, depths, side, bounds):
+    """GraspNet axes are TCP z, y, -x. A wrist flip reverses TCP x and y."""
     q = np.matmul(points[None] - t[:, None], R)
-    x = q[..., 0] - depths[:, None]
-    y, z = side * q[..., 1], side * q[..., 2]
-    m = CAM_MARGIN
-    inside = ((x > CAM_BOX_X[0] - m) & (x < CAM_BOX_X[1] + m) & (y > CAM_BOX_Y[0] - m) & (y < CAM_BOX_Y[1] + m)
-              & (z > CAM_BOX_Z[0] - m) & (z < CAM_BOX_Z[1] + m))
-    return inside.sum(1) >= CAM_MIN_PTS
+    return camera_collision(-side * q[..., 2], side * q[..., 1], q[..., 0] - depths[:, None], bounds)
 
 
 class GraspPoseNode(Node):
@@ -285,7 +337,7 @@ class GraspPoseNode(Node):
 
         poses = {}
         for name in ('camera_extrinsics', 'd405_extrinsics'):
-            path = os.path.join(get_package_share_directory('franka_experiments'), 'config', name + '.yaml')
+            path = os.path.join(get_package_share_directory('franka_thales_experiments'), 'config', name + '.yaml')
             if name == 'd405_extrinsics' and os.environ.get('FR3_D405_EXTRINSICS'):   # 16/11: diagnostic D405 mounts (twin only)
                 path = os.environ['FR3_D405_EXTRINSICS']
             with open(path, 'r', encoding='utf-8') as file:
@@ -295,6 +347,9 @@ class GraspPoseNode(Node):
         self.base_frame = poses['camera_extrinsics'][0]
         self.link, *self.d405_on_link = poses['d405_extrinsics']          # D405 -> fr3_link8
 
+        if self.link != 'fr3_link8':
+            raise ValueError(f'D405 calibration must be relative to fr3_link8, got {self.link}')
+        self.camera_bounds = d405_bounds(*self.d405_on_link)
         self.bridge, self.K = CvBridge(), None
         self.frames = deque(maxlen=20)  # D405 (colour, depth), last 0.6 s
         self.detection = None    # stamp of the last Hands23 detection run
@@ -327,12 +382,13 @@ class GraspPoseNode(Node):
         self.create_subscription(HandState, '/handover/hand_state', self.on_palm, 10)
         # 10/12/2026 (the user: "use the tracker for the thumb and the fingers, the D405 to confirm"): the main camera tracker's 21
         # hand points (HandTrackingRaw.hand_points, base frame), checked with skeleton_clear beside the D405's own skeleton
+        self.closing_wrist_radius = float(par('closing_wrist_radius_m', 0.0))
         self.d455_gap = float(par('d455_skeleton_gap_m', 0.0))   # 0 = off
         self.reach_wrist = float(par('reach_wrist_m', 0.0))   # 10/12 v33: wrists beyond this from the shoulder rank lower; 0 = off
         self.hand_far = float(par('hand_far_m', 0.0))
         self.thumb_gap = float(par('thumb_gap_m', 0.0))   # 10/12 v34: the D455 thumb vs the hand's body and link 7; 0 = off   # 10/12 v33: candidates nearer the D455 skeleton rank lower (ranking only); 0 = off
         self._raw21 = None
-        if self.d455_gap > 0.0:
+        if self.d455_gap > 0.0 or self.closing_wrist_radius > 0.0:
             from franka_thales_msgs.msg import HandTrackingRaw as _HTR
             self.create_subscription(_HTR, '/handover/hand_tracking_raw', self.on_raw21, 10)
         self.create_subscription(HandTrackingRaw, '/handover/hand_tracking_raw',
@@ -363,7 +419,7 @@ class GraspPoseNode(Node):
         self.backend = None
         # 12/12: one log line here, as the old backend's start-up log: in the twin's lockstep every /rosout message is part of the
         # schedule, and a missing one shifted the runs (bisected: with it, the same hand-overs as the reference run RU)
-        self.get_logger().error('grasp backend: none in the base node, the subclass sets it (grasp_pose_rl.py: rules + evaluator)')
+        self.get_logger().info('grasp backend: initialising FR3 policy and evaluator')
         if getattr(self, 'skeleton_async', False) and getattr(self, 'gripper', None):
             threading.Thread(target=self._skeleton_worker, daemon=True).start()
 
@@ -481,6 +537,16 @@ class GraspPoseNode(Node):
                 self.skipped_t = max(self.skipped_t, t)
         return cams[-1] - self.skipped_t < self.yield_s
 
+    def _shift_clear(self, p, orientation, t):
+        """A new hand frame can invalidate a previously checked closing path."""
+        if self.closing_wrist_radius <= 0.0:
+            return True
+        q = orientation
+        tcp = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+        axes = np.column_stack((tcp[:, 2], tcp[:, 1], -tcp[:, 0]))
+        ok = closing_clear(p[None], axes[None], self._raw21, t, self.closing_wrist_radius, self.d455_gap)
+        return bool(ok[0])
+
     def on_palm(self, msg):
         t = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
         n = np.array([msg.palm_normal.x, msg.palm_normal.y, msg.palm_normal.z])
@@ -511,6 +577,8 @@ class GraspPoseNode(Node):
             v = np.array([msg.palm_velocity.x, msg.palm_velocity.y, msg.palm_velocity.z])
             lead = v * (max(0.0, self.get_clock().now().nanoseconds * 1e-9 - t) + self.predict_s)
             p = p + lead * min(1.0, 0.03 / max(np.linalg.norm(lead), 1e-9))
+        if not self._shift_clear(p, out.pose.orientation, t):
+            return
         out.pose.position.x, out.pose.position.y, out.pose.position.z = map(float, p)
         out.valid_until.sec, out.valid_until.nanosec = divmod(int((t + self.validity_s) * 1e9), 1_000_000_000)
         self.pub.publish(out)
@@ -715,6 +783,8 @@ class GraspPoseNode(Node):
             depth_in = np.zeros_like(depth)
             depth_in[vv_[inside], uu_[inside]] = depth[vv_[inside], uu_[inside]]
         g = self.backend(rgb, depth_in, self.K, image_region)
+        # The backend may have matched the D455 bones to the D405 skin.
+        skeleton = self._skeleton_now
         if g is not None and len(g.get('score', [])):
             # 10/12/2026 17:35 (v25: centroid_pref and width_margin multiplied the published score: 39 % re-offers under the 0.35 rule):
             # the evaluator's own score is kept and published; the preferences only change the ranking
@@ -841,8 +911,8 @@ class GraspPoseNode(Node):
                 cb = c[free[c]]
                 def clear(ix, dep):
                     hb_ = hand_body_hits(points, g['t'][ix], g['R'][ix], dep)
-                    ca_ = camera_hits(points, g['t'][ix], g['R'][ix], dep, 1.0)
-                    cb_ = camera_hits(points, g['t'][ix], g['R'][ix], dep, -1.0)
+                    ca_ = camera_hits(points, g['t'][ix], g['R'][ix], dep, 1.0, self.camera_bounds)
+                    cb_ = camera_hits(points, g['t'][ix], g['R'][ix], dep, -1.0, self.camera_bounds)
                     return ~hb_ & ~(ca_ & cb_)
                 ok_now = clear(cb, g['depth'][cb])
                 for back in (0.01, 0.02, 0.03):
@@ -867,8 +937,8 @@ class GraspPoseNode(Node):
                 # 10/12: the D405 + mount too: free if one of the two symmetric headings keeps it out of the cloud; the free one is
                 # the one published (y and z of the grasp frame turned when only the other side is free)
                 cc = c[free[c]]
-                hit_a = camera_hits(points, g['t'][cc], g['R'][cc], g['depth'][cc], 1.0)
-                hit_b = camera_hits(points, g['t'][cc], g['R'][cc], g['depth'][cc], -1.0)
+                hit_a = camera_hits(points, g['t'][cc], g['R'][cc], g['depth'][cc], 1.0, self.camera_bounds)
+                hit_b = camera_hits(points, g['t'][cc], g['R'][cc], g['depth'][cc], -1.0, self.camera_bounds)
                 turn = hit_a & ~hit_b
                 if turn.any():
                     g['R'][cc[turn]] = g['R'][cc[turn]] @ np.diag([1.0, -1.0, -1.0])
@@ -1006,13 +1076,7 @@ class GraspPoseNode(Node):
         t = stamp(depth_msg)
         palm = min(list(self.normals), key=lambda n: abs(n[0] - t), default=None)  # palm normal of that frame
         if palm is not None and abs(t - palm[0]) <= self.palm_max_age_s and self.palm_approach < np.pi:
-            side = axes[:, :, 0] @ -palm[1] > np.cos(self.palm_approach)
-            top_deg = getattr(self, 'palm_top_deg', 0.0)
-            if top_deg > 0.0 and palm[1][2] / max(np.linalg.norm(palm[1]), 1e-9) > -0.5:
-                # 10/11: from above on a hand that is not turned down is not through the back of the hand (the cup held by its
-                # handle is pinched on the rim from above: 90 deg from the palm normal)
-                side |= axes[:, 2, 0] < -np.cos(np.radians(top_deg))
-            ok &= side
+            ok &= palm_side_ok(axes[:, :, 0], palm[1], self.palm_approach, getattr(self, 'palm_top_deg', 0.0))
             if not ok.any():
                 self.stats['palm side'] += 1
                 return
@@ -1022,6 +1086,14 @@ class GraspPoseNode(Node):
         if not ok.any():
             self.stats['collision'] += 1
             return
+
+        if self.closing_wrist_radius > 0.0:
+            ix = np.flatnonzero(ok)
+            tcp = tips[ix] - (1.0 - self.tcp_at_depth) * g['depth'][ix, None] * axes[ix, :, 0]
+            ok[ix] = closing_clear(tcp, axes[ix], self._raw21, t, self.closing_wrist_radius, self.d455_gap)
+            self.stats['closing path'] = self.stats.get('closing path', 0) + int((~ok[ix]).sum())
+            if not ok.any():
+                return
 
         # 10/12/2026 v34 (v33's HAND FORCE log: the person's THUMB hit the Franka Hand's body (pb_f_thumb_2 - fr3_hand, 9x) and link 7
         # (pb_f_thumb_0 - fr3_link7, 6x), the gripper's fingers only 4x): the thumb's 4 D455 points (1-4) against the hand's body
@@ -1119,13 +1191,14 @@ class GraspPoseNode(Node):
                 self.ages.append((t_start, now - t, now - stamp(out)))
                 self.t_select.append(1e3 * (time.monotonic() - getattr(self, '_job_t', time.monotonic())))
                 self.stats['published'] += 1
+                self.last_published_frame = t
                 corners = outline_corners(grey, outline)
                 centre = outline_centre(outline, depth, *pose, self.K)
                 self.shift = None
                 self.view = (None if corners is None or centre is None else
                              dict(grey=grey, corners=corners, mask=outline, centre=centre, t=t))
                 self.source = (out, min(near, key=lambda x: x[0])[1] if near else None)
-                return
+                return best
         corners = outline_corners(grey, outline)
         centre = outline_centre(outline, depth, *pose, self.K)
         self.shift = None
@@ -1146,12 +1219,17 @@ class GraspPoseNode(Node):
             sent.header.stamp.sec, sent.header.stamp.nanosec = divmod(int(shift[0] * 1e9), 1_000_000_000)
             sent.valid_until.sec, sent.valid_until.nanosec = divmod(int((shift[0] + self.validity_s) * 1e9),
                                                                     1_000_000_000)
-            sent.pose.position.x, sent.pose.position.y, sent.pose.position.z = map(float, tips[best] + shift[1])
+            moved = pos + shift[1]
+            if not self._shift_clear(moved, sent.pose.orientation, shift[0]):
+                return
+            sent.pose.position.x, sent.pose.position.y, sent.pose.position.z = map(float, moved)
         self.pub.publish(sent)
         now = self.get_clock().now().nanoseconds * 1e-9
         self.ages.append((t_start, now - t, now - stamp(sent)))
         self.t_select.append(1e3 * (time.monotonic() - getattr(self, '_job_t', time.monotonic())))
         self.stats['published'] += 1
+        self.last_published_frame = t
+        return best
 
 
 # ============================================================ grasp executor

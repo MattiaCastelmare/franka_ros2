@@ -1,11 +1,11 @@
 """Action ~/move_to_pose: the robot to a joint pose (named ones in config/poses.yaml), through the
 joint_trajectory_controller.
 
-By default in three phases, always in this order: arm (joints 2, 3: up and back), base (joint 1), wrist (4, 5, 6);
+By default in three phases, always in this order: arm (joints 2, 3: up and back), base (joint 1), wrist (4, 5, 6, 7);
 each from rest, its time from the largest joint move (avg_speed, at least min_phase_time); phases already in place
 skipped. With a duration in the request (or phased:=false) one segment. Poses beyond the URDF limits minus
 limit_margin_deg are refused. goto:=<pose> goes there once the robot is active.
-ros2 action send_goal /pose_server/move_to_pose franka_thales_msgs/action/MoveToPose "{pose_name: work}"
+ros2 action send_goal /pose_server/move_to_pose franka_thales_msgs/action/MoveToPose "{pose_name: ready}"
 """
 
 import threading
@@ -29,8 +29,8 @@ from franka_thales_experiments.utils.ros_utils import (
 )
 from franka_thales_msgs.action import MoveToPose
 
-# Motion phases: name and joint indices (order joint_1 ... joint_6)
-PHASES = (("arm", (1, 2)), ("base", (0,)), ("wrist", (3, 4, 5)))
+# Motion phases: name and joint indices (order fr3_joint1 ... fr3_joint7)
+PHASES = (("arm", (1, 2)), ("base", (0,)), ("wrist", (3, 4, 5, 6)))
 TOLERANCE = 0.01  # [rad] a phase closer than this is already in place
 
 
@@ -59,15 +59,14 @@ class PoseServer(Node):
         super().__init__("pose_server")
         self.declare_parameter("poses_file", "")
         self.declare_parameter("base_link", "base")
-        self.declare_parameter("tip_link", "tool0")
+        self.declare_parameter("tip_link", "fr3_hand_tcp")
         # Mean speed per joint [rad/s]: the cubic profile peaks at 1.5 times that.
-        # Meant for AUT: in T1 with the arm stretched it exceeds 250 mm/s and the controller stops
         self.declare_parameter("avg_speed", 0.3)
         self.declare_parameter("min_phase_time", 2.5)
         self.declare_parameter("phased", True)
         self.declare_parameter("limit_margin_deg", 5.0)
-        self.declare_parameter("switch_controllers", True)
-        self.declare_parameter("velocity_controller", "joint_velocity_controller")
+        self.declare_parameter("switch_controllers", False)
+        self.declare_parameter("velocity_controller", "rt_torque_controller")
         self.declare_parameter("trajectory_controller", "joint_trajectory_controller")
         self.declare_parameter("goto", "")
         self.declare_parameter("goto_timeout", 120.0)
@@ -82,22 +81,22 @@ class PoseServer(Node):
         self.joints = None
         self.busy = threading.Lock()
 
-        self.create_subscription(JointState, "/joint_states", self.on_joint_states, 10)
+        self.create_subscription(JointState, "/NS_1/joint_states", self.on_joint_states, 10)
         self.description_sub = subscribe_robot_description(
             self,
             self.get_parameter("base_link").value,
             self.get_parameter("tip_link").value,
-            self.on_chain,
+            self.on_chain, topic="/NS_1/robot_description",
         )
         group = ReentrantCallbackGroup()
         controller = self.get_parameter("trajectory_controller").value
         self.jtc = ActionClient(
             self,
             FollowJointTrajectory,
-            f"/{controller}/follow_joint_trajectory",
+            f"/NS_1/{controller}/follow_joint_trajectory",
             callback_group=group,
         )
-        self.switcher = ControllerSwitcher(self)
+        self.switcher = ControllerSwitcher(self, "/NS_1/controller_manager")
         self.server = ActionServer(
             self,
             MoveToPose,
@@ -131,6 +130,8 @@ class PoseServer(Node):
         else:
             target = np.array(joint_positions, dtype=float)
         n = self.chain.n_joints
+        if not np.isfinite(target).all():
+            return None, "Joint positions must be finite"
         if target.size != n:
             return None, f"{n} joint positions needed, not {target.size}"
         margin = np.radians(self.get_parameter("limit_margin_deg").value)
@@ -268,7 +269,7 @@ class PoseServer(Node):
                     return
             time.sleep(1.0)
         log.error(f"goto: robot not active after {self.get_parameter('goto_timeout').value:.0f} s "
-                  "(SPOC released? AUT, or T1 with the enabling switch?)")
+                  "Check the FR3 driver, joint states and trajectory controller.")
 
 
 def main(args=None):

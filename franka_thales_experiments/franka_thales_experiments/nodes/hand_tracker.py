@@ -188,7 +188,7 @@ class HumanHandTracker(Node):
         # 27/11: the gesture's reference point (handover_manager) drawn on the debug image with the palm
         from geometry_msgs.msg import PointStamped
         self._gesture_ref = None
-        # 27/11 "kuka, inspect there": the pointed spot, once, on the command (inspect_target); handover_manager goes over it
+        # 27/11 "Franka, inspect there": the pointed spot, once, on the command (inspect_target); handover_manager goes over it
         self._inspect_pending = None
         self.inspect_pub = self.create_publisher(String, '/handover/inspect_target', 5)
         self.create_subscription(String, '/handover/command', lambda m: setattr(
@@ -196,7 +196,7 @@ class HumanHandTracker(Node):
         self.create_subscription(PointStamped, '/handover/gesture_reference',
                                  lambda m: setattr(self, '_gesture_ref', (time.monotonic(), np.array([m.point.x, m.point.y, m.point.z]))), 5)   # 25/11: 'left' / 'right' = the hand held out
         self.gesture_publisher = self.create_publisher(String, '/handover/gesture', 10)
-        # 17/11: "kuka, gestures" / "kuka, no gestures" (voice_commands): the hand model for the gestures on / off at run time
+        # 17/11: "Franka, gestures" / "Franka, no gestures" (voice_commands): the hand model for the gestures on / off at run time
         from rclpy.qos import DurabilityPolicy
         from std_msgs.msg import Bool
         self.create_subscription(Bool, '/handover/gesture_mode', self.on_gesture_mode,

@@ -1,7 +1,7 @@
-"""Gesture mode (24/11/2026 evening, the user): "kuka, gesture" takes the OPEN HAND held up in front of the person as the reference;
+"""Gesture mode (24/11/2026 evening, the user): "Franka, gesture" takes the OPEN HAND held up in front of the person as the reference;
 then the gripper moves in its own vertical plane, where it is, by as much as the hand moves from the reference: the person's left =
 the robot's left (they face each other: a mirror), up = up, down = down. Only these two directions: no depth, no rotation. The
-closed hand (a fist, voice_commands) or "kuka, stop" ends it: the arm stays where it is (STOP) and the voice commands go on.
+closed hand (a fist, voice_commands) or "Franka, stop" ends it: the arm stays where it is (STOP) and the voice commands go on.
 
 Frames: the robot base, z up. The robot faces the person along f, the horizontal direction base -> gripper; its left is z x f. The
 person faces the robot (-f), so the person's left is -(z x f): a hand moved by s to the person's left moves the gripper by s along
@@ -282,26 +282,26 @@ class GestureMixin:
         with the commanding hand in front of the gripper)."""
         rows = []
         for ld in msg.links:
-            if not ld.valid or ld.robot_link_name not in self.gesture_safety_links:
+            if not ld.valid or ld.robot_link_name not in self.gesture_safety_links or not np.isfinite(ld.distance):
                 continue
             d = -np.array([ld.direction.x, ld.direction.y, ld.direction.z])
             if not np.isfinite(d).all() or np.linalg.norm(d) < 1e-6:
                 d = np.array([ld.closest_point_human.x - ld.closest_point_robot.x, ld.closest_point_human.y - ld.closest_point_robot.y,
                               ld.closest_point_human.z - ld.closest_point_robot.z])
             nd = float(np.linalg.norm(d))
-            if nd > 1e-6:
+            if np.isfinite(nd) and nd > 1e-6:
                 rows.append((ld.robot_link_name, float(ld.distance), d / nd))
         self.link_dist = (self.now(), rows)
 
     def obstacle_limit(self, now, step):
         """The gesture step with the obstacles (on_link_distances): within gesture_obstacle_margin_m of one, no component towards it;
-        within gesture_obstacle_stop_m, no motion at all except away from every near obstacle. Distances older than 0.3 s: the step as it
-        is, and a warning (the safety needs the obstacle_distance node)."""
+        within gesture_obstacle_stop_m, no motion at all except away from every near obstacle. With gesture safety enabled, hold the target if the distances are missing or stale."""
         ld = getattr(self, 'link_dist', None)
-        if ld is None or now - ld[0] > 0.3:
+        if ld is None or not ld[1] or not 0.0 <= now - ld[0] <= 0.3:
             if getattr(self, 'gesture_safety_on', False):
-                self.get_logger().warn('gesture: no obstacle distances (obstacle_distance not running?): no anti-collision',
+                self.get_logger().warn('gesture: missing or stale obstacle distances, holding target',
                                        throttle_duration_sec=5.0)
+                return np.zeros_like(step)
             return step
         # the target runs ahead of the arm (the follower's lag, ~2-4 cm in the twin): the gap the arm will have once it gets there is
         # the measured one minus that lead towards the obstacle (twin 25/11: margin 12 cm, the arm stopped at 9.6 without it)
@@ -345,7 +345,7 @@ class GestureMixin:
         # the home one (the gripper straight), never the arm's of the moment (the wrist turned by a "no" shake, a pose): the gripper turns
         # back straight through the follow's rotation limit, then only moves left / right / up / down
         p0, R0 = T[:3, 3].copy(), np.asarray(self.home[1], float).copy()
-        # 1/12 (161840 at 16:23:09, "kuka, gesture" with the arm stopped 16 cm over home: "100 % of the move out of reach", the arm
+        # 1/12 (161840 at 16:23:09, "Franka, gesture" with the arm stopped 16 cm over home: "100 % of the move out of reach", the arm
         # never moved): a start where the gripper cannot be straight starts from home instead (the follower takes the arm there)
         if getattr(self, 'q', None) is not None and hasattr(self, 'chain') and hasattr(self, 'straight_ik'):
             e = self.straight_ik(p0, R0, self.q)
@@ -380,7 +380,7 @@ class GestureMixin:
             o = np.median([(b[0] + b[1]) / 2.0 for b in S], axis=0)
             keep = getattr(self, 'gesture_keep', None)
             # 1/12 (the user: "at 0 deg fine, then in the same run at 40 and at 90 it kept the 0 deg axes: take them again at every
-            # 'kuka, gesture'"): kept only with gesture_keep_frame (off: the person's axes measured again each time)
+            # 'Franka, gesture'"): kept only with gesture_keep_frame (off: the person's axes measured again each time)
             if keep is not None and getattr(self, 'gesture_keep_frame', False) and np.linalg.norm((o - keep['o0'])[:2]) < 0.40:
                 pl, pf = keep['pframe'][:2]
             else:

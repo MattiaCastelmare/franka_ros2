@@ -262,7 +262,8 @@ void GripperActionServer::publishGripperState() {
   try {
     current_gripper_state_ = gripper_->readOnce();
   } catch (const franka::Exception& e) {
-    RCLCPP_ERROR(this->get_logger(), e.what());
+    RCLCPP_ERROR(this->get_logger(), "%s", e.what());
+    return;  // A new timestamp on the previous width would mask the missing feedback.
   }
   sensor_msgs::msg::JointState joint_states;
   joint_states.header.stamp = this->now();

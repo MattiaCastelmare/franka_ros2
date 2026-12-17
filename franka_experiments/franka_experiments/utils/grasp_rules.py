@@ -20,14 +20,16 @@ import numpy as np
 Z = np.array([0.0, 0.0, 1.0])
 MAX_OPEN = 0.076                       # the widest side taken: 8 cm less 2 mm a side
 FINGER = (0.0105, 0.0095, 0.0275)
-CAMERA = (-0.060, 0.0, -0.041)          # the D405's centre in the TCP frame (the twin's world sets it from its own mount)
+# Defaults for offline geometry tests. The grasp node uses the active calibration.
+CAMERA = (0.059, -0.002, -0.054)
+CAMERA_HALF = (0.021, 0.021, 0.0115)
 
 
 def boxes(opening):
     """The gripper in the TCP frame (x, y closing, z approach) with the fingers that far apart: hand, fingers, D405."""
     f = 0.5 * opening + FINGER[1]
     return (((0.0, 0.0, -0.0725), (0.03, 0.10, 0.0275)), ((0.0, f, -0.0175), FINGER), ((0.0, -f, -0.0175), FINGER),
-            (CAMERA, (0.021, 0.021, 0.0115)))
+            (CAMERA, CAMERA_HALF))
 
 
 BACK = (0.0, 0.03, 0.06, 0.12)
@@ -56,39 +58,121 @@ def box_axes(P):
     return A[np.argsort([-np.ptp(C @ x) for x in A])]
 
 
+def _box_gaps(local, center, half, offsets):
+    """Signed gaps along the box axes at the closest sampled approach offset.
+
+    In the gripper frame a straight approach changes only z. Both the signed
+    box distance and the maximum axis gap are monotone in the z gap, so we
+    need the closest z sample for each point only once.
+    """
+    x, y, z = local
+    dx = np.abs(x - center[0]) - half[0]
+    dy = np.abs(y - center[1]) - half[1]
+    z = z - center[2]
+    dz = np.abs(z)
+    for offset in offsets[1:]:
+        np.minimum(dz, np.abs(z + offset), out=dz)
+    return dx, dy, dz - half[2]
+
+
+def release_sweep(kp, normal):
+    """Sample the space swept by the tracked fingers as the giver opens the hand.
+
+    The palm normal and the index-to-little-finger direction distinguish both
+    hands. Use the open thumb angles of the twin's hand model. No simulator
+    pose, object identifier or handedness label is needed.
+    """
+    z = np.asarray(normal, float)
+    kp = np.asarray(kp, float)
+    if (kp.shape != (21, 3) or not np.isfinite(kp).all()
+            or not np.isfinite(z).all() or np.linalg.norm(z) < 1e-6):
+        return None
+    z = z / np.linalg.norm(z)
+    x = kp[9] - kp[0]
+    x -= (x @ z) * z
+    if np.linalg.norm(x) < 0.035:
+        return None
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    span = (kp[5] - kp[17]) @ y
+    if abs(span) < 0.025:
+        return None
+    y *= np.sign(span)
+    az, el = np.radians([40., 20.])
+    direction = np.cos(el) * (np.cos(az) * x + np.sin(az) * y) + np.sin(el) * z
+    # The distal landmarks are noisy when the thumb is hidden by the object.
+    # Bound the extended length instead of extrapolating a spurious depth.
+    length = np.clip(np.linalg.norm(kp[4] - kp[1]), 0.100, 0.115)
+    tips = np.linspace(kp[4], kp[1] + length * direction, 7)
+    thumb = np.linspace(kp[1], tips, 12).reshape(-1, 3)
+    # The other fingers extend towards the knuckles' forward direction.
+    # Integrate the open pose's three joint angles from the measured MCPs.
+    joints = kp[5:].reshape(4, 4, 3)
+    lengths = np.array([[.245, .143, .097], [.266, .170, .108],
+                        [.244, .165, .107], [.204, .117, .093]]) * .19
+    angles = np.cumsum([.10, .12, .08])[:, None]
+    directions = np.cos(angles) * x + np.sin(angles) * z
+    extended = joints[:, :1] + np.cumsum(lengths[:, :, None] * directions, axis=1)
+    opened = np.concatenate((joints[:, :1], extended), axis=1)
+    fingers = np.linspace(joints, opened, 7)
+    segments = np.linspace(fingers[:, :, :-1], fingers[:, :, 1:], 4)
+    return np.vstack((thumb, segments.reshape(-1, 3)))
+
+
+def release_clear(p, R, sweep, radius):
+    """Clear the closing fingers, hand body, camera and the wrist during release."""
+    q = (sweep - p) @ R
+    # Link 7 as in grasp_pose_base's thumb check.
+    if np.any((q[:, 2] < -0.12 + radius) & (q[:, 2] > -0.26 - radius)
+              & (np.hypot(q[:, 0], q[:, 1]) < 0.05 + radius)):
+        return False
+    body, finger, _, camera = boxes(0.08)
+    center, half = finger
+    closed_to_open = ((0., 0., center[2]), (half[0], center[1] + half[1], half[2]))
+    for c, h in (body, closed_to_open, camera):
+        # Most release samples are well outside the box. Evaluate distances
+        # componentwise instead of materialising three (n, 3) arrays per box.
+        dx = np.maximum(np.abs(q[:, 0] - c[0]) - h[0], 0.)
+        dy = np.maximum(np.abs(q[:, 1] - c[1]) - h[1], 0.)
+        dz = np.maximum(np.abs(q[:, 2] - c[2]) - h[2], 0.)
+        if np.any(dx * dx + dy * dy + dz * dz <= radius ** 2):
+            return False
+    return True
+
+
 def hand_clearance(p, R, H, r, opening=0.08):
-    """Smallest distance of the open gripper (hand, fingers, D405) from the hand's points, over the straight way in."""
+    """Smallest signed distance to the hand at the sampled approach poses."""
+    local = ((H - p) @ R).T
     d = np.inf
-    for b in BACK:
-        Q = (H - (p - b * R[:, 2])) @ R
-        for c, h in boxes(opening):
-            e = np.abs(Q - np.array(c)) - np.array(h)
-            d = min(d, float((np.linalg.norm(np.maximum(e, 0.0), axis=1) + np.minimum(e.max(1), 0.0) - r).min()))
+    for c, h in boxes(opening):
+        x, y, z = _box_gaps(local, c, h, BACK)
+        inside = np.minimum(np.maximum(np.maximum(x, y), z), 0.0)
+        outside = np.sqrt(np.maximum(x, 0.)**2 + np.maximum(y, 0.)**2 + np.maximum(z, 0.)**2)
+        d = min(d, float((inside + outside - r).min()))
     return d
 
 
+OBJECT_BACK = (0.0, 0.03, 0.06, 0.09)
+
+
+def _object_gap(local, c, h):
+    x, y, z = _box_gaps(local, c, h, OBJECT_BACK)
+    return float(np.maximum(np.maximum(x, y), z).min())
+
+
 def object_free(p, R, P, opening=0.08):
-    """The gripper's hand and the D405 clear of the object at the grasp and coming in (8 mm: the screwdriver and the pen brushed the camera at 2), the open fingers beside it."""
-    for b in (0.0, 0.03, 0.06, 0.09):
-        Q = (P - (p - b * R[:, 2])) @ R
-        for i, (c, h) in enumerate(boxes(opening)):
-            e = np.abs(Q - np.array(c)) - np.array(h)
-            if float(e.max(1).min()) < (0.008 if i in (0, 3) else -0.001):
-                return False
+    """Keep 8 mm around the hand body and D405 and check the open fingers."""
+    local = ((P - p) @ R).T
+    for i, (c, h) in enumerate(boxes(opening)):
+        if _object_gap(local, c, h) < (0.008 if i in (0, 3) else -0.001):
+            return False
     return True
 
 
 def finger_margin(p, R, P, opening=0.08):
-    """13/12/2026: the smallest gap [m] between the open fingers and the object over the straight way in (the last 9 cm): how far the
-    grasp may be off before a finger lands on the object's edge (the twin's failures of the same offer: a finger pushing the object
-    in the blind end of the descent). Negative: a finger in the object."""
-    m = np.inf
-    for b in (0.0, 0.03, 0.06, 0.09):
-        Q = (P - (p - b * R[:, 2])) @ R
-        for c, h in boxes(opening)[1:3]:
-            e = np.abs(Q - np.array(c)) - np.array(h)
-            m = min(m, float(e.max(1).min()))
-    return m
+    """Minimum gap in metres from the two open fingers over the last 9 cm."""
+    local = ((P - p) @ R).T
+    return min(_object_gap(local, c, h) for c, h in boxes(opening)[1:3])
 
 
 # 14/12/2026 (twin, 32 side grasps of the can: the TCP >= 2 cm in front of its axis held 9/16, within 2 cm 15/16; a round object
@@ -191,7 +275,91 @@ def opening_of(P, A, ctr):
     return None
 
 
-def candidates(P, H, r, reach=False, preopen=True):
+def sphere_fit(P):
+    """Fit a partially visible sphere. Reject flat patches, long objects and poorly supported fits."""
+    if len(P) < 80 or not np.isfinite(P).all():
+        return None
+    mid = P.mean(0)
+    q = P - mid
+    A = np.column_stack((2. * q, np.ones(len(q))))
+    d2 = (q * q).sum(1)
+    keep = np.ones(len(P), dtype=bool)
+    for _ in range(4):
+        b, _, rank, _ = np.linalg.lstsq(A[keep], d2[keep], rcond=None)
+        if rank < 4:
+            return None
+        radius = np.sqrt(max(0., b[3] + b[:3] @ b[:3]))
+        error = np.abs(np.linalg.norm(q - b[:3], axis=1) - radius)
+        threshold = np.percentile(error, 85)
+        keep = error <= threshold
+    if not 0.015 <= radius <= MAX_OPEN / 2 or threshold > 0.0015:
+        return None
+    # The visible cap must cover enough of the curvature in all directions.
+    if np.linalg.eigvalsh(np.cov(q[keep].T))[0] < (0.1 * radius) ** 2:
+        return None
+    return mid + b[:3], radius
+
+
+def sphere_grasps(P, H, r, reach, preopen):
+    """Aim the pads at the equator, without relying on the visible centroid."""
+    fit = sphere_fit(P)
+    if fit is None:
+        return []
+    center, radius = fit
+    out = []
+    radial = np.arctan2(center[1], center[0])
+    for tilt in (0., 15., 30., 45.):
+        for az in radial + np.radians(np.arange(-90., 91., 15.)):
+            u = np.array([np.cos(az), np.sin(az), 0.])
+            y = np.cross(Z, u)
+            a = u * np.sin(np.radians(tilt)) - Z * np.cos(np.radians(tilt))
+            for roll in ((0.,) if tilt == 0. else (-45., -22.5, 0., 22.5, 45.)):
+                phi = np.radians(roll)
+                closing = y * np.cos(phi) + np.cross(a, y) * np.sin(phi)
+                for back in (0., 0.006, 0.012):
+                    add(P, center, center - back * a, a, np.cross(closing, a), closing, 2. * radius, radius - back,
+                        H, r, reach, preopen, tilt, 'sphere', False, out)
+    return out
+
+
+def upright_grasps(P, mid, H, r, reach, preopen, out):
+    """Use the full visible span for tall solids. A short slice can be just the near wall."""
+    top = float(np.percentile(P[:, 2], 98))
+    radial = np.arctan2(mid[1], mid[0])
+    for az in radial + np.radians([0., -15., 15., -30., 30.]):
+        horizontal = np.array([np.cos(az), np.sin(az), 0.])
+        y = np.cross(Z, horizontal)
+        span = P @ y
+        width = float(np.ptp(span))
+        if width > MAX_OPEN:
+            continue
+        center = mid + (0.5 * (span.min() + span.max()) - mid @ y) * y
+        for tilt in (60., 55.):
+            a = horizontal * np.sin(np.radians(tilt)) - Z * np.cos(np.radians(tilt))
+            for dz in (0.023, 0.033):
+                p = center.copy()
+                p[2] = top - dz
+                if np.count_nonzero(np.abs(P[:, 2] - p[2]) < FINGER[0]) < 8:
+                    continue
+                for back in (0., 0.007):
+                    pad = p - back * horizontal
+                    depth = float(((pad - P) @ a).max())
+                    add(P, mid, pad, a, np.cross(y, a), y, width, min(depth, 0.032),
+                        H, r, reach, preopen, 90. - tilt, 'upright', False, out)
+
+
+def face_approaches(y):
+    """Approaches perpendicular to the closing axis, starting closest to vertical."""
+    down = -Z + y[2] * y
+    if np.linalg.norm(down) < 1e-6:
+        down = np.array([1., 0., 0.]) - y[0] * y
+    down /= np.linalg.norm(down)
+    side = np.cross(y, down)
+    for angle in np.radians(np.arange(-90., 91., 15.)):
+        yield np.cos(angle) * down + np.sin(angle) * side
+
+
+def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False, rim_reserve=0.):
     """All the grasps that fit: list of dict(p, R, tilt, width, off, clear, ...). side = how far (deg) the approach is from the best
     one for this object: the cost's main term."""
     P = np.asarray(P, float)
@@ -204,6 +372,12 @@ def candidates(P, H, r, reach=False, preopen=True):
     o = opening_of(P, A, ctr)
     if o is not None:
         u, R, rim = o
+        # A fixed 22 mm insertion can put the fingertips through a low ring
+        # into the palm. Reserve space below the pad, using the observed wall.
+        insertion = .022
+        if rim_reserve > 0.:
+            height = float(np.percentile((rim - P) @ u, 98))
+            insertion = max(.007, min(insertion, height - rim_reserve))
         e = np.cross(u, A[0] if abs(u @ A[0]) < 0.9 else A[1])
         e /= np.linalg.norm(e)
         f = np.cross(u, e)
@@ -214,12 +388,12 @@ def candidates(P, H, r, reach=False, preopen=True):
                 for s_ in ((1.0,) if lean == 0.0 else (1.0, -1.0)):
                     a = -np.cos(np.radians(lean)) * u + s_ * np.sin(np.radians(lean)) * tan      # leaning along the rim only
                     q = P - rim
-                    n = (np.abs(q @ tan) < 0.0105) & (np.abs(q @ rad - R) < 0.025) & (q @ u > -0.034)
+                    n = (np.abs(q @ tan) < 0.0105) & (np.abs(q @ rad - R) < 0.025) & (q @ u > -(insertion + .012))
                     if n.sum() < 6:
                         continue
                     w = float(np.ptp(q[n] @ rad))
-                    p = rim + 0.5 * ((q[n] @ rad).max() + (q[n] @ rad).min()) * rad - 0.022 * u
-                    add(P, ctr, p, a, np.cross(rad, a), rad, w, 0.022, H, r, reach, preopen, lean - 25.0, 'rim', w > 0.03, out)
+                    p = rim + 0.5 * ((q[n] @ rad).max() + (q[n] @ rad).min()) * rad - insertion * u
+                    add(P, ctr, p, a, np.cross(rad, a), rad, w, insertion, H, r, reach, preopen, lean - 25.0, 'rim', w > 0.03, out)
     # a long object: square to its own axis, whatever its slope (the user: "perpendicular to the screwdriver itself, not to the table")
     if ext[0] >= 2.0 * ext[1]:
         l = A[0]
@@ -233,6 +407,8 @@ def candidates(P, H, r, reach=False, preopen=True):
                 continue
             across(P, ctr, a, np.cross(a, l), H, r, reach, preopen, abs(phi), 'across', out)
     seen, up = [], standing(P, np.asarray(H, float) if H is not None else None)
+    if upright and up and o is None:
+        upright_grasps(P, mid, H, r, reach, preopen, out)
     for tilt in TILTS:
         for az in (AZIMUTHS if tilt > 0 else (0.0,)):
             t, f = np.radians(tilt), to_obj + np.radians(az)          # az 0: coming from the robot's side
@@ -249,14 +425,47 @@ def candidates(P, H, r, reach=False, preopen=True):
                     continue
                 seen.append((a, y))
                 across(P, ctr, a, y, H, r, reach, preopen, (abs(90.0 - tilt) if up else tilt) + 2.0 * skew, 'box', out)
+    # Projecting a face normal onto a fixed approach can skew the jaws by
+    # up to 26 degrees. Also try preserving the normal and moving the wrist.
+    # Retain oblique alternatives if the square approach is obstructed.
+    if aligned and o is None:
+        for y, width in zip(A, ext):
+            if width > MAX_OPEN:
+                continue
+            for a in face_approaches(y):
+                if behind(a) or any(a @ v > 0.999 and abs(y @ u) > 0.9999 for v, u in seen):
+                    continue
+                tilt = np.degrees(np.arccos(np.clip(-a[2], -1., 1.)))
+                skew = np.degrees(np.arcsin(min(1., abs(a @ A[0])))) if ext[0] >= 2. * ext[1] else 0.
+                across(P, ctr, a, y, H, r, reach, preopen,
+                       (abs(90. - tilt) if up else tilt) + 2. * skew, 'box', out)
+        for c in out:
+            if c['kind'] == 'box':
+                c['face_angle'] = np.degrees(np.arccos(np.clip(np.max(np.abs(A @ c['R'][:, 1])), 0., 1.)))
     for c in out:
         c['min_ext'] = min(ext)
     return out
 
 
+def pad_offset(points, p, R):
+    """Distance in the pad plane between the two predicted contact patches."""
+    q = (points - p) @ R
+    q = q[(np.abs(q[:, 0]) <= FINGER[0]) & (q[:, 2] <= 0.012)]
+    if len(q) < 8:
+        return None
+    y = q[:, 1]
+    left = q[y <= y.min() + .004]
+    right = q[y >= y.max() - .004]
+    delta = right.mean(0) - left.mean(0)
+    return float(np.hypot(delta[0], delta[2]))
+
+
 def cost(c, w=W):
     return (w['tilt'] * c['side'] / 90.0 + w['hand'] * max(0.0, 1.0 - c['clear'] / HAND_FAR) + w['middle'] * c['off'] / 0.08
             + w['width'] * c['width'] / MAX_OPEN + w.get('shallow', 0.0) * (1.0 - c['depth'] / 0.034)
+            + w.get('face', 0.) * min(1., c.get('face_angle', 0.) / 25.)
+            + w.get('pad_offset', 0.0) * min(1., c.get('pad_offset', 0.) / .025)
+            + w.get('reach', 0.0) * (1.0 - c.get('reach', 1.0))
             + w.get('turn', 0.0) * c.get('turn', 0.0) / 180.0                     # the tool's turn from where it is now (fewer motions)
             + (w.get('wide', 0.0) if c.get('min_ext', 0.0) < WIDE_NEEDS_THIN or WIDE_NEEDS_THIN <= 0.0 else 0.0) * max(0.0, (c['width'] - 0.055) / 0.020)      # nearly the whole opening: the thickness instead
             # 12/12 (twin RI: the ball (7 cm) taken 1.9-4 cm wide and the can (6.6) 1.4-3.3: 'wide' sent round objects with no thinner
@@ -273,18 +482,55 @@ def cost(c, w=W):
 def grasp(P, H, r, w=W, R_now=None, **kw):
     """The grasp of the rules, or None (nothing fits: ask for another offer). R_now: the tool's rotation now -> 'turn' (deg) in the cost."""
     C = candidates(P, H, r, **kw)
-    if R_now is not None:
-        R_now = np.asarray(R_now, float)
-        for c in C:
-            c['turn'] = float(np.degrees(np.arccos(np.clip((np.trace(R_now.T @ c['R']) - 1.0) / 2.0, -1.0, 1.0))))
     if C and min(c['width'] for c in C) > 0.045:
         # 11/12 (the box taken 2.4 cm off its middle and dropped): 'wide' pushes to the thickness only where there is one to take
         w = dict(w, wide=0.0)
-    return ranked(C, w)[0] if C else None
+    return ranked(C, w, R_now)[0] if C else None
 
 
-def ranked(C, w=W):
+def ranked(C, w=W, R_now=None):
     """The candidates best first: those at least HAND_PREFER from the hand before the others (12/12, bench of the 6 sets, rules +
     evaluator: grasps chosen < 5 mm from the hand touched it in 60 % of the scenes, 5-10 mm in 14 %, over 1 cm 2.5 %; at 8 mm none
     of the 44 twin choices the user approved changes), then by cost."""
+    if C and R_now is not None:
+        # Score only feasible headings. A symmetric flip may put the camera
+        # against the hand and is then absent from the candidates.
+        traces = np.einsum('ij,nij->n', R_now, [c['R'] for c in C])
+        turns = np.degrees(np.arccos(np.clip((traces - 1.) / 2., -1., 1.)))
+        C = [dict(c, turn=float(turn)) for c, turn in zip(C, turns)]
     return sorted(C, key=lambda c: (c['clear'] < HAND_PREFER, cost(c, w)))
+
+
+def shortlist(ordered, limit, unique=False):
+    """Select ranked poses for GQ5. Its roll encoding is periodic over 180 degrees."""
+    pick = []
+    for c in ordered:
+        for q in pick:
+            if np.linalg.norm(c['p'] - q['p']) > 0.01:
+                continue
+            relative = c['R'].T @ q['R']
+            trace = np.trace(relative)
+            # trace(relative @ diag(-1, -1, 1)) without a second matrix product.
+            if trace >= 2.8 or (unique and 2.0 * relative[2, 2] - trace >= 2.8):
+                break
+        else:
+            pick.append(c)
+            if len(pick) == limit:
+                break
+    return pick
+
+
+def accepted_grasps(scores, minimum, rule_count, previous=None, quality_weight=0.):
+    """Keep the previous rule only while valid. Sampled poses have no stable index across views."""
+    q = np.asarray(scores, dtype=float)
+    accepted = np.flatnonzero(np.isfinite(q) & (q >= minimum)).tolist()
+    if quality_weight > 0.:
+        # Only reorder geometric candidates. Preserve the fallback order and
+        # keep a valid published grasp ahead of any new preference.
+        accepted.sort(key=lambda i: (0, i - quality_weight * q[i]) if i < rule_count else (1, i))
+    if previous is not None and previous < rule_count and previous in accepted:
+        accepted.remove(previous)
+        accepted.insert(0, previous)
+    # Downstream sorts descending by score. Preserve the rules' order without raising any score.
+    ranked = np.minimum.accumulate(q[accepted]) - 1e-5 * np.arange(len(accepted))
+    return accepted, ranked

@@ -176,18 +176,16 @@ class HandSelector:
         return np.array([float(q.x), float(q.y)]) if float(q.visibility) >= min_visibility else None
 
     def _extension_rate(self, pose, side, now):
-        """Arm extension |shoulder - wrist| / shoulder width and its rate."""
+        """Arm extension |shoulder - wrist| / body scale and its rate. 15/12/2026: the body scale of _reach (max of shoulder
+        width and torso height), not the shoulder width alone, which collapses when the person is seen in profile and inflated
+        the extension and its rate."""
         if pose is None or side not in POSE:
             return None
-        ls, rs = self._pose_xy(pose, 11, self.pose_min_visibility), self._pose_xy(pose, 12, self.pose_min_visibility)
         shoulder, wrist = (self._pose_xy(pose, i, self.pose_min_visibility) for i in POSE[side])
-        if ls is None or rs is None or shoulder is None or wrist is None:
+        body = self._body_frame(pose)
+        if body is None or shoulder is None or wrist is None:
             return None
-
-        width = float(np.hypot(*(ls - rs)))
-        if not np.isfinite(width) or width <= 1e-4:
-            return None
-        extension = float(np.hypot(*(wrist - shoulder))) / width
+        extension = float(np.hypot(*(wrist - shoulder))) / body[1]
         if not np.isfinite(extension):
             return None
         rate = push(self.arm_history[side], now, extension, self.history_gap_s)
@@ -200,29 +198,34 @@ class HandSelector:
         except Exception:  # incomplete pose: no reach cue
             return None
 
-    def _reach_unsafe(self, pose, side):
-        if pose is None or side not in POSE:
-            return None
+    def _body_frame(self, pose):
+        """(torso centre, body scale) in normalised image coordinates: centre between shoulders and hips (the shoulders
+        without hips), scale = max(shoulder width, torso height); None without both shoulders."""
         ls, rs = self._pose_xy(pose, 11, self.pose_min_visibility), self._pose_xy(pose, 12, self.pose_min_visibility)
-        wrist = self._pose_xy(pose, POSE[side][1], self.pose_min_visibility)
-        if ls is None or rs is None or wrist is None:
+        if ls is None or rs is None:
             return None
-
         width = float(np.hypot(*(ls - rs)))
         if not np.isfinite(width) or width <= 1e-4:
             return None
-
-        # torso centre between shoulders and hips, scale = max(shoulder width, torso height)
         shoulders, scale = 0.5 * (ls + rs), width
-        lh, rh = self._pose_xy(pose, 23, self.hip_min_visibility), self._pose_xy(pose, 24, self.hip_min_visibility)
         centre = shoulders
+        lh, rh = self._pose_xy(pose, 23, self.hip_min_visibility), self._pose_xy(pose, 24, self.hip_min_visibility)
         if lh is not None and rh is not None:
             hips = 0.5 * (lh + rh)
             centre = 0.5 * (shoulders + hips)
             height = float(np.linalg.norm(shoulders - hips))
             if np.isfinite(height) and height > 1e-4:
                 scale = max(scale, height)
+        return centre, scale
 
+    def _reach_unsafe(self, pose, side):
+        if pose is None or side not in POSE:
+            return None
+        wrist = self._pose_xy(pose, POSE[side][1], self.pose_min_visibility)
+        body = self._body_frame(pose)
+        if body is None or wrist is None:
+            return None
+        centre, scale = body
         reach = float(np.linalg.norm(wrist - centre)) / scale
         return reach if np.isfinite(reach) else None
 
@@ -286,7 +289,10 @@ class HandSelector:
             rq = hands.get(self.requested)
             rm = self._metric(self.requested, palm_of(rq), self._ee_point(stamp), stamp, now) if rq is not None else None
             asked_out = rm is not None and rm['distance'] <= PRESENT_NEAR_M
-            self.wrong_since = (getattr(self, 'wrong_since', None) or now) if would == other and not asked_out else None
+            # 14/12/2026 (lab 11:38: 'wrong hand: right' with no hand in view): the auto copy sticks to its engaged hand also with no
+            # hand at all; the other hand must really be there
+            self.wrong_since = ((getattr(self, 'wrong_since', None) or now) if would == other and not asked_out and other in present
+                                else None)
             self.wrong_hand = other if self.wrong_since is not None and now - self.wrong_since >= 1.0 else UNKNOWN
             self.wrong_debug = f'by itself the selector would take the {NAME.get(would, "UNKNOWN")} hand'
             if self.active != self.requested:

@@ -31,10 +31,9 @@ def container_env(domain):
         'FASTRTPS_DEFAULT_PROFILES_FILE': '/ros2_ws/src/fastdds_shm.xml',   # Fast DDS shared memory, as on the real robot
         'TZ': 'UTC%+03d:%02d' % (-(time.localtime().tm_gmtoff // 3600), abs(time.localtime().tm_gmtoff) % 3600 // 60),
         'GRASP_SIM_DT': '0.001', 'GRASP_SIM_JS_EVERY': '1', 'GRASP_SIM_OUT': '/ros2_ws/src/risultati/sim', 'GRASP_SIM_SWAY_SPREAD': '0.7',
-        'FR3_D405_EXTRINSICS': '/ros2_ws/src/franka_experiments/config/d405_extrinsics_altro_lato.yaml',   # the D405 mount of the lab FR3
     }
     env.update({k: v for k, v in os.environ.items() if k.startswith('GRASP_SIM_') and k not in ('GRASP_SIM_DT', 'GRASP_SIM_OUT')})
-    env.update({k: os.environ[k] for k in ('BRAIN_ARGS', 'FOLLOWER_ARGS') if os.environ.get(k)})
+    env.update({k: os.environ[k] for k in ('BRAIN_ARGS', 'FOLLOWER_ARGS', 'FR3_D405_EXTRINSICS') if os.environ.get(k)})
     if e('VIEWER', 'false') == 'true' and os.environ.get('DISPLAY'):
         env['DISPLAY'] = os.environ['DISPLAY']
     return env
@@ -97,7 +96,10 @@ def main():
         rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode
     if logger:
         subprocess.run(['docker', 'exec', NAME, 'bash', '-c', f'pkill -INT -f "[j]oint_logger.py /ros2_ws/src/risultati/joints_{label}.npz"; true'])
-        time.sleep(3)
+        try:
+            logger[0].wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            print(f'Joint log still being written for {label}', file=sys.stderr)
     meta.update(exit_code=rc, end=time.time())
     summarise(label, meta)
 

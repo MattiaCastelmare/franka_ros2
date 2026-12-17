@@ -87,3 +87,189 @@ def test_a_cup_on_its_rim_straight_down():
     P = np.c_[0.5 + rad * np.cos(t), -0.2 + rad * np.sin(t), 0.45 + np.where(k, 0.0, z)]
     g = G.grasp(P, *_palm(0.44))
     assert g['kind'] == 'rim' and g['tilt'] < 5.0 and g['width'] < 0.012
+
+
+def test_only_valid_stable_rules_can_be_locked():
+    assert G.accepted_grasps([0.1, np.nan, np.inf], 0.3, 2)[0] == []
+    ids, q = G.accepted_grasps([0.8, 0.6, 0.9], 0.3, 2, previous=1)
+    assert ids == [1, 0, 2] and q[0] == 0.6 and np.all(np.diff(q) < 0)
+    assert G.accepted_grasps([0.8, 0.1, 0.9], 0.3, 2, previous=1)[0] == [0, 2]
+    assert G.accepted_grasps([0.8, 0.6, 0.9], 0.3, 2, previous=2)[0] == [0, 1, 2]
+
+
+def test_rule_shortlist_counts_finger_flips_only_once_when_requested():
+    p = np.zeros(3)
+    first = dict(p=p, R=np.eye(3))
+    flip = dict(p=p, R=np.diag([-1., -1., 1.]))
+    across = dict(p=p, R=np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]]))
+    shifted = dict(p=np.array([0.012, 0., 0.]), R=flip['R'])
+    options = [first, flip, across, shifted]
+    assert G.shortlist(options, 2)[1] is flip
+    selected = G.shortlist(options, 3, unique=True)
+    assert selected[0] is first and selected[1] is across and selected[2] is shifted
+
+
+def test_reach_preference_preserves_hand_clearance_priority():
+    far = dict(clear=0.02, side=0., off=0., width=0.04, depth=0.02, corner=False, reach=0.2)
+    easy = dict(far, reach=0.8)
+    near_hand = dict(far, reach=1., clear=G.HAND_PREFER / 2)
+    assert G.ranked([far, easy, near_hand], G.W)[0] is far
+    assert G.ranked([far, easy, near_hand], dict(G.W, reach=5.0)) == [easy, far, near_hand]
+
+
+def test_upright_grasps_center_the_full_span_and_respect_the_opening():
+    rng = np.random.default_rng(42)
+    angle = rng.uniform(-np.pi, np.pi, 700)
+    for radius in (0.033, 0.045):
+        P = np.c_[0.52 + radius * np.cos(angle), -0.18 + radius * np.sin(angle), rng.uniform(0.42, 0.54, len(angle))]
+        out = []
+        G.upright_grasps(P, P.mean(0), *_palm(0.41), True, False, out)
+        assert bool(out) == (radius < 0.04)
+        for c in out:
+            span = (P - c['p']) @ c['R'][:, 1]
+            assert np.isclose(span.min(), -span.max())
+            assert np.isclose(np.ptp(span), c['width'])
+            assert c['clear'] >= G.HAND_MIN
+
+
+def test_box_gaps_match_explicit_samples_along_rotated_approaches():
+    from scipy.spatial.transform import Rotation
+    rng = np.random.default_rng(16)
+    for R in Rotation.random(10, random_state=rng).as_matrix():
+        p = rng.random(3)
+        cloud = p + rng.uniform(-0.14, 0.14, (70, 3))
+        radii = rng.uniform(0., 0.01, len(cloud))
+        opening = rng.uniform(0.01, 0.08)
+        hand, fingers, free = np.inf, np.inf, True
+        for offset in set(G.BACK + G.OBJECT_BACK):
+            local = (cloud - (p - offset * R[:, 2])) @ R
+            for i, (center, half) in enumerate(G.boxes(opening)):
+                gap = np.abs(local - center) - half
+                if offset in G.BACK:
+                    dist = np.linalg.norm(np.maximum(gap, 0.), axis=1) + np.minimum(gap.max(1), 0.)
+                    hand = min(hand, (dist - radii).min())
+                if offset in G.OBJECT_BACK:
+                    nearest = gap.max(1).min()
+                    free = free and nearest >= (0.008 if i in (0, 3) else -0.001)
+                    if i in (1, 2):
+                        fingers = min(fingers, nearest)
+        assert np.isclose(G.hand_clearance(p, R, cloud, radii, opening), hand, rtol=0., atol=1e-12)
+        assert np.isclose(G.finger_margin(p, R, cloud, opening), fingers, rtol=0., atol=1e-12)
+        assert G.object_free(p, R, cloud, opening) == free
+
+
+def test_sphere_recovers_center_from_partial_depth_and_rejects_flat_or_oversize():
+    rng = np.random.default_rng(16)
+    u = rng.normal(size=(1200, 3))
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    u = u[u[:, 2] > 0.]
+    center = np.array([0.49, -0.15, 0.46])
+    P = center + 0.035 * u + rng.normal(0., 0.0003, u.shape)
+    P[:25] += 0.008
+    mid, radius = G.sphere_fit(P)
+    assert np.linalg.norm(mid - center) < 0.001 and abs(radius - 0.035) < 0.001
+    assert G.sphere_fit(_box((0.05, 0.05, 0.05))) is None
+    assert G.sphere_fit(_palm(0.42)[0]) is None
+    assert G.sphere_fit(center + 0.045 * u) is None
+    assert G.sphere_fit(P[:30]) is None
+    choices = G.sphere_grasps(P, *_palm(0.42), True, False)
+    assert choices
+    for c in choices:
+        assert c['clear'] >= G.HAND_MIN
+        assert np.linalg.norm((center - c['p']) @ c['R'][:, :2]) < 0.001
+        assert np.linalg.norm(center - c['p']) < 0.013
+
+
+def test_turn_preference_uses_current_tcp_without_overriding_clearance():
+    far = dict(clear=0.02, side=0., off=0., width=0.04, depth=0.02, corner=False)
+    flip = dict(far, R=np.diag([-1., -1., 1.]))
+    across = dict(far, R=np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]]))
+    near = dict(far, R=np.eye(3), clear=G.HAND_PREFER / 2)
+    poses = [flip, near, across]
+    assert [p['turn'] for p in G.ranked(poses, R_now=np.eye(3))] == [90., 180., 0.]
+    assert G.ranked(poses)[0] is flip
+    assert 'turn' not in flip
+
+
+def test_thumb_release_mirrors_the_hand_and_rejects_missing_landmarks():
+    kp = np.zeros((21, 3))
+    kp[1], kp[4] = [-.035, .045, 0], [.05, .01, .04]
+    kp[1:5] = np.linspace(kp[1], kp[4], 4)
+    kp[0], kp[9] = [-.075, 0, 0], [.025, 0, 0]
+    kp[5, 1], kp[17, 1] = .04, -.04
+    mirror = np.diag([1., -1., 1.])
+    path = G.release_sweep(kp, Z)
+    np.testing.assert_allclose(G.release_sweep(kp @ mirror, Z), path @ mirror)
+    # A hand body well clear of the curled thumb can intersect its extension.
+    tcp = np.array([.037, .17, .107])
+    assert G.hand_clearance(tcp, np.eye(3), kp[1:5], .01) > 0.
+    assert G.hand_clearance(tcp, np.eye(3), path, .01) < 0.
+    assert not G.release_clear(tcp, np.eye(3), path, .01)
+    assert not G.release_clear(path[-1] + [0., 0., .18], np.eye(3), path, .01)
+    assert not G.release_clear(path[-1], np.eye(3), path, .01)
+    assert G.release_clear(tcp + [.4, 0., 0.], np.eye(3), path, .01)
+    # A bent index finger is clear, but its tip crosses the gripper when it opens.
+    assert not G.release_clear(np.array([.09, .04, .015]), np.eye(3), path, .01)
+    kp[4, 1] = np.nan
+    assert G.release_sweep(kp, Z) is None
+    assert G.release_sweep(np.zeros((21, 3)), Z) is None
+
+
+def test_opposing_pads_prefer_aligned_contact_patches():
+    pts = np.array([[x, y, -.015] for x in np.linspace(-.01, .01, 5) for y in (-.03, .03)])
+    p, R = np.zeros(3), np.eye(3)
+    assert G.pad_offset(pts, p, R) == 0.
+    pts[::2, 2] += .02
+    np.testing.assert_allclose(G.pad_offset(pts, p, R), .02)
+    np.testing.assert_allclose(G.pad_offset(pts, p, np.diag([-1., -1., 1.])), .02)
+    assert G.pad_offset(pts[:3], p, R) is None
+    ok = dict(clear=.02, side=0., off=0., width=.04, depth=.02, corner=False)
+    off = dict(ok, pad_offset=.02)
+    assert G.cost(ok) == G.cost(off)
+    assert G.ranked([off, ok], dict(G.W, pad_offset=.4))[0] is ok
+
+
+def test_face_candidates_preserve_the_closing_axis_and_clearance():
+    from scipy.spatial.transform import Rotation
+    for y in (Z, -Z, np.array([.6, 0., .8])):
+        for a in G.face_approaches(y):
+            assert abs(a @ y) < 1e-10
+            assert np.isclose(np.linalg.norm(a), 1.) and a[2] <= 1e-10
+    center = np.array([.5, -.2, .45])
+    R = Rotation.from_euler('xyz', [14., 6., 23.], degrees=True).as_matrix()
+    points = (_box((.09, .055, .05)) - center) @ R.T + center
+    hand, radii = _palm(.40)
+    old = G.candidates(points, hand, radii, reach=True, preopen=False)
+    new = G.candidates(points, hand, radii, reach=True, preopen=False, aligned=True)
+    assert old and len(new) > len(old)
+    assert all('face_angle' not in c for c in old)
+    for c in new[len(old):]:
+        assert c['face_angle'] < 1e-4
+        assert c['clear'] >= G.HAND_MIN and G.object_free(c['p'], c['R'], points)
+        assert G.reachable(c['p'], c['R'][:, 2])
+        np.testing.assert_allclose(np.linalg.det(c['R']), 1.)
+    square, angled = new[-1], dict(new[-1], face_angle=20.)
+    assert G.cost(square) == G.cost(angled)
+    assert G.cost(square, dict(G.W, face=.35)) < G.cost(angled, dict(G.W, face=.35))
+
+
+def test_low_ring_reserves_space_below_the_pad_only_when_enabled():
+    t = np.linspace(0., 2 * np.pi, 120, endpoint=False)
+    for height in (.026, .09):
+        points = np.vstack([np.c_[.5 + r * np.cos(t), -.2 + r * np.sin(t), np.full_like(t, .5 + z)]
+                            for r in (.036, .04) for z in np.linspace(0., height, 12)])
+        for reserve in (0., .016):
+            choices = G.candidates(points, *_palm(.44), rim_reserve=reserve)
+            rims = [c for c in choices if c['kind'] == 'rim']
+            assert rims
+            expected = min(.022, height - reserve)
+            for c in rims:
+                np.testing.assert_allclose([c['depth'], c['p'][2]], [expected, .5 + height - expected], atol=1e-6)
+
+
+def test_quality_weight_keeps_vetoes_published_grasp_and_fallback_order():
+    scores = [.4, .9, .1, np.nan, .99, .98]
+    ids, values = G.accepted_grasps(scores, .3, 4, quality_weight=4.)
+    assert ids == [1, 0, 4, 5]
+    assert np.all(values <= np.array(scores)[ids]) and np.all(np.diff(values) < 0)
+    assert G.accepted_grasps(scores, .3, 4, previous=0, quality_weight=4.)[0] == [0, 1, 4, 5]

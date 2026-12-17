@@ -1,4 +1,4 @@
-"""Inspect mode (27/11/2026, the user: "kuka, inspect there": I point with the index finger, the robot goes over the pointed spot,
+"""Inspect mode (27/11/2026, the user: "Franka, inspect there": I point with the index finger, the robot goes over the pointed spot,
 12 cm above it, to look at it; the objects are on the robot's table: no collisions, an object there preferred to the flat table").
 
 The point comes from the tracker (/handover/inspect_target, nodes/hand_tracker.py): the index finger's ray (knuckle -> tip) cast

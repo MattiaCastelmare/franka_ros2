@@ -9,4 +9,4 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 @pytest.fixture
 def chain():
-    return KinematicChain.from_urdf(os.path.join(HERE, "iisy15_chain.urdf"), "base_link", "tool0")
+    return KinematicChain.from_urdf(os.path.join(HERE, "..", "urdf", "fr3.urdf"), "base", "fr3_hand_tcp")

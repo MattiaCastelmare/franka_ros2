@@ -45,3 +45,214 @@ def test_short_or_wide_objects_get_none():
     assert len(side(obs, cv, A, 0.50)) == 0                   # not taller than 6 cm over the palm
     obs, cv, A = can(r=0.05)
     assert len(side(obs, cv, A, 0.50)) == 0                   # 10 cm across: wider than the open gripper
+
+
+def test_retry_only_after_all_candidates_were_rejected():
+    from grasp_pose_rl import RLPoseNode
+    node = SimpleNamespace(rules_retry=0.5)
+    assert not RLPoseNode._rules_unpublished(node, 3.49, 3.)
+    assert RLPoseNode._rules_unpublished(node, 3.5, 3.)
+    node.last_published_frame = 2.98  # an earlier decision
+    assert RLPoseNode._rules_unpublished(node, 3.5, 3.)
+    node.last_published_frame = 3.
+    assert not RLPoseNode._rules_unpublished(node, 10., 3.)
+    node.rules_retry = 0.
+    assert not RLPoseNode._rules_unpublished(node, 10., 5.)
+
+
+def test_palm_side_filter_keeps_vertical_exception_only_when_palm_is_not_down():
+    from grasp_pose_base import palm_side_ok
+    angles = np.radians([0., 60., 75., 90.])
+    axes = np.column_stack([np.sin(angles), np.zeros(4), -np.cos(angles)])
+    limit = np.radians(70.)
+    assert palm_side_ok(axes, RL.Z, limit, 20.).tolist() == [True, True, False, False]
+    assert not palm_side_ok(axes, -RL.Z, limit, 20.).any()
+    assert palm_side_ok(axes, np.array([-1., 0., 0.]), limit, 20.).all()
+
+
+def test_cross_view_requires_fresh_bones_and_matching_depth():
+    from grasp_pose_rl import RLPoseNode
+    kp = np.zeros((21, 3))
+    kp[:, 0] = np.arange(21) * 0.006
+    node = SimpleNamespace(_raw21=(1., kp), rules_min_skin=10, rules_skin=0.012, rules_skel_palm=0.05)
+    def check(node, t, skin):
+        return RLPoseNode._cross_view_skeleton(node, t, skin, np.zeros(3))
+
+    assert check(node, 1.05, kp) is not None
+    assert RLPoseNode._cross_view_skeleton(node, 1.05, kp, np.ones(3)) is None
+    assert check(node, 1.2, kp) is None
+    assert check(node, 1.05, kp[:5]) is None
+    assert check(node, 1.05, kp + 0.1) is None
+    kp[7:] = np.nan
+    assert check(node, 1.05, kp) is None
+
+
+def test_closing_sweep_rejects_wrist_and_between_fingers_contacts():
+    from grasp_pose_base import closing_clear
+    points = np.ones((21, 3))
+    tips = np.zeros((2, 3))
+    tips[1, 0] = 0.2
+    axes = np.stack([np.eye(3)] * 2)
+    points[0] = [0., 0.05, 0.04]  # 29.5 mm from a finger, inside a 33 mm wrist
+    assert closing_clear(tips, axes, (1., points), 1.1, 0.033, 0.01).tolist() == [False, True]
+    points[0] = 1.
+    points[5] = [0., 0., 0.]  # pass through the open fingers, collide during closure
+    assert closing_clear(tips, axes, (1., points), 1.1, 0.033, 0.01).tolist() == [False, True]
+    assert not closing_clear(tips, axes, (1., points), 1.2, 0.033, 0.01).any()
+    points[0] = np.nan
+    assert not closing_clear(tips, axes, (1., points), 1.1, 0.033, 0.01).any()
+
+
+def test_moved_pose_rechecks_the_new_hand_frame_in_tcp_axes():
+    from grasp_pose_base import GraspPoseNode
+    kp = np.ones((21, 3))
+    kp[5] = [0., 0.04, -0.01]
+    node = SimpleNamespace(_raw21=(1., kp), closing_wrist_radius=0.033, d455_gap=0.01)
+    q = SimpleNamespace(x=0., y=0., z=0., w=1.)
+    check = GraspPoseNode._shift_clear
+    assert check(node, np.array([0.1, 0., 0.]), q, 1.05)
+    assert not check(node, np.zeros(3), q, 1.05)
+    assert not check(node, np.array([0.1, 0., 0.]), q, 1.2)
+    node.closing_wrist_radius = 0.
+    assert check(node, np.zeros(3), q, 1.2)
+
+
+def test_cached_rule_keeps_matching_bones_for_final_checks():
+    from grasp_pose_rl import RLPoseNode
+    kp = np.zeros((21, 3))
+    kp[:, 0] = np.arange(21) * 0.006
+    palm = np.array([0.6, 0., 0.5])
+    kp += palm
+    node = SimpleNamespace(
+        _raw21=(1., kp), rules_min_skin=10, rules_skin=0.012, rules_skel_palm=0.05, _hand_frame=kp,
+        _skeleton_now=None, rules_cross_view=True, _rules_seen_t=1., rules_gap=2.,
+        _rules_set=(1., palm, palm[None], np.eye(3)[None]), rules_redo=0.05,
+        _frame_palm=lambda: (1.05, palm, np.array([0., 1., 0.])),
+        _rules_unpublished=lambda *a: False, _rules_track=lambda *a: np.zeros(3),
+        get_logger=lambda: SimpleNamespace(info=lambda *a, **k: None))
+    node._cross_view_skeleton = lambda t, skin, p: RLPoseNode._cross_view_skeleton(node, t, skin, p)
+    RLPoseNode._rules_actions(node, kp, kp, palm, np.eye(3))
+    assert node._skeleton_now is not None
+    node._skeleton_now = None
+    node._raw21 = (0., kp)
+    RLPoseNode._rules_actions(node, kp, kp, palm, np.eye(3))
+    assert node._skeleton_now is None
+
+
+def test_off_palm_recovery_waits_for_matching_depth_and_resets():
+    from grasp_pose_rl import RLPoseNode
+    palm = np.array([0.6, 0., 0.5])
+    kp = np.tile(palm, (21, 1))
+    kp[:, 0] += np.arange(21) * 0.006
+    bad = (kp[:10] + 0.2, kp[1:11] + 0.2)
+    node = SimpleNamespace(
+        rules_min_skin=10, rules_skin=0.012, rules_skel_palm=0.05, rules_cross_view=True,
+        rules_cross_delay=1., rules_gap=2., rules_redo=0.05,
+        _rules_set=(1., palm, palm[None], np.eye(3)[None]), _rules_seen_t=1.,
+        _rules_unpublished=lambda *a: False, _rules_track=lambda *a: np.zeros(3),
+        get_logger=lambda: SimpleNamespace(info=lambda *a, **k: None))
+    node._cross_view_skeleton = lambda t, skin, p: RLPoseNode._cross_view_skeleton(node, t, skin, p)
+
+    def frame(t, skel=bad, skin=kp):
+        node._skeleton_now, node._raw21, node._hand_frame = skel, (t, kp), skin
+        node._frame_palm = lambda: (t, palm, np.array([0., 0., 1.]))
+        RLPoseNode._rules_actions(node, kp, kp, palm, np.eye(3))
+        return node._skeleton_now
+
+    assert frame(1.) is bad
+    assert frame(1.95) is bad
+    assert frame(2., skin=kp + 1.) is bad
+    recovered = frame(2.05)
+    assert recovered is not bad and recovered is not None
+    assert frame(2.1, skel=recovered) is recovered
+    assert frame(2.2) is bad
+    assert frame(3.2) is not bad
+    node._rules_set = (6., palm, palm[None], np.eye(3)[None])
+    node._rules_views = []
+    node._rules_why = lambda *a: None
+    assert frame(6.) is bad
+
+
+def test_palm_between_landmarks_blocks_the_closing_volume():
+    from grasp_pose_base import closing_clear
+    points = np.zeros((21, 3))
+    points[:, 2] = 0.055
+    points[0, 2] = -0.06
+    assert not closing_clear(np.zeros((1, 3)), np.eye(3)[None], (1., points), 1., 0.033, 0.01)[0]
+    points[0, 2] = 0.055
+    assert closing_clear(np.zeros((1, 3)), np.eye(3)[None], (1., points), 1., 0.033, 0.01)[0]
+
+
+def test_keep_only_the_rule_actually_published_after_collision_checks(monkeypatch):
+    import grasp_pose_rl as G
+    node = SimpleNamespace(deepen_m=0., normals=[], clearance=0.01, finger_clearance=0.01,
+                           extra_gap=0., pub_extent=None, _published_rule=None)
+    monkeypatch.setattr(G.HG, 'stamp', lambda msg: 12.)
+    candidates = {'rule': np.array([[10., 2.], [10., 7.]])}
+    for selected in (1, None):
+        monkeypatch.setattr(G.HG.GraspPoseNode, 'publish', lambda *args: selected)
+        G.RLPoseNode.publish(node, None, None, candidates)
+        assert node._published_rule == (10., 7)
+
+
+def test_locked_heading_checks_actual_orientation_and_preserves_prior_vetoes():
+    from grasp_pose_rl import RLPoseNode
+    node = SimpleNamespace(_frame_palm=lambda: (1., None, np.array([0., 0., 1.])),
+                           rules_release_margin=0., rules_palm_release_margin=0., tcp_at_depth=1., _cam_locked={0},
+                           _reach=SimpleNamespace(solve=lambda q, p, R: q if R[1, 1] > 0. else None))
+    tips = np.zeros((3, 3))
+    axes = np.stack([np.eye(3)] * 3)
+    free = np.array([True, True, False])
+    check = RLPoseNode._check_rule_poses
+    check(node, free, tips, axes, np.ones(3), (1., np.zeros(7)))
+    assert free.tolist() == [True, True, False]
+    axes[0, :, 1:] *= -1.
+    check(node, free, tips, axes, np.ones(3), (1., np.zeros(7)))
+    assert free.tolist() == [False, True, False]
+    free[0] = True
+    check(node, free, tips, axes, np.ones(3), None)
+    assert free.tolist() == [False, True, False]
+    node.rules_release_margin = .01
+    node._frame_palm = lambda: (1., None, np.array([0., 1., 0.]))
+    node._raw21 = (0., np.zeros((21, 3)))
+    check(node, free, tips, axes, np.ones(3), None)
+    assert not free.any()
+
+
+def test_track_prior_uses_depth_to_disambiguate_palm_jitter():
+    from grasp_pose_rl import RLPoseNode
+    x, y = np.meshgrid(np.arange(20) * .002, np.arange(20) * .002)
+    cloud = np.c_[x.ravel(), y.ravel(), np.full(x.size, .5)]
+    origin, drift = np.zeros(3), np.array([.01, 0., 0.])
+    node = SimpleNamespace(rules_track=True, rules_track_max=.03, _rules_ref=(cloud, origin),
+                           rules_track_prior=True, _obj_frame=cloud, _obj_frame_t=1.)
+    def track(view, last=.95):
+        node._obj_frame = view
+        node._rules_shift = (last, origin, origin)
+        return RLPoseNode._rules_track(node, 1., drift, (last, origin))
+
+    np.testing.assert_allclose(track(cloud), origin, atol=1e-10)
+    np.testing.assert_allclose(track(cloud + drift), drift, atol=1e-10)
+    np.testing.assert_allclose(track(cloud, last=.6), drift, atol=1e-10)
+    node.rules_track_prior = False
+    np.testing.assert_allclose(track(cloud), drift, atol=1e-10)
+
+
+def test_palm_release_vetoes_a_blocked_pose_and_locks_the_safe_camera_side():
+    from grasp_pose_rl import RLPoseNode
+    rotation = np.array([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])
+    node = SimpleNamespace(_frame_palm=lambda: (1., None, np.array([0., 0., 1.])),
+                           _raw21=(1., np.zeros((21, 3))), rules_palm_release_margin=.006,
+                           tcp_at_depth=1., _cam_locked=set(), _reach=SimpleNamespace(solve=lambda *args: np.zeros(7)),
+                           GR=SimpleNamespace(release_sweep=lambda *args: np.zeros((1, 3)),
+                                              release_clear=lambda p, R, *args: p[0] > 0 and R[2, 0] > 0))
+    tips = np.array([[.5, 0., 0.], [-.5, 0., 0.]])
+    axes = np.stack([rotation[:, [2, 1, 0]]] * 2)
+    free = np.ones(2, bool)
+    check = RLPoseNode._check_rule_poses
+    check(node, free, tips, axes, np.ones(2), (1., np.zeros(7)))
+    assert free.tolist() == [True, False]
+    assert node._cam_locked == {0}
+    node._raw21 = None
+    check(node, free, tips, axes, np.ones(2), (1., np.zeros(7)))
+    assert not free.any()

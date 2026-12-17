@@ -1,17 +1,10 @@
-"""The Franka Hand: the FR3's electric parallel gripper, read and commanded by the brain (1/12/2026).
+"""Franka Hand control and feedback for the FR3 handover manager.
 
-The KUKA has a PASSIVE snap gripper: a node (gripper_state) looks at it with the D405 / D455 nets to know whether it is armed,
-fired, and whether an object is in it. The Franka Hand knows its own state: the two finger joints give the opening, and the
-brain commands it. So no node and no nets: this mixin of handover_manager reads the finger joints and feeds the brain the same
-two signals the KUKA's gripper_state node published, so that the world state (follow/world_state.py), the grasp cycle and the
-voice work unchanged:
-  * on_fingers(Bool)          the KUKA's /handover/gripper_open_seen: True = open and ready (the KUKA: armed);
-  * on_belief(Float32MultiArray) the KUKA's /handover/gripper_belief: [armed, object, P(armed), P(object), ...].
-An object is in the hand when the hand was told to close, the fingers stopped moving, and they stopped wider than
-hand_empty_width_m (closed on nothing they meet at ~0 mm). The commands: close at the end of the descent (grasp_cycle.grasp_goal),
-open again by itself when it closed on nothing (the KUKA's re-arm by hand), and open in a give when the person holds the object
-(PRESENT, see hand_step).
+Finger joint positions give the opening. The SetBool service acknowledges dispatch,
+while fresh measurements after closing determine whether an object was retained.
 """
+from collections import deque
+
 import numpy as np
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
@@ -28,6 +21,7 @@ class FrankaHandMixin:
         self.hand_open_min = float(par('hand_open_min_width_m'))     # opening of a ready hand (fully open 0.08 m)
         self.hand_empty = float(par('hand_empty_width_m'))           # closed on nothing: narrower than this
         self.hand_settle_s = float(par('hand_settle_s'))
+        self.hand_window = deque() if par('hand_window_settle') else None
         self.hand_grip_s = float(par('hand_grip_s'))
         self.return_restart = bool(par('return_restart'))
         self.home_real_m, self.home_real_deg = float(par('home_real_m')), float(par('home_real_deg'))   # 10/12: HOME = the measured TCP home           # 10/12: false = back home before any new look (targets RETURN)
@@ -67,6 +61,7 @@ class FrankaHandMixin:
         self.hand_present_open_s = float(par('hand_present_open_s'))  # give: the hand at the object this long -> open
         self.hand_width, self.hand_width_t, self.hand_moving_t = None, -1e9, -1e9
         self.hand_closed_cmd, self.hand_cmd_t = False, -1e9
+        self.hand_pending = None
         self.hand_cli = self.create_client(SetBool, str(par('hand_service')))
         self.create_subscription(JointState, str(par('hand_joint_states_topic')), self.on_hand_joints, qos_profile_sensor_data)
         self.create_timer(1.0 / 30.0, self.hand_step)
@@ -81,7 +76,7 @@ class FrankaHandMixin:
         self.f_ext, self.f_ext_t = None, -1e9
         self.descend_force = float(par('hand_descend_force_n'))
         # the external force, for the touch stop or the soft contact (13/12: subscribed also for the soft contact alone)
-        if self.descend_force > 0.0 or self.soft_n > 0.0:
+        if self.descend_force > 0.0 or self.soft_n > 0.0 or self.grip_pinch_n > 0.0:
             self.create_subscription(WrenchStamped, str(par('hand_wrench_topic')), self.on_hand_wrench, qos_profile_sensor_data)
         self.descend_time = float(par('hand_descend_time_s'))
         self.early_yaw_on = bool(par('grasp_early_yaw'))            # 10/12: the wrist turns towards the grasp while following (targets.early_yaw)
@@ -97,6 +92,8 @@ class FrankaHandMixin:
         if not all(n in pos for n in self.hand_names):
             return
         w = float(sum(pos[n] for n in self.hand_names))
+        if not np.isfinite(w):
+            return
         now = self.now()
         # 10/12/2026 (FR3 twin, the cup: "closed on an object (45 mm)" then lifted, the fingers still closing, never on the wall): the
         # joint states come at up to 1 kHz, a closing finger moves ~0.1 mm per message, under 0.5 mm: the per-message change read
@@ -104,6 +101,14 @@ class FrankaHandMixin:
         ref = getattr(self, 'hand_ref_w', None)
         if self.hand_width is None or ref is None or abs(w - ref) > 0.0005:
             self.hand_moving_t, self.hand_ref_w = now, w
+        window = getattr(self, 'hand_window', None)
+        if window is not None and self.hand_closed_cmd:
+            if window and not 0.0 <= now - window[-1][0] <= self.hand_settle_s:
+                window.clear()
+            window.append((now, w))
+            # Keep one sample at or just before the start of the settling interval.
+            while len(window) > 1 and window[1][0] <= now - self.hand_settle_s:
+                window.popleft()
         self.hand_width, self.hand_width_t = w, now
 
     def on_hand_wrench(self, msg):
@@ -118,14 +123,25 @@ class FrankaHandMixin:
                 and float(np.linalg.norm(self.f_ext)) > self.descend_force)
 
     def hand_settled(self, now):
-        return self.hand_width is not None and now - self.hand_moving_t >= self.hand_settle_s
+        window = getattr(self, 'hand_window', None)
+        if window is not None and self.hand_closed_cmd:
+            if (not window or self.hand_pending is not None or not 0.0 <= now - window[-1][0] <= self.hand_settle_s
+                    or window[0][0] > window[-1][0] - self.hand_settle_s):
+                return False
+            widths = [w for _, w in window]
+            return max(widths) - min(widths) <= 0.0005
+        return (self.hand_width is not None and 0.0 <= now - self.hand_width_t <= 0.5
+                and now - self.hand_moving_t >= self.hand_settle_s and getattr(self, 'hand_pending', None) is None)
 
     def hand_holds(self, now):
         """True: closed on an object; False: closed on nothing or open; None: not known yet (moving, no joints)."""
-        if self.hand_width is None or now - self.hand_width_t > 0.5:
+        if self.hand_width is None or not 0.0 <= now - self.hand_width_t <= 0.5 or getattr(self, 'hand_pending', None) is not None:
             return None
         if not self.hand_closed_cmd:
             return False
+        start = getattr(self, 'hand_close_start', None)
+        if start is not None and self.hand_width >= start - 0.0005:
+            return None  # The action was dispatched, but the fingers have not closed.
         if not self.hand_settled(now):
             return None
         return self.hand_width >= self.hand_empty
@@ -133,19 +149,44 @@ class FrankaHandMixin:
     # -- commanding
     def hand_cmd(self, close, why=''):
         if close == self.hand_closed_cmd and self.now() - self.hand_cmd_t < 1.0:
-            return
-        self.hand_closed_cmd, self.hand_cmd_t = bool(close), self.now()
-        self.hand_moving_t = self.now()   # a command = the fingers about to move
-        if self.hand_cli.service_is_ready():
-            self.hand_cli.call_async(SetBool.Request(data=bool(close)))
-        else:
+            return True
+        if not self.hand_cli.service_is_ready():
             self.get_logger().warn('Franka Hand service not available', throttle_duration_sec=5.0)
-        self.get_logger().info(f'Franka Hand: {"close" if close else "open"}' + (f' ({why})' if why else ''))
+            return False
+        previous = self.hand_closed_cmd
+        try:
+            future = self.hand_cli.call_async(SetBool.Request(data=bool(close)))
+        except RuntimeError as exc:
+            self.get_logger().warn(f'Franka Hand dispatch failed: {exc}')
+            return False
+        if close:
+            self.hand_close_start = self.hand_width
+        if getattr(self, 'hand_window', None) is not None:
+            self.hand_window.clear()
+        self.hand_pending = future
+        self.hand_closed_cmd, self.hand_cmd_t = bool(close), self.now()
+        self.hand_moving_t = self.hand_cmd_t
 
-    # -- the KUKA's gripper signals, every 1/30 s
+        def dispatched(done):
+            if self.hand_pending is not done:
+                return
+            self.hand_pending = None
+            try:
+                sent = done.result().success
+            except Exception as exc:
+                self.get_logger().warn(f'Franka Hand service error: {exc}')
+                sent = False
+            if not sent:
+                self.hand_closed_cmd, self.hand_cmd_t = previous, -1e9
+                self.get_logger().warn('Franka Hand command rejected')
+
+        future.add_done_callback(dispatched)
+        self.get_logger().info(f'Franka Hand: {"close" if close else "open"}' + (f' ({why})' if why else ''))
+        return True
+
     def hand_step(self):
         now = self.now()
-        if self.hand_width is None:
+        if self.hand_width is None or not 0.0 <= now - self.hand_width_t <= 0.5:
             return
         open_ready = (not self.hand_closed_cmd) and self.hand_width >= self.hand_open_min and self.hand_settled(now)
         self.on_fingers(Bool(data=bool(open_ready)))

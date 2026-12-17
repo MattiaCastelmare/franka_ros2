@@ -3,13 +3,15 @@
   position     palm = mean of MCP 5/9/17; valid if all three are TRACKING or PREDICT_ONLY, >= 1
                TRACKING and <= max_position_age_s old; fresh if all three are TRACKING
   velocity     W75 (utils/palm_velocity.py), fed with fresh palms only
-  prediction   all three MCP lost: constant-velocity palm from the last fresh one, up to
-               max_prediction_age_s, variance = Kalman + calibrated q97.5 error
+  prediction   all three MCP lost: palm from the last fresh one with its W75 velocity decaying as
+               exp(-age / prediction_velocity_decay_s) (0 = constant velocity), up to max_prediction_age_s,
+               variance = Kalman + calibrated q97.5 error
   orientation  palm normal (anatomical sign, then temporal continuity) -> GUARD60 (a jump > 60 deg
                needs a second coherent frame) -> One-Euro; longitudinal axis = palm - wrist in the plane
 A change of physical hand (LEFT <-> RIGHT) resets velocity, prediction and orientation.
 """
 
+import math
 import time
 
 import numpy as np
@@ -75,6 +77,9 @@ class HandStateStage:
         self.max_position_age_s = float(param('max_position_age_s'))
         self.enable_prediction_bridge = bool(param('enable_prediction_bridge'))
         self.max_prediction_age_s = float(param('max_prediction_age_s'))
+        # 15/12: a decaying velocity beat the constant one on 25 KUKA runs (300 ms, moving hand: palm error
+        # median 56 -> 43 mm, velocity error 243 -> 168 mm/s); the q97.5 table is calibrated for tau 0.15 s
+        self.prediction_velocity_decay_s = float(param('prediction_velocity_decay_s'))
         self.w75_gap_reset_s = float(param('w75_gap_reset_s'))
         if self.max_prediction_age_s <= 0.0:
             raise ValueError('max_prediction_age_s must be > 0')
@@ -137,7 +142,8 @@ class HandStateStage:
             self.anchor = (float(now), p.copy(), v.copy())
 
     def prediction_bridge_state(self, msg, now):
-        """Constant-velocity palm while all MCP 5/9/17 are PREDICT_ONLY, within max_prediction_age_s."""
+        """Palm from the anchor while all MCP 5/9/17 are PREDICT_ONLY, within max_prediction_age_s: the anchor
+        velocity decays with time constant prediction_velocity_decay_s (0 = constant velocity)."""
         if not self.enable_prediction_bridge or self.anchor is None:
             return None
         if not all(int(msg.landmark_state[i]) == F.PREDICT_ONLY for i in self.PALM_INDICES):
@@ -155,7 +161,12 @@ class HandStateStage:
         q975 = prediction_q975_error_m(age, float(np.linalg.norm(v0)))
         if not np.isfinite(q975):
             return None
-        predicted = p0 + v0 * age
+        tau = self.prediction_velocity_decay_s
+        if tau > 0.0:
+            decay = math.exp(-age / tau)
+            predicted, velocity = p0 + v0 * tau * (1.0 - decay), v0 * decay
+        else:
+            predicted, velocity = p0 + v0 * age, v0.copy()
         if not np.isfinite(predicted).all():
             return None
         # the Kalman covariance already grows during PREDICT_ONLY: add the calibrated W75 error
@@ -163,7 +174,7 @@ class HandStateStage:
         kalman = (np.zeros(3, dtype=float) if not np.isfinite(variances).all()
                   else np.sum(np.maximum(variances, 0.0), axis=0) / 9.0)
         return {'valid': True, 'fresh': False, 'predicted': True, 'age_s': age, 'position': predicted,
-                'variance': kalman + (q975 / PREDICTION_CHI3_Q975_RADIUS) ** 2, 'velocity': v0.copy()}
+                'variance': kalman + (q975 / PREDICTION_CHI3_Q975_RADIUS) ** 2, 'velocity': velocity}
 
     # ------------------------------------------------------------ orientation
     def _reset_normal_filter(self, now, normal, handedness):

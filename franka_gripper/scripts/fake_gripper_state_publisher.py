@@ -15,6 +15,7 @@
 
 import rclpy
 from rclpy import Parameter
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
 
@@ -49,9 +50,13 @@ def main(args=None):
 
     state_publisher = FakeGripperStatePublisher()
 
-    rclpy.spin(state_publisher)
-    state_publisher.destroy_node()
-    rclpy.shutdown()
+    try:
+        rclpy.spin(state_publisher)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        state_publisher.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

@@ -15,7 +15,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 from franka_thales_experiments.utils.params import yaml_params
 
-PROMPT = ('Franka, follow. Franka, grasp. Franka, take it. Franka, go home. Franka, go work. Franka, go candle. Franka, say no. '
+PROMPT = ('Franka, follow. Franka, grasp. Franka, take it. Franka, go home. Franka, go ready. Franka, go handover. Franka, say no. '
           'Franka, give it to me. Franka, release. Franka, gestures. Stop.')
 
 

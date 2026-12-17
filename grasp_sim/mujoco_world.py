@@ -36,6 +36,7 @@ from fastmath import fcross, fnorm  # noqa: E402  9/12: fast 3-vector cross / no
 import rclpy
 from geometry_msgs.msg import PoseStamped, TransformStamped, WrenchStamped
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
+from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.node import Node
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, JointState
@@ -50,6 +51,7 @@ FR3_XML = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'franka
 # libfranka (controllore in coppia a 1000 Hz, franka_bringup/config/controllers.yaml update_rate). Prima: 2 ms (500 Hz).
 DT = float(os.environ.get('GRASP_SIM_DT', '0.001'))
 CAMERA_DT = 1.0 / 30.0
+COMPACT = os.environ.get('GRASP_SIM_COMPACT') == '1'
 # 13/12/2026: the external wrench's rate. The real franka_robot_state_broadcaster publishes at the controller's rate (1 kHz); here
 # with the TF at 30 Hz unless GRASP_SIM_WRENCH_HZ asks more (the robot-to-human release reacts to a pull within a few ms)
 WRENCH_DT = 1.0 / float(os.environ.get('GRASP_SIM_WRENCH_HZ', '30'))
@@ -84,6 +86,47 @@ JS_Q_STD = np.array([59.8, 38.2, 84.8, 120.0, 58.1, 118.7, 10.2]) * 1e-6
 JS_DQ_STD = np.array([1.30, 1.10, 1.47, 1.54, 1.31, 1.62, 1.52]) * 1e-3
 
 
+def _depth_kernel(depth, samples, sigma, lo, hi):
+    """Same float32 order and round-to-even as DepthNoise and the 16UC1 conversion."""
+    result = np.empty(depth.shape, np.uint16)
+    src, dst = depth.ravel(), result.ravel()
+    for i in range(src.size):
+        d = src[i]
+        if lo < d < hi:
+            noisy = d * d * sigma * samples[i] + d
+            dst[i] = np.uint16(min(max(np.rint(noisy * np.float32(1000)), 0), 65535))
+        else:
+            dst[i] = 0
+    return result
+
+
+_compiled_depth = None
+if COMPACT:
+    try:
+        from numba import njit
+    except ImportError:
+        pass  # The regular NumPy path works without Numba.
+    else:
+        _compiled_depth = njit(cache=True)(_depth_kernel)
+
+
+def depth_mm(depth, noise):
+    if _compiled_depth is not None and depth.dtype == np.float32:
+        return _compiled_depth(depth, noise.samples(depth), np.float32(noise.sigma),
+                               np.float32(noise.lo), np.float32(noise.hi))
+    z = noise(depth)
+    z *= 1000.
+    np.rint(z, out=z)
+    return np.clip(z, 0, 65535, out=z).astype(np.uint16)
+
+
+def image_bytes(frame):
+    """Copy the contiguous image into the ROS array without a temporary bytes object."""
+    data = array.array('B')
+    data.frombytes(memoryview(np.ascontiguousarray(frame)).cast('B'))
+    return data
+
+
 def qdot_envelope(q, margin=QDOT_MARGIN):
     up = -V_OFF + np.sqrt(np.maximum(0.0, 2.0 * DECEL * (Q_REF_HI - q)))
     lo = -V_OFF + np.sqrt(np.maximum(0.0, 2.0 * DECEL * (q - Q_REF_LO)))
@@ -96,6 +139,8 @@ GEOM = {'sphere': mujoco.mjtGeom.mjGEOM_SPHERE, 'cylinder': mujoco.mjtGeom.mjGEO
 # reflected inertia of the geared finger drive: < 1 mm
 YIELD_N = 15.0   # 10/12/2026: the person gives way over this robot-hand force
 YIELD_TAU = 0.5
+# For contact validation keep robot-person collisions on even during scripted withdrawal.
+STRICT_CONTACT = os.environ.get('GRASP_SIM_STRICT_CONTACT') == '1'
 LETGO_OPEN_S = 1.0   # 10/12/2026: the released object free of the hand this long
 STIFF_S, FINGER_ARMATURE = 0.004, 1.0  # 1/12: 4 ms fissi (= 2 dt del vecchio passo da 2 ms): stesso contatto a 1 kHz
 ROBOT, HAND = 3, 2             # contype / conaffinity bits: robot-hand and robot-objects collide, hand-objects not
@@ -173,6 +218,9 @@ def build_model():
         body.pos = [0.0, 0.0, 0.0584]
         body.add_joint(name=joint, type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0.0, 1.0, 0.0],
                        range=[0.0, scene.FINGER_OPEN_M], limited=mujoco.mjtLimited.mjLIMITED_TRUE,
+                       # The default 20 ms stop lets the pads cross by over 1 cm
+                       # if an object slips. Stiffen only the joint end stops.
+                       solref_limit=[2.0 * DT, 1.0],
                        damping=2.0, armature=FINGER_ARMATURE, frictionloss=0.0)
 
     # cameras: MuJoCo looks along -z with y up, the optical frame along z with y down
@@ -341,6 +389,14 @@ HANDS_NOT = ('pb_body', 'pb_head', 'chest', 'foot', 'knee', 'delt', 'upper', 'th
 PROF_C = {} if os.environ.get('GRASP_SIM_PROFILE', '0') == '1' else None   # 9/12: wall time inside control()
 
 
+def grasp_force_limit():
+    """Twin-only setpoint for a new grasp. Keep the controller default as the upper bound."""
+    force = float(os.environ.get('GRASP_SIM_GRASP_FORCE_N', scene.GRASP_FORCE_N))
+    if not 0.0 < force <= scene.GRASP_FORCE_N:
+        raise ValueError(f'GRASP_SIM_GRASP_FORCE_N must be in (0, {scene.GRASP_FORCE_N}]')
+    return force
+
+
 class World(Node):
 
     def __init__(self, model, data):
@@ -421,6 +477,7 @@ class World(Node):
         self.create_subscription(Bool, '/grasp_sim/gripper', self._on_gripper_cmd, 10)
         # 13/12/2026 robot-to-human: the Franka Hand's grip force and speed (the brain's give: loosen, open slowly) and the receiver's
         # grab of the object the robot holds (/grasp_sim/r2h_grab True: the hand takes it where it is; False: lets go)
+        self.grasp_force = grasp_force_limit()
         self.grip_force, self.grip_speed = scene.GRASP_FORCE_N, scene.GRIPPER_SPEED_M_S
         self.create_subscription(Float64MultiArray, '/grasp_sim/gripper_force', self._on_gripper_force, 10)
         self.r2h = None   # (equality id, object) of the receiver's grab
@@ -791,7 +848,9 @@ class World(Node):
             except Exception as e:
                 self.get_logger().warn(f'GRIP DEBUG failed: {e}')
         if msg.data and not self.close:   # 13/12: a new grasp with the Franka Hand's own force and speed
-            self.grip_force, self.grip_speed = scene.GRASP_FORCE_N, scene.GRIPPER_SPEED_M_S
+            self.grip_force, self.grip_speed = self.grasp_force, scene.GRIPPER_SPEED_M_S
+        elif not msg.data and self.close and self.grip_force == self.grasp_force:
+            self.grip_force = scene.GRASP_FORCE_N
         self.close = msg.data
 
     def _on_gripper_force(self, msg):
@@ -1134,7 +1193,7 @@ class World(Node):
                 # robot"): the giver's fingers are rigid and scripted: opening against the closed gripper they pushed with 100-5000 N and
                 # tripped the FR3's reflexes. A person's fingers give way: from the release they do not push the robot until the hand is
                 # 12 cm away from the gripper. Before the release every touch counts as always.
-                if want is None and self.close and getattr(self, 'giver_soft', None) is None:
+                if not STRICT_CONTACT and want is None and self.close and getattr(self, 'giver_soft', None) is None:
                     hs = set(self.handbody.values()) | getattr(self, 'tb_robot', set())
                     gs = [g for g in range(m.ngeom) if int(m.geom_bodyid[g]) in hs and (m.geom_contype[g] or m.geom_conaffinity[g])]
                     self.giver_soft = (d.time, {g: (int(m.geom_contype[g]), int(m.geom_conaffinity[g])) for g in gs})
@@ -1550,20 +1609,23 @@ class World(Node):
             if names is not None and name not in names:
                 continue
             r, (w, h, K) = renderers[name], scene.camera_info(name)
-            rgb = None
-            r.update_scene(d, camera=name)
-            rgb = r.render()
-            r.enable_depth_rendering()
-            r.update_scene(d, camera=name)
-            depth = self.noise[name](r.render())
-            r.disable_depth_rendering()
             pubs = self.cam_pubs[name]
+            # In lockstep the simulated tracker consumes main depth and
+            # CameraInfo. Render main colour whenever a listener needs it.
+            colour = not COMPACT or name != 'main' or pubs['rgb'].get_subscription_count() > 0
+            r.update_scene(d, camera=name)
+            rgb = r.render() if colour else None
+            r.enable_depth_rendering()
+            if not COMPACT:
+                r.update_scene(d, camera=name)
+            mm = depth_mm(r.render(), self.noise[name])
+            r.disable_depth_rendering()
             header = lambda: Header(stamp=stamp, frame_id=c['frame'])
-            pubs['rgb'].publish(Image(header=header(), height=h, width=w, encoding='rgb8', step=3 * w,
-                                      data=array.array('B', rgb.tobytes())))
-            mm = np.clip(np.round(depth * 1000.0), 0, 65535).astype(np.uint16)
+            if colour:
+                pubs['rgb'].publish(Image(header=header(), height=h, width=w, encoding='rgb8', step=3 * w,
+                                          data=image_bytes(rgb)))
             pubs['depth'].publish(Image(header=header(), height=h, width=w, encoding='16UC1', step=2 * w,
-                                        data=array.array('B', mm.tobytes())))
+                                        data=image_bytes(mm)))
             info = CameraInfo(header=header(), height=h, width=w, distortion_model='plumb_bob', d=[0.0] * 5,
                               k=list(map(float, K.ravel())), r=[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                               p=[K[0, 0], 0.0, K[0, 2], 0.0, 0.0, K[1, 1], K[1, 2], 0.0, 0.0, 0.0, 1.0, 0.0])
@@ -1580,7 +1642,7 @@ class World(Node):
                 lut[self.obj_geoms.get(on_, np.zeros(0, int)) + 1] = True
                 mask = (lut[seg[..., 0] + 1] & (seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM))).astype(np.uint8) * 255
                 self.mask_pub.publish(Image(header=header(), height=h, width=w, encoding='mono8', step=w,
-                                            data=array.array('B', mask.tobytes())))
+                                            data=image_bytes(mask)))
                 if HANDS_MASK:
                     # 12/12 (the user: "the twin's hand mask, as the KUKA's hand-object net"): the person's hand, fingers, wrist and
                     # forearm pixels on the D405 (the net's hand class), perfect; grasp_sim adds the detector's errors
@@ -1600,7 +1662,7 @@ class World(Node):
                     # forearm are in view), the palm / finger geoms where they show
                     hm = ((hl[seg[..., 0] + 1] & (seg[..., 1] == int(mujoco.mjtObj.mjOBJ_GEOM)))
                           | (np.isin(seg[..., 0], self._hands_skins) & (seg[..., 1] == int(mujoco.mjtObj.mjOBJ_SKIN)))).astype(np.uint8) * 255
-                    self.hands_pub.publish(Image(header=header(), height=h, width=w, encoding='mono8', step=w, data=array.array('B', hm.tobytes())))
+                    self.hands_pub.publish(Image(header=header(), height=h, width=w, encoding='mono8', step=w, data=image_bytes(hm)))
 
 
 def make_renderers(model):
@@ -1768,7 +1830,18 @@ def main():
     world = World(model, data)
     executor = SingleThreadedExecutor()
     executor.add_node(world)
-    threading.Thread(target=executor.spin, daemon=True).start()
+    def spin_world():
+        try:
+            executor.spin()
+        except ExternalShutdownException:
+            pass  # The launch process shut down the ROS context.
+        except _rclpy.RCLError as exc:
+            # SIGINT can invalidate the context between the spin check and wait set creation.
+            if rclpy.ok() or 'failed to initialize wait set: the given context is not valid' not in str(exc):
+                raise
+
+    spin_thread = threading.Thread(target=spin_world, daemon=True)
+    spin_thread.start()
     world.declare_parameter('viewer', True)
     viewer = (mujoco.viewer.launch_passive(model, data, show_left_ui=False, show_right_ui=False)
               if world.get_parameter('viewer').value and os.environ.get('DISPLAY') else None)
@@ -1955,6 +2028,8 @@ def main():
             VREC.close()
         if viewer is not None:
             viewer.close()
+        executor.shutdown()
+        spin_thread.join()
         world.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

@@ -18,7 +18,7 @@ import os
 import numpy as np
 import yaml
 
-CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'franka_experiments', 'config')
+CONFIG = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'franka_thales_experiments', 'config')
 
 Q_HOME = (-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939)  # first joint state of the 1005 bag
 JOINTS = tuple(f'fr3_joint{i}' for i in range(1, 8))
@@ -74,10 +74,18 @@ class DepthNoise:
         self.sigma, (self.lo, self.hi), self.rng = c['noise_at_1m'], c['depth_range'], rng
         self.normal = rng.standard_normal(2 * w * h, dtype=np.float32)
 
-    def __call__(self, depth):
+    def samples(self, depth):
         start = int(self.rng.integers(0, self.normal.size - depth.size))
-        z = depth + self.normal[start:start + depth.size].reshape(depth.shape) * (self.sigma * depth ** 2)
-        return np.where((depth > self.lo) & (depth < self.hi), z, 0.0)
+        return self.normal[start:start + depth.size]
+
+    def __call__(self, depth):
+        samples = self.samples(depth)
+        z = np.square(depth)
+        z *= self.sigma
+        z *= samples.reshape(depth.shape)
+        z += depth
+        z[~((depth > self.lo) & (depth < self.hi))] = 0.
+        return z
 
 
 # ------------------------------------------------------------ hand
@@ -398,9 +406,14 @@ def lowest_z(name, R):
 
 def object_in_hand(name):
     """(position, rotation) of the object frame in the hand frame."""
-    x, y, z = np.eye(3)
     if name in OFFER:  # 2/12: this trial's offer (offer_placement)
         return np.asarray(OFFER[name]['t'], float), np.asarray(OFFER[name]['R'], float)
+    return _nominal_in_hand(name)
+
+
+def _nominal_in_hand(name):
+    # A previous trial's placement of the pen must not move other objects.
+    x, y, z = np.eye(3)
     if name == 'ball':  # on the palm (skin ~1.2 cm in front of the landmark plane)
         return np.array([-0.005, 0.0, 0.047]), np.eye(3)
     if name == 'screwdriver':
@@ -420,12 +433,12 @@ def object_in_hand(name):
         half, lying = (UNSEEN_ON_PALM if name in UNSEEN_ON_PALM else U_ON_PALM)[name]
         return np.array([-0.005, 0.0, 0.012 + half]), (np.column_stack([y, z, x]) if lying else np.eye(3))
     if name in U_PINCH:  # as the pen, the pads 2 cm from the object's near end
-        t, R = object_in_hand('pen')
+        t, R = _nominal_in_hand('pen')
         return t + U_PINCH[name] * R[:, 2], R
     if name in U_FIST:  # as the hammer: the centre this far above the fist, on the thumb side
         return _power_centre() + np.array([0.0, -U_FIST[name], 0.0]), np.column_stack([x, z, -y])
     if name == 'watch':  # held by the end of the strap between thumb and index pads, as the pen, the case out (5 cm along it)
-        t, R = object_in_hand('pen')
+        t, R = _nominal_in_hand('pen')
         R = R @ np.column_stack([x, -z, y])  # the strap (local y) along the pen axis, pointing back to the hand
         # 10/11: R[:, 1] is minus the pen axis, so '+ 0.05 * R[:, 1]' put the case 3 cm BEHIND the pinch, inside the thumb and index
         # (1.3 cm into the hand surface), with a 3 cm stub of strap out: every grasp closed on the stub against the fingers (23/80).
@@ -438,7 +451,7 @@ def object_in_hand(name):
         Ry = np.array([[np.cos(a), 0.0, np.sin(a)], [0.0, 1.0, 0.0], [-np.sin(a), 0.0, np.cos(a)]])
         return np.array([0.005, 0.0, 0.045]), Ry @ np.column_stack([-y, x, z])
     if name == 'phone_lab':  # by one end between thumb and fingers, as the watch
-        t, R = object_in_hand('pen')
+        t, R = _nominal_in_hand('pen')
         R = R @ np.column_stack([x, -z, y])
         return t - 0.04 * R[:, 1], R  # 10/11, the watch's sign error: the phone out of the hand, its last 2.4 cm between the pads
     if name == 'tape_lab':  # flat on the cupped palm
@@ -676,15 +689,23 @@ def offer_set(name, mode, side, rng):
     OFFER.pop(name, None)
     pl = _grips().place(name, mode, object_points(name, 400), rng)
     if pl is None:
-        return None
-    post, palm, t, R, gp = pl['posture'], pl['palm'], pl['t'], pl['R'], pl['grip']
+        # Some handles and flat objects do not fit the generic section test.
+        # Mirror the scene's existing placement instead of offering twice on
+        # the right. Nominal poses need the world's skin offset.
+        if not ((mode == 'pinch' and (name in U_PINCH or name == 'phone_lab'))
+                or (mode == 'fist' and (name in U_FIST or name in ('hammer', 'banana_lab')))):
+            return None
+        post, palm, gp = hand_posture(name), OBJECTS[name]['palm'], None
+        t, R = _nominal_in_hand(name)
+    else:
+        post, palm, t, R, gp = pl['posture'], pl['palm'], pl['t'], pl['R'], pl['grip']
     t, R = np.asarray(t, float).copy(), np.asarray(R, float).copy()
     M = np.diag([1.0, -1.0, 1.0])
     if side == 'l':
         t, R, post = M @ t, M @ R @ M, post + '_l'
         gp = None if gp is None else M @ np.asarray(gp, float)
     OFFER[name] = dict(posture=post, palm=palm, t=t.tolist(), R=R.tolist(), mode=mode, side=side)
-    OFFER[name].update(skin=True, upright=name in _grips().UPRIGHT and mode not in ('end', 'onfingers', 'fist_neck', 'fist_base'), pose=mode,   # 12/12: a bottle laid in the 'end' pose
+    OFFER[name].update(skin=pl is not None, upright=name in _grips().UPRIGHT and mode not in ('end', 'onfingers', 'fist_neck', 'fist_base'), pose=mode,   # 12/12: a bottle laid in the 'end' pose
                        grip=None if gp is None else np.asarray(gp, float).tolist())
     return OFFER[name]
 

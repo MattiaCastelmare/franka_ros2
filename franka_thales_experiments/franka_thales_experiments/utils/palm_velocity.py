@@ -213,14 +213,16 @@ class W75VelocityEstimator:
 
 
 # ------------------------------------------------------------ prediction uncertainty
-# q97.5 of the 3-D palm error [mm] of the W75 constant-velocity prediction, calibrated offline
-# per speed class and horizon.
+# q97.5 of the 3-D palm error [mm] of the W75 prediction with damped velocity (tau 0.15 s, hand_state_stage),
+# calibrated offline per speed class and horizon (15/12/2026: 25 KUKA archive runs, gaps simulated from every fresh
+# palm, target = the fresh palm at the horizon). The previous constant-velocity table underestimated the fast class
+# on these runs (300 ms: 297 mm in the table, 578 mm measured); damping brings it to 428 mm.
 PREDICTION_HORIZONS_MS = np.asarray((33, 67, 100, 133, 167, 200, 250, 300), dtype=float)
 PREDICTION_Q975_MM = {
-    'slow': np.asarray((15.143, 20.815, 30.395, 37.848, 49.529, 66.295, 84.938, 108.248), dtype=float),
-    'low': np.asarray((25.957, 40.220, 61.148, 84.904, 91.217, 104.230, 139.686, 179.249), dtype=float),
-    'medium': np.asarray((48.072, 69.596, 90.289, 106.856, 106.349, 134.713, 182.454, 233.515), dtype=float),
-    'fast': np.asarray((48.820, 86.009, 99.605, 128.562, 162.389, 205.623, 246.683, 296.686), dtype=float),
+    'slow': np.asarray((12.142, 16.810, 21.936, 28.219, 36.823, 45.809, 64.520, 82.043), dtype=float),
+    'low': np.asarray((19.930, 31.557, 45.313, 62.286, 82.038, 105.011, 141.786, 182.245), dtype=float),
+    'medium': np.asarray((28.549, 49.687, 75.531, 112.048, 150.291, 186.655, 244.272, 291.184), dtype=float),
+    'fast': np.asarray((46.677, 90.621, 140.154, 193.830, 247.244, 301.567, 378.438, 427.854), dtype=float),
 }
 PREDICTION_CHI3_Q975_RADIUS = 3.057515920563  # q97.5 radius of a 3-D standard normal
 

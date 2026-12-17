@@ -107,6 +107,8 @@ hand_tracker:
       max_position_age_s: 0.101
       enable_prediction_bridge: true
       max_prediction_age_s: 0.3
+      # velocity of the predicted palm decays with this time constant [s] (0 = constant velocity)
+      prediction_velocity_decay_s: 0.15
       # W75 histories restart when no fresh palm came for this long [s] (shorter than lost_timeout)
       w75_gap_reset_s: 0.2
 
@@ -134,7 +136,9 @@ hand_distance:
     # palm One Euro 0.8 / 1.5), 'in play' = held out and not out of play by the body (far, not held forward, down along the body, at the
     # face) over hold_s; on /handover/observer in_play / in_play_reason / base_distance. The brain reads it (observer_in_play there)
     observer_in_play: true
-    observer_max_dist: 0.85
+    # 15/12/2026: the KUKA tuning of 14/12 (kuka-thales 3bdb34e, scripts/observer_fit.py on the 52 labelled lab bags: an offer held
+    # forward at 82-90 cm was 'far' for 25 s): held out from 0.95 m, out of play beyond 0.90 m or less than 0.30 m forward of the shoulders
+    observer_max_dist: 0.95
     observer_offer_zone: 0.75
     observer_offer_reach: 0.08
     observer_offer_win: 1.5
@@ -147,8 +151,8 @@ hand_distance:
     observer_palm_min_cutoff: 0.8
     observer_palm_beta: 1.5
     observer_hold_s: 0.3
-    observer_max_base_m: 0.75
-    observer_min_fwd_m: 0.20
+    observer_max_base_m: 0.90
+    observer_min_fwd_m: 0.30
     observer_min_h_rel: 0.25
     observer_min_face_m: 0.25
     # 1-sigma camera-robot calibration error [m], added to the palm covariance in distance_sigma

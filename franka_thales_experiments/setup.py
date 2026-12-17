@@ -17,7 +17,7 @@ setup(
         ("share/" + package_name + "/config/params/profiles", glob("config/params/profiles/*.yaml")),
         ("share/" + package_name + "/scripts", glob("scripts/*.py")),
         # the FR3 URDF (with the Franka Hand), for containers without franka_description
-        ("share/" + package_name + "/urdf", glob("urdf/*.urdf") + glob("urdf/*.yaml")),
+        ("share/" + package_name + "/urdf", ["urdf/fr3.urdf"]),
         # FR3 RL grasp policy and evaluator (models/rl_grasp, 4/11/2026; ~4 MB)
         ("share/" + package_name + "/models/rl_grasp", glob("models/rl_grasp/*.pt")),
         ("share/" + package_name + "/models/rl_grasp/gq5d", glob("models/rl_grasp/gq5d/*.pt")),
@@ -27,9 +27,9 @@ setup(
     zip_safe=True,
     maintainer="Federico Urbini",
     maintainer_email="federico@example.invalid",
-    description="Handover persona-robot sul Franka FR3: stessa struttura di kuka_thales_experiments (repo kuka-thales)",
+    description="Handover persona-robot sul Franka FR3 con Franka Hand",
     license="Apache-2.0",
-    tests_require=["pytest"],
+    extras_require={"test": ["pytest"]},
     entry_points={
         "console_scripts": [
             "pose_server = franka_thales_experiments.nodes.pose_server:main",

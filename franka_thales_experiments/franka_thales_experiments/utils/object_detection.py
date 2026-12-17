@@ -8,8 +8,7 @@ import numpy as np
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Image
 
-# perception models: under /ros2_ws in the Franka container; on the KUKA set HANDOVER_MODELS_ROOT
-MODELS_ROOT = os.environ.get('HANDOVER_MODELS_ROOT', '/ros2_ws')
+MODELS_ROOT = os.environ.get('HANDOVER_MODELS_ROOT', '/ros2_ws/src/.fr3_assets/models')
 # the light hand-object network (YOLO11s-seg run11_ep1, 61 MB, not in git)
 YOLO_WEIGHTS = os.environ.get('HANDOVER_YOLO_WEIGHTS', f'{MODELS_ROOT}/hand_object_yolo/base2_ep10.pt')   # 19/11: the new base (lab_data/yolo_ft, obiettivi_2026-11-19.md); run11_ep1.pt stays next to it
 

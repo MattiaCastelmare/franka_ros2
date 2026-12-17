@@ -9,20 +9,27 @@ from franka_thales_experiments.utils.urdf_chain import (
     rpy_to_matrix,
 )
 
-HOME = np.array([0.0, -np.pi / 2, np.pi / 2, 0.0, 0.0, 0.0])
+READY = np.array([0., -np.pi / 4, 0., -3 * np.pi / 4, 0., np.pi / 2, np.pi / 4])
 
 
 def test_chain_structure(chain):
-    assert chain.joint_names == [f"joint_{i}" for i in range(1, 7)]
-    assert np.isclose(chain.upper[1], 0.8726646259971648)
-    assert np.isclose(chain.max_velocity[5], 7.504909)
+    assert chain.joint_names == [f"fr3_joint{i}" for i in range(1, 8)]
+    assert np.isclose(chain.upper[1], 1.8361)
+    assert np.isclose(chain.max_velocity[5], 4.18)
 
 
-def test_home_pose(chain):
-    # Upper arm vertical (0.3 + 0.385) and forearm + flange forward (0.367 + 0.178)
-    T = chain.forward(HOME)
-    assert np.allclose(T[:3, 3], [0.545, 0.0, 0.685], atol=1e-9)
-    assert np.allclose(T[:3, 2], [1.0, 0.0, 0.0], atol=1e-9)
+def test_ready_pose(chain):
+    T = chain.forward(READY)
+    assert np.allclose(T[:3, 3], [0.306890567, 0., 0.486882052], atol=1e-8)
+    assert np.allclose(T[:3, 2], [0., 0., -1.], atol=1e-9)
+
+
+def test_seventh_joint_only_move():
+    from franka_thales_experiments.nodes.pose_server import plan_phases
+    target = READY.copy()
+    target[-1] += 0.2
+    points = plan_phases(READY, target, 0.3, 2.5)
+    assert len(points) == 1 and np.allclose(points[0][0], target)
 
 
 def test_jacobian_matches_finite_differences(chain):
@@ -44,16 +51,16 @@ def test_jacobian_matches_finite_differences(chain):
 
 
 def test_point_jacobian_on_intermediate_link(chain):
-    q = np.array([0.3, -1.2, 1.0, 0.4, 0.8, -0.5])
+    q = READY.copy()
     point = [0.1, 0.02, -0.2]
-    positions, jacobians = chain.point_jacobians(q, [("link_2", point)])
+    positions, jacobians = chain.point_jacobians(q, [("fr3_link2", point)])
     eps = 1e-6
     for i in range(chain.n_joints):
-        dq = np.zeros(6)
+        dq = np.zeros(chain.n_joints)
         dq[i] = eps
-        p1, _ = chain.point_jacobians(q + dq, [("link_2", point)])
+        p1, _ = chain.point_jacobians(q + dq, [("fr3_link2", point)])
         assert np.allclose((p1[0] - positions[0]) / eps, jacobians[0][:, i], atol=1e-5)
-    # The joints after link_2 do not move the point
+    # The joints after fr3_link2 do not move the point
     assert np.allclose(jacobians[0][:, 2:], 0.0)
 
 
@@ -77,14 +84,14 @@ def test_orientation_error_is_axis_angle():
 
 
 def test_damped_pseudoinverse_is_exact_away_from_singularities(chain):
-    q = np.array([0.3, -1.2, 1.0, 0.4, 0.8, -0.5])
+    q = READY.copy()
     J = chain.jacobian(q)
-    assert np.allclose(damped_pseudoinverse(J) @ J, np.eye(6), atol=1e-8)
+    assert np.allclose(J @ damped_pseudoinverse(J), np.eye(6), atol=1e-8)
 
 
 def test_damped_pseudoinverse_is_bounded_at_singularity(chain):
-    # joint_5 = 0 aligns the axes of joint_4 and joint_6: a wrist singularity
-    J = chain.jacobian(HOME)
+    # Mathematical singularity only, outside the physical joint limits.
+    J = chain.jacobian(np.zeros(chain.n_joints))
     assert np.linalg.svd(J, compute_uv=False)[-1] < 1e-9
     assert np.all(np.isfinite(damped_pseudoinverse(J)))
     assert np.linalg.norm(damped_pseudoinverse(J), 2) < 1.0 / 0.05 + 1e-6

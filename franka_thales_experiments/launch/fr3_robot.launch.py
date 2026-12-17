@@ -1,4 +1,4 @@
-"""The FR3 driver for the handover (1/12/2026): the KUKA's iisy.launch.py controller:=velocity for the Franka FR3, no CBF.
+"""The Franka FR3 driver for handover, without a CBF filter.
 
   ros2 launch franka_thales_experiments fr3_robot.launch.py [robot_ip:=...] [use_fake_hardware:=true]
 
@@ -7,7 +7,7 @@
                                        tau = tau_ff + Kp (q_des - q) + Kd (qdot_des - qdot), firmware velocity envelope; gravity by the robot
   qddot_to_torque                      tau_ff = M(q) qddot + C(q, qdot) qdot of the same /NS_1/qddot_nom (its input remapped from
                                        /NS_1/qddot_safe: no CBF filter in between, the user's choice of 1/12)
-controller:=trajectory (11/12/2026, as iisy.launch.py controller:=trajectory on the KUKA): joint_trajectory_controller in place of
+controller:=trajectory uses the joint_trajectory_controller in place of
 rt_torque_controller, for the hand-eye calibration. Torque commands with Franka's own gains (franka_fr3_moveit_config
 fr3_ros_controllers.yaml); with use_fake_hardware, position commands (the mock has no dynamics).
 The CBF safety filter of franka_experiments (torque_control_stack.launch.py) is NOT started: the acceleration of the follower reaches the
@@ -73,8 +73,20 @@ def _setup(context):
                     additional_env={'OPENBLAS_NUM_THREADS': '1', 'OMP_NUM_THREADS': '1'})
     spawner = Node(package='controller_manager', executable='spawner', output='screen',
                    arguments=['rt_torque_controller', '--controller-manager', cm, '--controller-manager-timeout', '30'])
+    controllers = [spawner]
+    # The real hand exposes Move/Grasp actions. The manager uses the SetBool adapter.
+    # Fake hardware only publishes finger joints and has no action servers.
+    if not fake and a('load_gripper') == 'true':
+        controllers.append(Node(
+            package='controller_manager', executable='spawner', output='screen',
+            arguments=['gripper_controller', '--controller-manager', cm,
+                       '--controller-type', 'franka_rt_controllers/GripperController',
+                       '--param-file', PathJoinSubstitution([FindPackageShare('franka_rt_controllers'), 'config',
+                                                             'gripper_controller.yaml']).perform(context),
+                       '--controller-manager-timeout', '30']))
     return [bringup, TimerAction(period=1.0, actions=[world_tf]), TimerAction(period=2.0, actions=[dynamics]),
-            TimerAction(period=float(a('control_delay_s')), actions=[spawner])]
+            TimerAction(period=float(a('control_delay_s')), actions=controllers)]
+
 
 
 def generate_launch_description():
@@ -82,7 +94,7 @@ def generate_launch_description():
         DeclareLaunchArgument('arm_id', default_value='fr3'),
         DeclareLaunchArgument('robot_ip', default_value='192.168.1.10'),   # franka_experiments launch_defaults.yaml
         DeclareLaunchArgument('namespace', default_value='NS_1'),   # as the FR3 lab runs: /NS_1/franka/joint_states, /NS_1/qddot_nom ...
-        DeclareLaunchArgument('use_fake_hardware', default_value='false'),
+        DeclareLaunchArgument('use_fake_hardware', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('controller', default_value='velocity',
                               description='velocity: the handover (rt_torque_controller); trajectory: the hand-eye calibration'),
         DeclareLaunchArgument('load_gripper', default_value='true', description='the Franka Hand (its gripper node and service)'),

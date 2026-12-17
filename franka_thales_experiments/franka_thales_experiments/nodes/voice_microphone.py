@@ -46,8 +46,7 @@ class VoiceMicrophone(Node):
         self.silence_frames = max(1, int(round(float(par('silence_s')) * RATE / FRAME)))  # HRAI: 30 frames (0.96 s); shorter for commands
         self.min_frames = max(1, int(round(float(par('min_speech_s')) * RATE / FRAME)))  # a click or a cough is not an utterance
         self.max_frames = int(round(float(par('max_speech_s')) * RATE / FRAME))
-        # 11/11 lab: "kuka" came out as "Look at", "Hooker", "Poka": the voice detector fires some frames into the word, and the
-        # "k" was cut. The last pre_roll_s of audio before the detection goes in front of the utterance
+        # Keep the start of the wake word even if voice detection fires a few frames late.
         from collections import deque
         self.pre_roll = deque(maxlen=max(0, int(round(float(par('pre_roll_s')) * RATE / FRAME))))
         device = str(par('device'))  # '' the default input; else an index or a part of the name (python3 -m sounddevice)
