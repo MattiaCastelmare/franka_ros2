@@ -28,7 +28,8 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-from simexp.truth_geometry import TruthGeometry, cp_label, load_perception_config, surface_gaps  # noqa: E402
+from simexp.truth_geometry import (TruthGeometry, cp_label, half_extents_of, load_perception_config,  # noqa: E402
+                                   surface_gaps)
 
 ARM = [f'fr3_joint{i}' for i in range(1, 8)]
 
@@ -45,6 +46,7 @@ class GroundTruth(Node):
         with open(urdf_path) as f:
             self.geo = TruthGeometry(f.read(), pc)
         self.radii = np.array([o['radius'] for o in self.obstacles], float)
+        self.half = half_extents_of(self.obstacles)      # None per sphere; box half sides (final campaign)
         self.n = len(self.obstacles)
         self.pos = self.vel = None
         self.t_pose = -1.0
@@ -84,7 +86,7 @@ class GroundTruth(Node):
             self.cp_r = np.array([c['radius'] for c in cps])
         P = np.array([c['point'] for c in cps])
         if self.n and self.pos is not None and len(self.pos) == self.n:
-            gaps = surface_gaps(cps, self.pos, self.radii)
+            gaps = surface_gaps(cps, self.pos, self.radii, self.half)
             p, v = self.pos.copy(), (self.vel.copy() if self.vel is not None and
                                      len(self.vel) == self.n else np.full((self.n, 3), np.nan))
         else:
@@ -119,6 +121,8 @@ class GroundTruth(Node):
             tmp, **{k: np.asarray(v) for k, v in self.rows.items()},
             labels=np.asarray(self.labels or []), cp_radius=np.asarray(self.cp_r),
             obstacle_radius=self.radii, obstacle_names=np.asarray([o['name'] for o in self.obstacles]),
+            obstacle_half_extents=np.array([h if h is not None else [0.0, 0.0, 0.0] for h in self.half] or
+                                           np.zeros((0, 3)), float),
             d_safe=self.d_safe)
         os.replace(tmp, os.path.join(self.run_dir, 'truth.npz'))
 

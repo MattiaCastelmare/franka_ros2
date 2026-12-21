@@ -503,6 +503,13 @@ CBF_PARAM_SPEC = {
     'tppc_v2_steps': ('int', dict(minimum=2, maximum=50)),
     'tppc_v2_hysteresis': ('float', dict(minimum=0.0, maximum=100.0)),
     'tppc_v2_dwell_s': ('float', dict(minimum=0.0, maximum=5.0)),
+    # TPPC unified campaign (2026-12-18, opt-in, default 'bias' = v0/v1/v2 unchanged): circulation inside the
+    # single safety QP, no bias. 'row' = v3, 'objective' = v4, 'row_task' = v5 (utils/tppc_qp.py).
+    'tppc_formulation': ('str', dict(choices=('bias', 'row', 'objective', 'row_task'))),
+    'tppc_circ_rho': ('float', dict(positive=True, maximum=1e6)),
+    # TPPC final campaign (2026-12-19, opt-in, default 'predictive' = unchanged): the barrier that drives the
+    # engagement weight of v3/v4/v5. 'reactive' = the current perceived gap instead of the preview minimum.
+    'tppc_activation': ('str', dict(choices=('predictive', 'reactive'))),
     'joint_limit_rows_enabled': ('bool', dict()),
     'joint_limit_row_margin': ('float', dict(minimum=0.0, maximum=1.0)),
     'joint_limit_row_horizon': ('float', dict(positive=True, maximum=3.0)),
@@ -652,6 +659,16 @@ CBF_PARAM_SPEC = {
     'enable_curvature_term': ('bool', dict()),
     'curvature_obstacle_radius': ('float', dict(minimum=0.0, maximum=10.0)),
     'curvature_kappa_max': ('float', dict(minimum=0.0, maximum=50.0)),
+    # R10 (opt-in, default 'off'): the two omitted terms of h_ddot as LOWER BOUNDS (utils/hocbf_terms.py).
+    # 'measured' = kappa from the fitted rotation of the perceived normal, confidence lower bound, >= 0, capped at
+    # ||v_perp||^2/d_ctr. Mutually exclusive with enable_curvature_term (constant radius).
+    'hocbf_geometric_term': ('str', dict(choices=('off', 'measured'))),
+    'hocbf_geometric_window_s': ('float', dict(positive=True, maximum=2.0)),
+    # 'bound' = -a_max on every tracked row (declared ||a_o|| <= a_max); 'estimate' = tracker a_hat minus
+    # z*sigma, within [-a_max, 0]. a_max must be > 0 when on (a declared modelling assumption, no default).
+    'hocbf_obstacle_accel': ('str', dict(choices=('off', 'bound', 'estimate'))),
+    'hocbf_obstacle_accel_max': ('float', dict(minimum=0.0, maximum=50.0)),
+    'hocbf_obstacle_accel_sigma': ('float', dict(minimum=0.0, maximum=50.0)),
     # ── Evidence-conditioned barrier trust (three novelties, all default OFF) ──
     # Shared thesis: the barrier should trust and relax its rows by what the
     # perception chain has actually EARNED on this row, measured, instead of by
@@ -684,6 +701,10 @@ CBF_PARAM_SPEC = {
     # remembered surface is eroded by this times the age, so a memory row is
     # strictly more conservative the longer it is held.
     'memory_inflate_speed_mps': ('float', dict(minimum=0.0, maximum=5.0)),
+    # R8 (opt-in): a row for EVERY control point that saw the vanished track, not
+    # only the last one processed; and n̂ᵀv + erosion rate in the row's ḣ.
+    'memory_all_control_points': ('bool', dict()),
+    'memory_hdot_terms': ('bool', dict()),
     # Self-occlusion test. OFF by default, and then the memory is time-bounded
     # only. ON, the camera origin in the BASE frame must be given, and a memory
     # whose last-seen point is NOT in the robot's own shadow is released at
@@ -803,6 +824,17 @@ CBF_PARAM_SPEC = {
     'slew_dt_ratio_max': ('float', dict(minimum=1.0, maximum=100.0)),
     'diag_vel_ratio_thr': ('float', dict(minimum=0.0)),
     'osqp_max_iter': ('int', dict(positive=True)),
+    # Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16; defaults = shipped).
+    # Parsed and validated by cbf_safety_filter (tokens: obs/sc/qlim/sing/spd; accel/velocity/position/slew).
+    'hard_campaign_enabled': ('bool', dict()),
+    'hard_campaign_hard_families': ('str', dict()),
+    'hard_campaign_box_terms': ('str', dict()),
+    'hard_campaign_diag_csv': ('str', dict()),
+    # Minimal-architecture campaign (EXPERIMENTAL, simulation only, 2026-12-18; defaults = shipped).
+    'minimal_campaign_qp_slew': ('bool', dict()),
+    'minimal_campaign_firmware_envelope': ('bool', dict()),
+    'tppc_study_shadow': ('bool', dict()),
+    'tppc_study_log': ('str', dict()),
     'qp_row_block': ('int', dict(minimum=1, maximum=256)),
     'qp_thread_fifo_prio': ('int', dict(minimum=0, maximum=99)),
     # R1: which rclpy executor cbf_safety_filter.main() spins the node with.

@@ -96,6 +96,10 @@ _ARGS = {
                                      '/NS_1/state_governor_diag (shadow governor when it is off)'),
     'governor_feedforward': ('original', 'pentagon_qddot_commander governor_feedforward: original '
                                          '= shipped (F-3-3); consistent = chain rule on sigma'),
+    # R7 (experiment/obstacle-aware-reference, 2026-12-14, opt-in): which phase law drives the pentagon.
+    'pentagon_reference': ('time', 'motion:=pentagon only: time = shipped; obstacle_aware = the '
+                                   'reference waits for an obstacle and skips a blocked arc (R7); '
+                                   'deformed = the path goes around the obstacle (R9)'),
     # EXPERIMENT (experiment/cbf-reactivity, Stage 5, reversible): the P1-P4 switches, as
     # "key=value;key=value". Only the keys in _STAGE5_KEYS are accepted (a misspelt key is an error,
     # never a silently dead override). Empty = nothing emitted, the yaml values stand.
@@ -124,7 +128,9 @@ BAG_TOPICS = ['/NS_1/franka/joint_states', '/NS_1/joint_states', '/NS_1/qddot_no
               # Stage 5 extension; published only with stage5_set:=cbf_timing_diag=true
               '/NS_1/cbf_timing_diag',
               # R4; published only with stage5_set:=wei_circulation=hard|soft
-              '/NS_1/cbf_circulation_diag']
+              '/NS_1/cbf_circulation_diag',
+              # R7, R9; published only with pentagon_reference:=obstacle_aware|deformed
+              '/NS_1/reference_state']
 
 
 def _simexp():
@@ -197,6 +203,20 @@ _STAGE5_KEYS = (
     # R6 v2 (2026-12-02): rollout policy selection (filter)
     'tppc_policy', 'tppc_v2_period_s', 'tppc_v2_horizon_s', 'tppc_v2_steps', 'tppc_v2_hysteresis',
     'tppc_v2_dwell_s',
+    # R7 (2026-12-14): obstacle_aware_commander's phase law (utils/reference_phase.RefPhaseConfig)
+    'ref_block_margin', 'ref_clear_margin', 'ref_near_margin', 'ref_lookahead_s', 'ref_stop_buffer',
+    'ref_brake_s', 'ref_static_s', 'ref_static_speed', 'ref_static_disp', 'ref_min_frames',
+    'ref_wait_max_s', 'ref_rejoin_tol', 'ref_rejoin_max_s', 'ref_skip_max_s', 'ref_skip_free_arc',
+    'ref_memory_s', 'ref_stale_s', 'ref_obstacle_radius', 'ref_min_obstacle_z',
+    # R9 (2026-12-14): path_deform_commander (utils/path_deform.DeformConfig)
+    'def_margin', 'def_still_detour', 'def_mixed_range', 'def_elastic_iters', 'def_elastic_in', 'def_elastic_out',
+    'def_plane_weight', 'def_max_detour', 'def_smooth', 'def_field_omega', 'def_field_speed',
+    'def_release_speed', 'def_plan_period_s', 'def_dwell_s', 'def_switch_gain', 'def_switch_gain_open', 'def_motion_memory_s',
+    'def_choice_horizon_s', 'def_margin_behind', 'def_behind_weight', 'def_behind_weight_moving',
+    'def_inward_weight', 'def_forearm_gap', 'def_forearm_block', 'def_err_lo', 'def_err_hi',
+    'def_accel_max', 'def_speed_max', 'def_fit_tol', 'def_wait_max_s', 'def_creep', 'def_brake_s', 'def_predict_s', 'def_static_speed',
+    'def_moved_m', 'def_min_frames', 'def_memory_s', 'def_still_memory_s', 'def_stale_s', 'def_obstacle_radius',
+    'def_min_obstacle_z', 'def_camera_x', 'def_camera_y', 'def_camera_z',
 )
 
 
@@ -286,6 +306,22 @@ def _launch(context):
     governor_ff = p['governor_feedforward'].strip().lower()
     if governor_ff not in ('original', 'consistent'):
         raise RuntimeError(f'governor_feedforward:={governor_ff}: expected original or consistent')
+    reference = p['pentagon_reference'].strip().lower() or 'time'
+    if reference not in ('time', 'obstacle_aware', 'deformed'):
+        raise RuntimeError(f'pentagon_reference:={reference}: expected time, obstacle_aware or deformed')
+    if reference != 'time':
+        if motion != 'pentagon':
+            raise RuntimeError(f'pentagon_reference:={reference} needs motion:=pentagon (got {motion})')
+        if phase_governor or governor_ff != 'original':
+            raise RuntimeError(f'pentagon_reference:={reference} replaces the phase governor: leave '
+                               'phase_governor:=false and governor_feedforward:=original')
+        if episode_start != 'legacy':
+            raise RuntimeError(f'pentagon_reference:={reference} needs episode_start:=legacy (the phase '
+                               'qualifier assumes a constant phase rate)')
+    for prefix, owner in (('ref_', 'obstacle_aware'), ('def_', 'deformed')):
+        if reference != owner and any(k.startswith(prefix) for k in _stage5_params(p)):
+            raise RuntimeError(f'stage5_set: {prefix}* keys need pentagon_reference:={owner} (no other node '
+                               'reads them)')
     if p['zone_task_fade'].strip():
         raise RuntimeError('zone_task_fade:= was renamed: use zone_task_fade_enabled:=true|false')
     zone_task_fade = p['zone_task_fade_enabled'].strip().lower()
@@ -337,6 +373,7 @@ def _launch(context):
         'git': sc.git_provenance(), 'run_dir': run_dir,
         'motion': motion, 'scenario': p['scenario'], 'seed': seed, 'duration_s': duration,
         'phase_governor': phase_governor, 'governor_feedforward': governor_ff,
+        'pentagon_reference': reference,
         'zone_task_fade': zone_task_fade,
         'state_governor': gov_params,
         'stage5': s5_params,
@@ -362,6 +399,7 @@ def _launch(context):
     stack_args.update({
         'external_plant': 'true',
         'use_fake_hardware': 'false',
+        'pentagon_reference': reference,
         'motion_source': {'pentagon': 'pentagon', 'rl': 'rl', 'scenario': 'none'}[motion],
         'enable_camera': 'false',            # no RealSense driver: Gazebo is the camera
         'start_real_time_distance': 'true' if perception else 'false',

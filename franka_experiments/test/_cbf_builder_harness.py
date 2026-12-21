@@ -261,6 +261,8 @@ class P:
     memory_trigger_gap_m = 0.25
     memory_min_frames = 8
     memory_inflate_speed_mps = 0.20
+    memory_all_control_points = False
+    memory_hdot_terms = False
     memory_require_occlusion = False
     memory_camera_x = 0.0
     memory_camera_y = 0.0
@@ -271,6 +273,12 @@ class P:
     curvature_radius_from_normal = False
     curvature_normal_window_s = 0.20
     curvature_normal_rate_floor = 0.30
+    # R10 (opt-in): lower bounds of the omitted h_ddot terms -- OFF, so every existing test keeps its rows.
+    hocbf_geometric_term = 'off'
+    hocbf_geometric_window_s = 0.30
+    hocbf_obstacle_accel = 'off'
+    hocbf_obstacle_accel_max = 0.0
+    hocbf_obstacle_accel_sigma = 0.64
     # ── Self-Shadow Barrier — OFF, so every existing test keeps exactly the
     # rows it was written against. The SSB tests turn it on explicitly.
     ssb_rows_enabled = False

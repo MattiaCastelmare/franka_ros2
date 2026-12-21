@@ -828,6 +828,19 @@ params:
   tppc_v2_steps: 10                # rollout steps
   tppc_v2_hysteresis: 0.2          # cost bonus of the held policy
   tppc_v2_dwell_s: 0.4             # [s] minimum time between policy changes (unless the held one is unsafe)
+  # TPPC UNIFIED CAMPAIGN (EXPERIMENTAL, simulation only, opt-in): circulation INSIDE the single safety QP and NO
+  # joint bias on the nominal (docs/framework_study/campaigns/tppc_unified_20261218/, utils/tppc_qp.py).
+  # 'bias' = v0 (and v1/v2 through the keys above) exactly. 'row' = v3: soft row sqrt(w)(c^T qdd - r) + s_c >= 0,
+  # cost rho/2 s_c^2. 'objective' = v4: lambda w/2 (c^T qdd - r)^2 in the objective (P = I + lambda w c c^T).
+  # 'row_task' = v5: v3's row with the task-aware tangent selector. Needs tppc_enabled; engagement and (v3/v4)
+  # tangent are v0's. c = J_p^T t, r = clip(k_c (v_c - v_t), +-a_max) - t^T Jdot_p qdot.
+  tppc_formulation: 'bias'
+  tppc_circ_rho: 100.0             # rho_c (v3/v5 slack price) = lambda_c (v4 weight) [(rad/m)^2]
+  # TPPC FINAL CAMPAIGN (EXPERIMENTAL, simulation only, opt-in; docs/framework_study/campaigns/tppc_final_20261219/):
+  # the barrier that drives w for tppc_formulation row/objective/row_task. 'predictive' = min over the task preview
+  # (v0's engagement, unchanged); 'reactive' = the current perceived gap d - d_safe. Tangent, preview use, h_e,
+  # smoothstep and rate limit are the same in both. Refused with tppc_formulation 'bias'.
+  tppc_activation: 'predictive'
 
   # QP cost: ||qddot - qddot_nom||²  (smoothing now via slew-rate QP constraint)
   # TODO[LEGACY]: read by no active node | confidence: high | superseded-by: none | flagged: 2026-09-01
@@ -2038,6 +2051,22 @@ params:
   # barrier itself is asking for.
   curvature_kappa_max: 2.0
 
+  # ── R10 (opt-in, default off): the omitted terms of h_ddot as LOWER BOUNDS ──
+  # h_ddot = n^T J_p q_ddot + n^T Jdot_p q_dot + kappa - n^T a_o (rigidly translating obstacle). The row omits
+  # kappa and -n^T a_o; these switches add a lower bound of each to the row's known part (utils/hocbf_terms.py,
+  # docs/framework_study/refactoring/R10_HOCBF_SECOND_ORDER_TERMS.md). Only rows whose tracked velocity is in
+  # h_dot (enable_vobs_in_hdot gate) get them; every other row is unchanged.
+  #   hocbf_geometric_term: measured -> kappa = max(0, kappa_hat - t*sigma), capped at ||v_perp||^2/d_ctr,
+  #     kappa_hat = (fitted normal rate)^T v_rel. No shape assumed. Exclusive with enable_curvature_term.
+  #   hocbf_obstacle_accel: bound -> -a_max; estimate -> clip(-n^T a_hat - 1.96 sigma, -a_max, 0).
+  #     a_max is a DECLARED bound on the obstacle class (an assumption, not a measurement): no default.
+  hocbf_geometric_term: 'off'
+  hocbf_geometric_window_s: 0.30      # LSQ window over perception frames for the normal's rate
+  hocbf_obstacle_accel: 'off'
+  hocbf_obstacle_accel_max: 0.0       # [m/s^2] declared ||a_o|| bound; must be > 0 when the term is on
+  hocbf_obstacle_accel_sigma: 0.64    # [m/s^2] 1-sigma of the tracker's a (steady state of its CA model:
+                                      # q_jerk 2.0, sigma_meas 0.01 m, 30 Hz; not on the wire)
+
   # ══ Evidence-conditioned barrier trust ═══════════════════════════════════
   # Three mechanisms, all OFF by default, sharing one thesis: the barrier
   # should trust and relax each row by what the perception chain has actually
@@ -2080,6 +2109,13 @@ params:
   memory_trigger_gap_m: 0.25          # only tracks seen this close are kept
   memory_min_frames: 8                # ... and only CONFIRMED ones
   memory_inflate_speed_mps: 0.20      # bound on the propagation error
+  # R8 (opt-in, only with enable_obstacle_memory). false = ONE row per track, on
+  # the control point processed last (F-8-169); true = one row per control point
+  # that saw the track.
+  memory_all_control_points: false
+  # R8 (opt-in). true = the row's ḣ includes the remembered obstacle's velocity
+  # and the erosion rate (F-8-166). false = both omitted.
+  memory_hdot_terms: false
   memory_require_occlusion: false     # needs the camera origin below
   memory_camera_x: 0.0
   memory_camera_y: 0.0
@@ -2735,6 +2771,43 @@ params:
   # OSQP's own default max_iter (4000) can be hit on ill-scaled instances; at
   # this problem size 20k iterations still complete in < 1.5 ms.
   osqp_max_iter: 20000
+
+  # ── Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16; all off) ──
+  # docs/framework_study/campaigns/hard_constraint_ablation_20261216/CAMPAIGN_PLAN.md. With the defaults
+  # below nothing changes. hard_campaign_enabled: true makes STEP 4/5 use the DECLARED box
+  # (utils/cbf_hard_limits.declared_hard_box: only the terms listed in hard_campaign_box_terms, no
+  # feasibility guard, no clip_to_limits, no slew yield) and fixes the slack of every family in
+  # hard_campaign_hard_families to exactly 0 (upper bound 0). An empty declared box is reported as
+  # mathematical infeasibility and answered by the UNCHANGED fallback (brake into the shipped repaired box).
+  #   hard_campaign_hard_families: comma list of obs, sc, qlim, sing, spd ('none' = all soft)
+  #   hard_campaign_box_terms: comma list of accel, velocity, position, slew ('none' = no box at all)
+  #   hard_campaign_diag_csv: path of a per-QP-tick diagnostic CSV ('off' = off); diagnostics only, works
+  #     with hard_campaign_enabled false too (then it also counts the shipped box's silent repairs).
+  hard_campaign_enabled: false
+  hard_campaign_hard_families: 'none'
+  hard_campaign_box_terms: 'accel,velocity,position,slew'
+  hard_campaign_diag_csv: 'off'
+
+  # ── Minimal-architecture campaign (EXPERIMENTAL, simulation only, 2026-12-18; defaults = shipped) ──
+  # docs/framework_study/campaigns/minimal_architecture_20261218/CAMPAIGN_PLAN.md. With the defaults below
+  # nothing changes (cbf_safety_filter._step4_box computes exactly the previous inline STEP 4).
+  #   minimal_campaign_qp_slew: false  -> the QP box is NOT intersected with the slew box
+  #     (max_qddot_delta). Only the QP box: the brake fallback's slew smoothing (brake_slew_limited), TPPC and
+  #     the slew diagnostics of the emitted command are unchanged (slew_box_enabled stays true).
+  #   minimal_campaign_firmware_envelope: false -> the QP box is built without the FR3 position-dependent
+  #     firmware velocity envelope; the flat cap velocity_box_margin*qdot_max, the acceleration box, the
+  #     position braking curve and the shipped repairs stay. The fallback keeps the shipped box.
+  minimal_campaign_qp_slew: true
+  minimal_campaign_firmware_envelope: true
+  # TPPC on/off campaign (EXPERIMENTAL, simulation only, 2026-12-18; docs/framework_study/campaigns/
+  # tppc_on_off_20261218/). Defaults = shipped: no log, no shadow.
+  #   tppc_study_shadow: true -> with tppc_enabled false, the TPPC v0 bias is computed every tick (same code, same
+  #     parameters, same preview) and NEVER added to the QP target: the HOCBF-only arm's counterfactual tangent,
+  #     weight and prediction, for diagnostics only.
+  #   tppc_study_log: path of a per-QP-tick pickle stream (TPPC inputs/outputs, the tick's exact QP and duals);
+  #     'off' = off. Reads control quantities, never writes one.
+  tppc_study_shadow: false
+  tppc_study_log: 'off'
 
   # [rows] quantisation of the QP's row count. OSQP's sparsity pattern depends
   # on n_c, so every change forces a fresh osqp.OSQP() + factorization — and

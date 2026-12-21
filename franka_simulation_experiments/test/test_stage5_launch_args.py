@@ -6,6 +6,7 @@ without its publisher; the two new P1 topics are bagged.
 """
 import importlib.util
 import os
+import re
 
 import pytest
 
@@ -51,7 +52,15 @@ def test_every_accepted_key_is_declared_by_a_node():
     commander = ('publish_stamped_nominal', 'nominal_pub_qos_depth',
                  # R6 TPPC: the commander's task preview
                  'publish_task_preview', 'task_preview_horizon_s', 'task_preview_points')
-    missing = [k for k in L._STAGE5_KEYS if k not in params and k not in commander]
+    # R7: ref_<field> of utils/reference_phase.RefPhaseConfig, declared by obstacle_aware_commander
+    phase = open(os.path.join(HERE, '..', '..', 'franka_experiments', 'franka_experiments', 'utils',
+                              'reference_phase.py')).read()
+    ref = [k for k in L._STAGE5_KEYS if k.startswith('ref_') and f'\n    {k[4:]}: ' in phase]
+    # R9: def_<field> of utils/path_deform.DeformConfig, declared by path_deform_commander
+    deform = re.findall(r'^    (\w+): (?:float|int) = ', open(os.path.join(
+        HERE, '..', '..', 'franka_experiments', 'franka_experiments', 'utils', 'path_deform.py')).read(), re.M)
+    missing = [k for k in L._STAGE5_KEYS if k not in params and k not in commander and k not in ref
+               and not (k.startswith('def_') and k[4:] in deform)]
     assert missing == []
 
 
@@ -67,3 +76,11 @@ def test_commander_keys_are_declared_by_the_commander():
     for k in ('publish_stamped_nominal', 'nominal_pub_qos_depth', 'publish_task_preview',
               'task_preview_horizon_s', 'task_preview_points'):
         assert f"declare_parameter('{k}'" in text
+
+
+def test_reference_mode_ships_off_and_is_bagged():
+    """R7: the default reference is the shipped one; the new topic is bagged."""
+    assert L._ARGS['pentagon_reference'][0] == 'time'
+    assert '/NS_1/reference_state' in L.BAG_TOPICS
+    assert L._stage5_params({'stage5_set': 'ref_static_s=0.5'}) == {'ref_static_s': 0.5}
+    assert L._stage5_params({'stage5_set': 'def_margin=0.03'}) == {'def_margin': 0.03}      # R9

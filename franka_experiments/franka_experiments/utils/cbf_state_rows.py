@@ -46,6 +46,8 @@ from franka_experiments.utils.cbf_evasion import (
     normal_brake_authority,
 )
 from franka_experiments.utils.self_shadow import shadow_row
+from franka_experiments.utils.hocbf_terms import (
+    geometric_kappa_lower_bound, normal_rate_fit, obstacle_accel_lower_bound)
 from franka_experiments.utils.self_collision import (
     Capsule,
     segment_segment_closest,
@@ -2475,6 +2477,8 @@ class ConstraintBuilder:
         self._obs_mem: dict = {}
         #: label -> deque of (t, n_hat) for the fitted normal rotation rate.
         self._curv_nhat_hist: dict = {}
+        # R10 (hocbf_geometric_term): per control point, (capture time, perceived n) of the last window.
+        self._r10_nhat_hist: dict = {}
         #: Every control-point label that has carried a live obstacle row. The
         #: robot's own body for the self-occlusion test is rebuilt from these
         #: through kinematics, so it is available on a rebuild with no rows.
@@ -2514,6 +2518,13 @@ class ConstraintBuilder:
         # row this rebuild, and on how many rows. 0.0/0 with the flag off.
         self.diag_kappa = 0.0
         self.diag_kappa_n = 0
+        # R10 (opt-in): largest geometric lower bound kappa [m/s^2] / rows with kappa > 0; most negative
+        # obstacle-acceleration bound [m/s^2] / rows carrying it. 0.0/0 with the flags off.
+        self.diag_r10_geo = 0.0
+        self.diag_r10_geo_n = 0
+        self.diag_r10_acc = 0.0
+        self.diag_r10_acc_n = 0
+        self.diag_r10_on = False
         self.diag_hstand = 0.0      # largest speed-proportional standoff [m]
         # Tangential steering (cbf_qp_assembly.tangential_bias), set by the
         # FILTER after build() because it needs the assembled rows. Declared in
@@ -2661,7 +2672,8 @@ class ConstraintBuilder:
         around_best = None          # (h̄, Jp, n̂, label) of the closest obstacle row
         go_on = bool(getattr(self._P, 'enable_go_around', False))
         tppc_best = None            # R6: (h̄, Jp, n̂, label, p_cp, o, v_o, offset)
-        tppc_on = bool(getattr(self._P, 'tppc_enabled', False))
+        tppc_on = (bool(getattr(self._P, 'tppc_enabled', False))   # geometry only (QP target), never a row
+                   or bool(getattr(self._P, 'tppc_study_shadow', False)))  # TPPC on/off campaign, B arm
         tppc_jd = None              # R6 v1: J̇ₚq̇ of the tppc_best row
         gate_on = bool(getattr(self._P, 'margin_gate_on_approach', False))
         gate_v = float(getattr(self._P, 'margin_gate_ref_speed', 0.15))
@@ -2699,6 +2711,11 @@ class ConstraintBuilder:
         }
         ev_grace = float(getattr(self._P, 'evidence_coast_grace_s', 0.07))
         mem_on = bool(getattr(self._P, 'enable_obstacle_memory', False))
+        # R8 (opt-in): one memory row per control point that saw the track (F-8-169) and the two
+        # missing terms of the memory row's own ḣ (F-8-166). Off = the shipped single-row memory.
+        mem_all = mem_on and bool(getattr(self._P, 'memory_all_control_points', False))
+        mem_hdot = mem_on and bool(getattr(self._P, 'memory_hdot_terms', False))
+        mem_pending: dict = {}      # track id -> {control point: entry} measured in THIS rebuild
         rho_meas_on = bool(getattr(self._P, 'curvature_radius_from_normal', False))
         rho_win = float(getattr(self._P, 'curvature_normal_window_s', 0.20))
         rho_floor = float(getattr(self._P, 'curvature_normal_rate_floor', 0.30))
@@ -2713,6 +2730,19 @@ class ConstraintBuilder:
         #: obstacle that is visible again is released rather than doubled.
         live_tracks: set = set()
         self.diag_kappa = 0.0      # largest κ put into a row this rebuild
+        # R10 (opt-in, default off): lower bounds of the omitted h_ddot terms, read once per rebuild.
+        r10_geo = getattr(self._P, 'hocbf_geometric_term', 'off') == 'measured'
+        r10_acc_mode = getattr(self._P, 'hocbf_obstacle_accel', 'off')
+        r10_acc = r10_acc_mode in ('bound', 'estimate')
+        r10_on = r10_geo or r10_acc
+        self.diag_r10_on = r10_on
+        r10_win = float(getattr(self._P, 'hocbf_geometric_window_s', 0.30))
+        r10_amax = float(getattr(self._P, 'hocbf_obstacle_accel_max', 0.0))
+        r10_asig = float(getattr(self._P, 'hocbf_obstacle_accel_sigma', 0.0))
+        self.diag_r10_geo = 0.0
+        self.diag_r10_geo_n = 0
+        self.diag_r10_acc = 0.0
+        self.diag_r10_acc_n = 0
         self.diag_kappa_n = 0      # how many rows carried a nonzero κ
         self.diag_hstand = 0.0
         # Tangential steering (cbf_qp_assembly.tangential_bias), set by the
@@ -2868,6 +2898,7 @@ class ConstraintBuilder:
                 self._obs_rothold.pop(lbl, None)
                 self._obs_vmed.pop(lbl, None)
                 self._unc_ema.pop(lbl, None)
+                self._r10_nhat_hist.pop(lbl, None)
 
             # Obstacle velocity along n̂ (>0 = closing). CONSERVATIVE CLAMP: only
             # the approaching half is used. A positive v_obs makes ḣ more
@@ -3302,6 +3333,36 @@ class ConstraintBuilder:
                     kap_i = 0.0
                 kap_i = min(kap_i, curv_kap_max)
 
+            # ── R10 (opt-in): LOWER BOUNDS of the two omitted terms of ḧ ────
+            # ḧ = aᵀq̈ + ċ + κ − n̂ᵀa_o for a rigidly translating obstacle (utils/hocbf_terms.py). Only on rows whose
+            # tracked velocity is already in ḣ (vobs_track): v_rel needs it, and every other row keeps the shipped
+            # static-obstacle assumption unchanged. Both terms share κ's RHS slot (they are known, q̈-free parts of
+            # ḧ); the geometric one is ≥ 0 and capped, the acceleration one is in [−a_max, 0].
+            r10_i = 0.0
+            if r10_on and vobs_track:
+                if r10_geo:
+                    tc = float(obs.t_cap)
+                    hist10 = self._r10_nhat_hist.setdefault(lbl, [])
+                    if not hist10 or tc > hist10[-1][0]:     # one sample per perception frame, not per rebuild
+                        hist10.append((tc, np.array(n_w, copy=True)))
+                    while hist10 and tc - hist10[0][0] > r10_win + 1e-9:
+                        hist10.pop(0)
+                    v_rel10 = Jp @ js.qdot - np.asarray(ob.v_vec, dtype=np.float64)
+                    g10 = geometric_kappa_lower_bound(normal_rate_fit(hist10), n_w, v_rel10, ob.vel_cov, d_ctr)['kappa']
+                    if g10 > 0.0:
+                        r10_i += g10
+                        self.diag_r10_geo_n += 1
+                        self.diag_r10_geo = max(self.diag_r10_geo, g10)
+                if r10_acc:
+                    b10 = obstacle_accel_lower_bound(n_w, mode=r10_acc_mode, a_max=r10_amax,
+                                                     a_hat=ob.a_vec, sigma_a=r10_asig)
+                    if b10 < 0.0:
+                        r10_i += b10
+                        self.diag_r10_acc_n += 1
+                        self.diag_r10_acc = min(self.diag_r10_acc, b10)
+                if not np.isfinite(r10_i):
+                    r10_i = 0.0
+
             if np.all(np.isfinite(a)) and np.isfinite(h) and np.isfinite(jdq):
                 rows_a.append(a)
                 rows_h.append(h)
@@ -3317,7 +3378,7 @@ class ConstraintBuilder:
                     if abs(v_hdot) > abs(self.diag_vobs_hdot):
                         self.diag_vobs_hdot = v_hdot
                 obs_bff.append(b_ff_i)
-                obs_kappa.append(kap_i)
+                obs_kappa.append(kap_i + r10_i)
                 if kap_i > 0.0:
                     self.diag_kappa_n += 1
                     if kap_i > self.diag_kappa:
@@ -3346,7 +3407,22 @@ class ConstraintBuilder:
                     tid = int(ob.track_id)
                     if tid:
                         live_tracks.add(tid)
-                        if (int(ob.frames_seen) >= int(self._P.memory_min_frames)
+                        if mem_all and int(ob.frames_seen) >= int(self._P.memory_min_frames):
+                            # Every control point, however far: the trigger gap is a property of the
+                            # TRACK (tested after the loop). The link that gets close while the track
+                            # is hidden is often not the one that was closest when it vanished. Two
+                            # clusters on one control point ('link#k.2'): the closer one is kept.
+                            base = lbl.partition('.')[0]
+                            best = mem_pending.setdefault(tid, {}).get(base)
+                            if best is None or float(ob.d) < best['d']:
+                                mem_pending[tid][base] = dict(
+                                    p=np.array(ob.ph, copy=True),
+                                    v=(np.zeros(3) if ob.v_vec is None
+                                       else np.array(ob.v_vec, dtype=np.float64, copy=True)),
+                                    t=float(obs.t_cap), offset=float(d_ctr - ob.d),
+                                    lbl=base, d=float(ob.d))
+                        elif (not mem_all
+                                and int(ob.frames_seen) >= int(self._P.memory_min_frames)
                                 and float(ob.d) <= float(self._P.memory_trigger_gap_m)):
                             self._obs_mem[tid] = dict(
                                 p=np.array(ob.ph, copy=True),
@@ -3440,6 +3516,10 @@ class ConstraintBuilder:
         # obstacle loop and before every other family, so the per-obstacle-row
         # arrays (obs_bff, obs_kappa, obs_dz, obs_w) keep their append-order
         # contract with the G_OBS mask.
+        for tid, entries in mem_pending.items():
+            if min(e['d'] for e in entries.values()) <= float(self._P.memory_trigger_gap_m):
+                # Entries of control points not measured this time stay and expire on their own age.
+                self._obs_mem.update({(tid, base): e for base, e in entries.items()})
         if mem_on and self._obs_mem:
             cam = np.array([float(getattr(self._P, 'memory_camera_x', 0.0)),
                             float(getattr(self._P, 'memory_camera_y', 0.0)),
@@ -3451,8 +3531,9 @@ class ConstraintBuilder:
             hold_s = float(self._P.memory_hold_s)
             infl = float(self._P.memory_inflate_speed_mps)
             self_poly = None            # built once, lazily, if asked for
-            for tid in list(self._obs_mem):
-                mem = self._obs_mem[tid]
+            for key in list(self._obs_mem):
+                mem = self._obs_mem[key]
+                tid = key[0] if isinstance(key, tuple) else key
                 age = float(obs.t_cap) - mem['t']
                 # A track being MEASURED this rebuild emits no memory row and
                 # keeps its entry: the entry was just refreshed by the loop
@@ -3469,7 +3550,7 @@ class ConstraintBuilder:
                 # most likely left rather than hid.
                 if age > hold_s or age < 0.0:
                     self.diag_mem_skip['expired'] += 1
-                    del self._obs_mem[tid]
+                    del self._obs_mem[key]
                     continue
                 # The robot's own body, NOW, from the control points the
                 # barrier is built on. Evaluated from kinematics rather than
@@ -3512,7 +3593,7 @@ class ConstraintBuilder:
                         cam, mem['p'] + mem['v'] * age, self_poly,
                         halo_rad=halo_rad, depth_tol=mask_depth_tol):
                     self.diag_mem_skip['gate'] += 1
-                    del self._obs_mem[tid]
+                    del self._obs_mem[key]
                     continue
                 lbl_m = mem['lbl']
                 fid_m = self._frame_id(lbl_m.partition('#')[0])
@@ -3544,10 +3625,15 @@ class ConstraintBuilder:
                 rows_h.append(h_m)
                 rows_jdq.append(jdq_m)
                 rows_group.append(G_OBS)
-                # v_obs = 0 on a memory row: the propagation has already been
-                # spent moving the obstacle, and charging k1 for the same
-                # velocity a second time would double-count it.
-                rows_vobs.append(0.0)
+                # Shipped: v_obs = 0 ("the propagation already moved the obstacle").
+                # memory_hdot_terms: h = |p - (p_last + v age)| - offset - infl age - d_safe, so
+                # ḣ = aᵀq̇ - (n̂ᵀv + infl). Moving the obstacle in h and differentiating that motion
+                # in ḣ are two different terms of the HOCBF row, not a double count (F-8-166).
+                v_m = 0.0
+                if mem_hdot:
+                    lim = float(getattr(self._P, 'vobs_hdot_max', 2.0))
+                    v_m = float(np.clip(n_m @ mem['v'], -lim, lim)) + infl
+                rows_vobs.append(v_m)
                 obs_bff.append(0.0)
                 # No curvature relaxation without a measurement to support it.
                 obs_kappa.append(0.0)
@@ -4012,7 +4098,7 @@ class ConstraintBuilder:
         # asserts. A row-count mismatch degrades to "no curvature term", which
         # is the SAFE direction: κ only ever relaxes a row.
         kappa_v = None
-        if curv_on:
+        if curv_on or r10_on:
             kappa_v = np.zeros(n_c, dtype=np.float64)
             idx_k = np.flatnonzero(grp == G_OBS)
             if idx_k.size == len(obs_kappa):
@@ -4025,6 +4111,10 @@ class ConstraintBuilder:
                 kappa_v = None
                 self.diag_kappa = 0.0
                 self.diag_kappa_n = 0
+                # R10: the acceleration bound (<= 0) is lost with it here; this branch cannot be reached with
+                # the current builders (every obstacle row appends exactly one entry), and it logs if it ever is.
+                self.diag_r10_geo = self.diag_r10_geo_n = 0
+                self.diag_r10_acc = self.diag_r10_acc_n = 0
         # ── Lateral-evasion bias ────────────────────────────────────────────
         # One vector for the whole snapshot, or None. None (not a zeros array)
         # so the 100 Hz tick can skip the add entirely and stay bit-identical

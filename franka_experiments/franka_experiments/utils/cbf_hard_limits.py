@@ -384,6 +384,88 @@ def apply_slew_limit(
     return lo, hi
 
 
+#: Box components the hard-constraint ablation campaign can switch (2026-12-16, simulation only).
+CAMPAIGN_BOX_TERMS = ('accel', 'velocity', 'position', 'slew')
+
+
+def declared_hard_box(
+    q: np.ndarray,
+    qdot: np.ndarray,
+    *,
+    acc_lb: np.ndarray,
+    acc_ub: np.ndarray,
+    qdot_max: np.ndarray,
+    v_margin: float,
+    q_min: np.ndarray,
+    q_max: np.ndarray,
+    q_margin: float,
+    brake_eta: float,
+    brake_acc: np.ndarray,
+    dt: float,
+    relax_dt: float | None,
+    use_accel: bool = True,
+    use_velocity: bool = True,
+    use_position: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The state box of :func:`hard_accel_box`, term by term and WITHOUT any repair.
+
+    EXPERIMENTAL (hard-constraint ablation campaign, 2026-12-16, simulation only). Called only when
+    ``hard_campaign_enabled`` or ``hard_campaign_diag_csv`` is set; the shipped path never reaches it.
+
+    Same arithmetic as :func:`hard_accel_box` with ``firmware_envelope=True``, ``velocity_box_mode=nominal``
+    (no ``cap_lookahead_s`` / ``qdot_offset``), decomposed into three independently switchable terms:
+
+    * ``use_accel``    — the static box ``acc_lb <= q̈ <= acc_ub`` (Acceleration Bounds);
+    * ``use_velocity`` — the flat cap ``v_margin·q̇_max`` AND the FR3 firmware envelope ``v_margin·env(q)``
+      (Velocity Envelope);
+    * ``use_position`` — the braking curve ``√(2·η·a_b·h)`` toward ``q_max − q_margin`` (Position Braking
+      Bounds). Its authority ``a_b = brake_acc`` is passed in and does NOT depend on ``use_accel``.
+
+    The velocity bound is ``v_ub = min`` over the enabled velocity-type terms (``+inf`` if none), and the
+    one-step / approach-horizon rule is :func:`hard_accel_box`'s. Differences from it, on purpose:
+
+    * no feasibility guard (``ub ← max(ub, lb)``) and no ``clip_to_limits``: an empty box (``lb > ub``) is
+      returned as such, so the caller can report mathematical infeasibility instead of hiding it;
+    * a disabled term contributes ``±inf``.
+
+    With all three terms on, wherever ``hard_accel_box`` applied no repair the two boxes are identical
+    (pinned by ``test/test_hard_campaign_box.py``).
+    """
+    n = np.asarray(qdot).shape[0]
+    inf = np.full(n, np.inf)
+    v_ub, v_lb = inf.copy(), -inf
+    if use_velocity:
+        v_cap = v_margin * qdot_max
+        env_up, env_lo = fr3_velocity_envelope(q, margin=v_margin)
+        v_ub = np.minimum(v_ub, np.minimum(v_cap, env_up))
+        v_lb = np.maximum(v_lb, np.maximum(-v_cap, env_lo))
+    if use_position:
+        h_up = np.maximum(q_max - q_margin - q, 0.0)
+        h_lo = np.maximum(q - q_margin - q_min, 0.0)
+        a_auth = brake_eta * np.asarray(brake_acc, dtype=float)
+        v_ub = np.minimum(v_ub, np.sqrt(2.0 * a_auth * h_up))
+        v_lb = np.maximum(v_lb, -np.sqrt(2.0 * a_auth * h_lo))
+    rdt = dt if relax_dt is None else float(relax_dt)
+    dt_ub = np.where(v_ub >= qdot, rdt, dt)
+    dt_lb = np.where(v_lb <= qdot, rdt, dt)
+    with np.errstate(invalid='ignore'):
+        ub = (v_ub - qdot) / dt_ub        # +inf where no velocity-type term
+        lb = (v_lb - qdot) / dt_lb        # -inf where no velocity-type term
+    if use_accel:
+        ub = np.minimum(acc_ub, ub)
+        lb = np.maximum(acc_lb, lb)
+    return lb, ub
+
+
+def strict_slew_intersection(lb, ub, qddot_prev, delta):
+    """``[lb, ub] ∩ [q̈_prev − δ, q̈_prev + δ]`` with NO yield: a disjoint pair stays empty (lo > hi).
+
+    EXPERIMENTAL (hard-constraint ablation campaign). Contrast :func:`apply_slew_limit`, whose
+    ``yield_to_state_box`` returns the state box verbatim where the two are disjoint.
+    """
+    return np.maximum(lb, qddot_prev - delta), np.minimum(ub, qddot_prev + delta)
+
+
 # TODO[LEGACY]: used only by test/test_cbf_hard_constraints.py; workspace rows reverted in 4d4d450 | confidence: medium | superseded-by: none | flagged: 2026-09-01
 def workspace_face_rows(
     p: np.ndarray,        # (3,) constrained point, world/base frame

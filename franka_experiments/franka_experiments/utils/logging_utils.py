@@ -446,6 +446,12 @@ def format_cbf_diag(*, now, con, rows, caps, h_qp, qdot, qdot_cbf,
         # row gets for free from sliding sideways.
         f'kap={getattr(rows, "diag_kappa", 0.0):.3f}/'
         f'{int(getattr(rows, "diag_kappa_n", 0))} '
+        # R10 (opt-in, absent when off): largest geometric bound kappa / rows, most negative obstacle-
+        # acceleration bound / rows, and the sum of both on THIS line's row (con.kappa[i]) [m/s^2].
+        + (f'r10={getattr(rows, "diag_r10_geo", 0.0):.3f}/{int(getattr(rows, "diag_r10_geo_n", 0))}/'
+           f'{getattr(rows, "diag_r10_acc", 0.0):+.3f}/{int(getattr(rows, "diag_r10_acc_n", 0))}/'
+           f'{(float(con.kappa[i]) if getattr(con, "kappa", None) is not None and i < len(con.kappa) else 0.0):+.3f} '
+           if getattr(rows, 'diag_r10_on', False) else '') +
         # ── Evidence-conditioned trust (three flags, all default off) ──────
         # ev   [m]/class  largest evidence-keyed tightening this rebuild and
         #                 the class that earned it (fresh|young|coasting|

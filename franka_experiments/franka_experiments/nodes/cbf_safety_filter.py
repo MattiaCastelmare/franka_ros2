@@ -59,8 +59,11 @@ from std_msgs.msg import Float64MultiArray
 from franka_experiments.utils.cbf_hard_limits import (
     FR3_VEL_Q_REF_LOWER,
     FR3_VEL_Q_REF_UPPER,
+    CAMPAIGN_BOX_TERMS,
     apply_slew_limit,
+    declared_hard_box,
     position_velocity_accel_box,
+    strict_slew_intersection,
 )
 from franka_experiments.utils.cbf_diagnostics import (
     FAMILIES,
@@ -74,6 +77,7 @@ from franka_experiments.utils.stamped_nominal import NominalAgeStats, nominal_ag
 from franka_experiments.utils.cbf_qp_rows import RowSlackQP, decompose_rows
 from franka_experiments.utils.go_around import GoAroundState, go_around_step
 from franka_experiments.utils import tppc as tppc_mod  # R6, opt-in
+from franka_experiments.utils import tppc_qp  # TPPC v3/v4/v5 (unified campaign, opt-in)
 from franka_experiments.utils.cbf_qp_assembly import (
     LEVEL_NAMES,
     OSQP_LEVEL_BOX,
@@ -656,15 +660,32 @@ class CBFSafetyFilter(Node):
                 f'eta={P.wei_circ_eta:g}, d1..d5={P.wei_circ_d1:g},{P.wei_circ_d2:g},'
                 f'{P.wei_circ_d3:g},{P.wei_circ_d4:g},{P.wei_circ_d5:g}'
                 + (f', rho_c={P.wei_circ_rho:g}' if self._wei_mode == 2 else ''))
+        # ── R10 (opt-in): lower bounds of the omitted h_ddot terms (utils/hocbf_terms.py) ──
+        if getattr(P, 'hocbf_geometric_term', 'off') != 'off' and P.enable_curvature_term:
+            raise ValueError('hocbf_geometric_term and enable_curvature_term are mutually exclusive')
+        if getattr(P, 'hocbf_obstacle_accel', 'off') != 'off' and not P.hocbf_obstacle_accel_max > 0.0:
+            raise ValueError('hocbf_obstacle_accel needs a declared hocbf_obstacle_accel_max > 0')
+        if getattr(P, 'hocbf_geometric_term', 'off') != 'off' or getattr(P, 'hocbf_obstacle_accel', 'off') != 'off':
+            self.get_logger().warn(
+                f'EXPERIMENT R10 hocbf terms: geometric={P.hocbf_geometric_term} '
+                f'(window {P.hocbf_geometric_window_s:g} s), obstacle_accel={P.hocbf_obstacle_accel} '
+                f'(a_max {P.hocbf_obstacle_accel_max:g}, sigma {P.hocbf_obstacle_accel_sigma:g} m/s^2)')
         # ── R6 (experiment/cbf-reactivity, opt-in): TPPC v0 (utils/tppc.py) ──
         # Off (default): no subscription, STEP 3b' unchanged.
-        if P.tppc_enabled:
+        # TPPC on/off campaign (EXPERIMENTAL, 2026-12-18): tppc_study_shadow computes the v0 bias with TPPC
+        # disabled and never applies it (B arm's counterfactual); default false = no subscription, as before.
+        _ts_shadow = bool(getattr(P, 'tppc_study_shadow', False))
+        if _ts_shadow and (P.tppc_enabled or getattr(P, 'tppc_qp_row', 'off') != 'off'
+                           or getattr(P, 'tppc_policy', 'geometric') != 'geometric'):
+            raise ValueError('tppc_study_shadow needs tppc_enabled false, tppc_qp_row off, tppc_policy geometric')
+        if P.tppc_enabled or _ts_shadow:
             if P.enable_go_around:
                 raise ValueError('tppc_enabled and enable_go_around are mutually exclusive')
             self.create_subscription(Float64MultiArray, P.tppc_preview_topic, self._on_task_preview,
                                      QoSProfile(depth=1), callback_group=grp_io)
             self.get_logger().warn(
-                f'EXPERIMENT tppc v0: preview {P.tppc_preview_topic}, r_o={P.tppc_obstacle_radius:g} m, '
+                ('EXPERIMENT tppc v0 SHADOW (computed, NEVER applied): ' if _ts_shadow else 'EXPERIMENT tppc v0: ')
+                + f'preview {P.tppc_preview_topic}, r_o={P.tppc_obstacle_radius:g} m, '
                 f'engage={P.tppc_engage_margin:g} m, cut={P.tppc_cut_margin:g} m, '
                 f'commit={P.tppc_commit_margin:g} m, k={P.tppc_gain:g}, v={P.tppc_speed:g} m/s')
         # R6 v1 (opt-in, tppc_qp_row: soft): soft circulation row in a SECOND, lexicographic QP (R4 machinery).
@@ -695,6 +716,9 @@ class CBFSafetyFilter(Node):
             self.get_logger().warn(
                 f'EXPERIMENT tppc v1: soft circulation row, rho={P.tppc_row_rho:g}, '
                 f'slack_tol={P.tppc_row_slack_tol:g}, normal guard on')
+        self._circ_init(P)
+        self._hard_campaign_init(P)
+        self._tppc_study_init(P)
         self._status_msg = Float64MultiArray()
         # The eleven historical fields, then the rest of the schema at "not
         # measured". _publish_status builds the row POSITIONALLY, and this is
@@ -1690,7 +1714,11 @@ class CBFSafetyFilter(Node):
         # ── STEP 3b'' (R6, opt-in): Task-Preserving Predictive Circulation v0 ──
         # Same contract as the go-around above (QP target only, rate-limited,
         # fades out when blind or when the task preview is stale).
-        if P.tppc_enabled:
+        ts_pre = qddot_nom
+        ts_log = getattr(self, '_ts_log', False)          # tests' stubs predate the campaign
+        ts_shadow = getattr(self, '_ts_shadow', False)
+        ts_bias = None
+        if P.tppc_enabled or ts_shadow:
             geom = (con.tppc_geom if (n_c > 0 and con is not None) else None)
             prev = None
             if self._tppc_prev is not None and (time.monotonic() - self._tppc_prev[0]
@@ -1717,14 +1745,33 @@ class CBFSafetyFilter(Node):
                     f'ms_max={v2.ms_max:.2f} switches={v2.switches} '
                     f'picks={dict(zip(tppc_mod.POLICIES, v2.picks or [0] * 4))}',
                     throttle_duration_sec=2.0)
+            elif getattr(self, '_circ_mode', None) is not None:
+                # TPPC v3/v4/v5 (unified campaign): v0's engagement and (v3/v4) tangent, NO bias on q̈_nom;
+                # circulation enters the QP in _solve (row / objective). qddot_nom is left untouched here.
+                self._circ_tick = self._circ_step(geom, prev, con, js.q, tp_diag)
             else:
-                qddot_nom = qddot_nom + tppc_mod.tppc_step(
+                ts_bias = tppc_mod.tppc_step(
                     self._tppc, qddot_nom, self._qdot_cbf, geom, prev, self._dt_qp,
                     d_safe=P.d_safe, r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin,
                     h_cut=P.tppc_cut_margin, h_commit=P.tppc_commit_margin, k_c=P.tppc_gain,
                     v_c=P.tppc_speed, a_max=P.tppc_max_accel, max_bias=P.tppc_max_bias,
                     max_jerk=P.tppc_max_jerk, damping=P.tppc_damping, turn_tau=P.tppc_turn_tau,
                     diag=tp_diag)
+                if P.tppc_enabled:              # shadow (tppc_study_shadow): computed, never added
+                    qddot_nom = qddot_nom + ts_bias
+            if ts_log:
+                self._ts_tick = dict(pre=np.array(ts_pre, dtype=np.float64), geom=geom, prev=prev,
+                                     tdiag=dict(tp_diag), t_hat=(None if self._tppc.t is None
+                                                                 else self._tppc.t.copy()),
+                                     jd=(con.tppc_jd if con is not None else None),
+                                     circ=(None if getattr(self, '_circ_mode', None) is None
+                                           else self._circ_tick))
+        if ts_log and not (P.tppc_enabled or ts_shadow):
+            self._ts_tick = dict(pre=np.array(ts_pre, dtype=np.float64), geom=None, prev=None, tdiag={},
+                                 t_hat=None, jd=None)
+        if ts_log:
+            self._ts_tick['bias'] = None if ts_bias is None else np.array(ts_bias, dtype=np.float64)
+        if P.tppc_enabled:
             self._rows.diag_tppc_on = True
             self._rows.diag_tppc_w = float(tp_diag.get('w', 0.0))
             self._rows.diag_tppc_hhat = float(tp_diag.get('h_hat', float('inf')))
@@ -1840,34 +1887,12 @@ class CBFSafetyFilter(Node):
             relax = max(float(P.state_box_relax_s or 0.0), float(P.velocity_box_horizon_s))
         else:
             p4, relax = {}, P.state_box_relax_s
-        self._diag_vel_ratio, self._diag_vel_bite = position_velocity_accel_box(
-            js.q, qdot, acc_lb=self._lb, acc_ub=self._ub,
-            qdot_max=self._qdot_max, v_margin=P.velocity_box_margin,
-            q_min=self._q_min, q_max=self._q_max,
-            q_margin=P.position_margin_rad, brake_eta=P.position_brake_eta,
-            dt=self._dt_qp, relax_dt=relax,
-            out_lb=self._box_lb[:NV], out_ub=self._box_ub[:NV],
-            clip_to_limits=P.accel_box_clip_to_limits, brake_acc=self._brake_acc, **p4)
-        # Snapshot the state box BEFORE the slew limit tightens it in place:
-        # this is what the brake fallback in _solve clips into.
-        np.copyto(self._state_lb, self._box_lb[:NV])
-        np.copyto(self._state_ub, self._box_ub[:NV])
-        if P.slew_box_enabled:
-            # Measured BEFORE the call, because the call resolves the conflict
-            # one way or the other and the resolved box no longer shows it.
-            np.logical_or(self._box_lb[:NV] > self._qddot_prev + delta_eff,
-                          self._box_ub[:NV] < self._qddot_prev - delta_eff,
-                          out=self._diag_slew_conflict)
-            n_conf = int(np.count_nonzero(self._diag_slew_conflict))
-            if n_conf:
-                self._slew_conflict_ticks += 1
-                self._slew_conflict_joint_ticks += n_conf
-            self._box_lb[:NV], self._box_ub[:NV] = apply_slew_limit(
-                self._box_lb[:NV], self._box_ub[:NV],
-                self._qddot_prev, delta_eff,
-                yield_to_state_box=P.slew_yields_to_state_box)
-        else:
-            self._diag_slew_conflict[:] = False
+        self._step4_box(js.q, qdot, delta_eff, relax, p4)
+        # Hard-constraint ablation campaign (EXPERIMENTAL, default off): diagnostics, and with
+        # hard_campaign_enabled the QP box becomes the declared, unrepaired one. _state_lb/_state_ub (the
+        # fallback's box) were snapshotted above from the shipped box and are not touched.
+        if self._hc_on or self._hc_diag:
+            self._hard_campaign_box(js, qdot, delta_eff, relax)
         if float(np.max(self._diag_vel_ratio)) > P.diag_vel_ratio_thr:
             self.get_logger().info(
                 f'VELHI t={now:.3f} n_c={n_c} '
@@ -1939,6 +1964,344 @@ class CBFSafetyFilter(Node):
                              qdot=qdot, con=con)
         self._report(now, con, h_qp, n_c, n_active, qdot, qddot_safe,
                      qddot_nom, slack, solve_ms, res)
+        if self._hc_diag:
+            self._hard_campaign_row(now, level, n_c, con, qddot_nom, qddot_safe)
+        if getattr(self, '_ts_log', False):
+            self._tppc_study_row(now, level, n_c, con, G, h_qp, qddot_safe, res, js.q, qdot)
+
+    # ── Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16) ──
+    # docs/framework_study/campaigns/hard_constraint_ablation_20261216/CAMPAIGN_PLAN.md. Every default is
+    # the shipped behaviour: with hard_campaign_enabled false and hard_campaign_diag_csv '' none of the
+    # three methods below changes a number the node computes.
+
+    #: Family token -> decision-vector slack column (cbf_state_rows.G_*).
+    HC_FAMILIES = {'obs': G_OBS, 'sc': G_SC, 'qlim': G_QLIM, 'sing': G_SING, 'spd': G_SPD}
+    #: Per-tick CSV columns (hard_campaign_diag_csv). status: OSQP status_val; -100 = declared box empty
+    #: (mathematical infeasibility detected before the solve, solver not called); -200 = solver exception.
+    HC_CSV_FIELDS = (
+        ('t', 'level', 'status', 'iters', 'n_c')
+        + tuple(f'n_{f}' for f in HC_FAMILIES)
+        + ('state_empty', 'slew_empty', 'ref_box_conflict', 'ref_slew_conflict', 'solve_ms')
+        + tuple(f'slack_{f}' for f in HC_FAMILIES)
+        + tuple(f'viol_{f}' for f in HC_FAMILIES)
+        + ('dq_ref_norm', 'qdd_safe_norm', 'box_lb_bind', 'box_ub_bind'))
+
+    def _hard_campaign_init(self, P) -> None:
+        def toks(s, allowed, what):
+            out = {t.strip() for t in str(s or '').split(',') if t.strip()} - {'none'}
+            bad = out - set(allowed)
+            if bad:
+                raise ValueError(f'{what}: unknown token(s) {sorted(bad)}; allowed {sorted(allowed)}')
+            return out
+        self._hc_on = bool(getattr(P, 'hard_campaign_enabled', False))
+        self._hc_hard = toks(getattr(P, 'hard_campaign_hard_families', ''), self.HC_FAMILIES,
+                             'hard_campaign_hard_families')
+        self._hc_terms = toks(getattr(P, 'hard_campaign_box_terms', ','.join(CAMPAIGN_BOX_TERMS)),
+                              CAMPAIGN_BOX_TERMS, 'hard_campaign_box_terms')
+        path = str(getattr(P, 'hard_campaign_diag_csv', 'off') or 'off')
+        self._hc_diag = path not in ('off', 'none')
+        self._hc_status, self._hc_iters = 1, 0
+        self._hc_state_empty = self._hc_slew_empty = 0
+        self._hc_ref_box_conflict = 0
+        self._hc_buf, self._hc_fh = [], None
+        if self._hc_on:
+            if (P.velocity_box_mode != 'nominal' or self._wei_mode or self._tppc_row
+                    or self._qp2 is not None or self._n_slot or P.cbf_row_normalize):
+                raise ValueError('hard_campaign_enabled needs velocity_box_mode nominal, no Wei / TPPC row, '
+                                 'cbf_slack_mode family, obstacle_slack_mode family, no row normalisation')
+            for f in self._hc_hard:          # hard = the family's slack fixed at exactly 0 (bound [0, 0])
+                self._box_ub[NV + self.HC_FAMILIES[f]] = 0.0
+            self.get_logger().warn(
+                f'EXPERIMENT hard_campaign: hard families {sorted(self._hc_hard)} (slack ub = 0), '
+                f'declared box terms {sorted(self._hc_terms)}, no box repair, no slew yield; '
+                f'fallback unchanged (brake into the shipped repaired box). slack ub = '
+                f'{[float(v) for v in self._box_ub[NV:]]}')
+        if self._hc_diag:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            self._hc_fh = open(path, 'w', buffering=1 << 16)
+            self._hc_fh.write(','.join(self.HC_CSV_FIELDS) + '\n')
+            self.get_logger().info(f'hard_campaign diag csv: {path}')
+        # Minimal-architecture campaign (EXPERIMENTAL, simulation only, 2026-12-18; defaults = shipped).
+        self._mc_qp_slew = bool(getattr(P, 'minimal_campaign_qp_slew', True))
+        self._mc_fw_env = bool(getattr(P, 'minimal_campaign_firmware_envelope', True))
+        if not (self._mc_qp_slew and self._mc_fw_env):
+            if self._hc_on or P.velocity_box_mode != 'nominal':
+                raise ValueError('minimal_campaign_* needs hard_campaign_enabled false and velocity_box_mode nominal')
+            self.get_logger().warn(
+                'EXPERIMENT minimal_campaign: QP box '
+                + ('WITHOUT the slew limit' if not self._mc_qp_slew else 'with the slew limit') + ', '
+                + ('WITHOUT the FR3 firmware velocity envelope' if not self._mc_fw_env
+                   else 'with the firmware envelope')
+                + '; flat velocity cap, acceleration box, position braking, shipped repairs, the fallback box '
+                  'and its slew smoothing, and TPPC unchanged')
+
+    def _step4_box(self, q, qdot, delta_eff, relax, p4) -> None:
+        """STEP 4: the hard state box, the fallback's snapshot of it, then the slew limit. In place.
+
+        Moved out of the tick unchanged (2026-12-18) so it can be tested; with the minimal_campaign_* defaults
+        it computes exactly what the inline code did. minimal_campaign_firmware_envelope false rebuilds the QP
+        box without the FR3 firmware envelope AFTER the fallback's snapshot (the fallback keeps the shipped
+        box); minimal_campaign_qp_slew false skips the slew limit of the QP box only (the fallback's
+        brake_slew_limited, TPPC and the slew diagnostics of the emitted command are unchanged).
+        """
+        P = self.P
+        kw = dict(acc_lb=self._lb, acc_ub=self._ub,
+                  qdot_max=self._qdot_max, v_margin=P.velocity_box_margin,
+                  q_min=self._q_min, q_max=self._q_max,
+                  q_margin=P.position_margin_rad, brake_eta=P.position_brake_eta,
+                  dt=self._dt_qp, relax_dt=relax,
+                  clip_to_limits=P.accel_box_clip_to_limits, brake_acc=self._brake_acc, **p4)
+        self._diag_vel_ratio, self._diag_vel_bite = position_velocity_accel_box(
+            q, qdot, out_lb=self._box_lb[:NV], out_ub=self._box_ub[:NV], **kw)
+        # Snapshot the state box BEFORE the slew limit tightens it in place:
+        # this is what the brake fallback in _solve clips into.
+        np.copyto(self._state_lb, self._box_lb[:NV])
+        np.copyto(self._state_ub, self._box_ub[:NV])
+        if not self._mc_fw_env:
+            position_velocity_accel_box(q, qdot, out_lb=self._box_lb[:NV], out_ub=self._box_ub[:NV],
+                                        firmware_envelope=False, **kw)
+        if P.slew_box_enabled and self._mc_qp_slew:
+            # Measured BEFORE the call, because the call resolves the conflict
+            # one way or the other and the resolved box no longer shows it.
+            np.logical_or(self._box_lb[:NV] > self._qddot_prev + delta_eff,
+                          self._box_ub[:NV] < self._qddot_prev - delta_eff,
+                          out=self._diag_slew_conflict)
+            n_conf = int(np.count_nonzero(self._diag_slew_conflict))
+            if n_conf:
+                self._slew_conflict_ticks += 1
+                self._slew_conflict_joint_ticks += n_conf
+            self._box_lb[:NV], self._box_ub[:NV] = apply_slew_limit(
+                self._box_lb[:NV], self._box_ub[:NV],
+                self._qddot_prev, delta_eff,
+                yield_to_state_box=P.slew_yields_to_state_box)
+        else:
+            self._diag_slew_conflict[:] = False
+
+    def _hard_campaign_box(self, js, qdot, delta_eff, relax) -> None:
+        """STEP 4 addendum. Diagnostics always (when on); the QP box only with hard_campaign_enabled."""
+        P = self.P
+        kw = dict(acc_lb=self._lb, acc_ub=self._ub, qdot_max=self._qdot_max,
+                  v_margin=P.velocity_box_margin, q_min=self._q_min, q_max=self._q_max,
+                  q_margin=P.position_margin_rad, brake_eta=P.position_brake_eta,
+                  brake_acc=self._brake_acc, dt=self._dt_qp, relax_dt=relax)
+        # The shipped box's own conflicts (all terms, before its guard / clip): what REF silently repairs.
+        lb_all, ub_all = declared_hard_box(js.q, qdot, **kw)
+        self._hc_ref_box_conflict = int(np.count_nonzero(lb_all > ub_all + 1e-9))
+        if not self._hc_on:
+            return
+        t = self._hc_terms
+        lb, ub = declared_hard_box(js.q, qdot, use_accel='accel' in t, use_velocity='velocity' in t,
+                                   use_position='position' in t, **kw)
+        snap = lambda lo, hi: np.where((lo > hi) & (lo <= hi + 1e-9), lo, hi)   # round-off only  # noqa: E731
+        ub = snap(lb, ub)
+        self._hc_state_empty = int(np.count_nonzero(lb > ub))
+        if 'slew' in t:
+            lb, ub = strict_slew_intersection(lb, ub, self._qddot_prev, delta_eff)
+            ub = snap(lb, ub)
+        self._hc_slew_empty = int(np.count_nonzero(lb > ub)) - self._hc_state_empty
+        self._box_lb[:NV] = lb
+        self._box_ub[:NV] = ub
+
+    # ── TPPC on/off campaign (EXPERIMENTAL, simulation only, 2026-12-18; defaults = shipped) ──
+    # docs/framework_study/campaigns/tppc_on_off_20261218/CAMPAIGN_PLAN.md. tppc_study_log: path of a per-QP-tick
+    # pickle stream ('off' = off) with the TPPC inputs and outputs and the exact QP of the tick (G, h, box, q,
+    # solution, duals), for the offline decomposition and paired solves. Diagnostics only: it reads, never writes,
+    # a control quantity. tppc_study_shadow: see __init__ (the B arm's counterfactual bias, never applied).
+    # ── TPPC v3 / v4 / v5 (unified campaign, EXPERIMENTAL, 2026-12-18, default off) ──
+    # docs/framework_study/campaigns/tppc_unified_20261218/CAMPAIGN_PLAN.md; utils/tppc_qp.py. tppc_formulation
+    # 'bias' (default) leaves every line of the node as it was (v0, or v1 / v2 with their own keys).
+    def _circ_init(self, P) -> None:
+        mode = str(getattr(P, 'tppc_formulation', 'bias') or 'bias')
+        if mode not in tppc_qp.FORMULATIONS:
+            raise ValueError(f'tppc_formulation must be one of {tppc_qp.FORMULATIONS}')
+        self._circ_mode, self._circ_tick, self._circ_last = None, None, None
+        act = str(getattr(P, 'tppc_activation', 'predictive') or 'predictive')
+        if act not in tppc_qp.ACTIVATIONS:
+            raise ValueError(f'tppc_activation must be one of {tppc_qp.ACTIVATIONS}')
+        if mode == 'bias':
+            if act != 'predictive':
+                raise ValueError('tppc_activation=reactive is implemented for tppc_formulation row/objective/row_task '
+                                 'only (v0/v1/v2 keep their own predictive engagement)')
+            return
+        if not P.tppc_enabled:
+            raise ValueError('tppc_formulation != bias needs tppc_enabled (the engagement and tangent are v0\'s)')
+        if (self._tppc_row or self._tppc_rollout or self._wei_mode or self._qp2 is not None or self._n_slot
+                or P.cbf_slack_mode != 'family' or P.cbf_row_normalize
+                or bool(getattr(P, 'tppc_study_shadow', False)) or P.enable_go_around):
+            raise ValueError('tppc_formulation row/objective/row_task needs the plain family QP: tppc_qp_row off, '
+                             'tppc_policy geometric, no Wei, no row slack, no normalisation, no shadow, no go-around')
+        self._circ_mode = mode
+        # final campaign (2026-12-19): which barrier drives w. 'predictive' (default) = v0's ĥ exactly.
+        self._circ_act = str(getattr(P, 'tppc_activation', 'predictive') or 'predictive')
+        rho = float(P.tppc_circ_rho)
+        if mode in ('row', 'row_task'):
+            self._circ_P, _ = tppc_qp.objective_row(self._P_csc, self._qvec, rho)
+        else:
+            self._circ_P = tppc_qp.dense_triu_template(np.asarray(self._P_csc.diagonal(), dtype=np.float64), NV)
+        self._circ_stats = dict(ticks=0, active=0, binding=0, sc_sum=0.0, sc_max=0.0, fallback=0)
+        self._circ_v5 = None
+        if mode == 'row_task':
+            self._circ_v5 = tppc_qp.V5State()
+            self._circ_kin = CBFKinematics(pin.buildModelFromUrdf(build_urdf_no_hand()))
+            self._circ_fid = int(self._circ_kin.model.getFrameId('fr3_link8'))
+        self.get_logger().warn(
+            f'EXPERIMENT tppc {tppc_qp.VERSION[mode]} ({mode}): circulation inside the single QP, NO bias on '
+            f'the nominal; rho_c = lambda_c = {rho:g}; engagement/tangent = v0; activation = {self._circ_act} '
+            + ('(tangent: task-aware v5 selector)' if mode == 'row_task' else ''))
+
+    def _circ_step(self, geom, prev, con, q, tp_diag):
+        """v3/v4/v5 tick: v0's engagement (w) and tangent (v5: task-aware), then the circulation terms. Returns
+        the dict _solve reads (None = no circulation this tick). Touches no control quantity."""
+        P = self.P
+        st = self._tppc
+        hd = {}
+        ok, h_hat, _k, r_goal, n, v_o = tppc_qp.engage(st, geom, prev, self._dt_qp, d_safe=P.d_safe,
+                                                       r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin,
+                                                       activation=self._circ_act, diag=hd)
+        tp_diag.update(w=0.0, h_hat=h_hat, vt=0.0, src='-', **hd)
+        if not (st.w > 0.0 and ok):
+            return None
+        h_bar, Jp = geom[0], geom[1]
+        qd = self._qdot_cbf
+        sel = None
+        if self._circ_mode == 'row_task':
+            kin = self._circ_kin
+            kin.update(np.asarray(q, dtype=np.float64), qd, with_jdot=False)
+            Jee = kin.point_jacobian_pos(self._circ_fid, np.asarray(prev['p_ee'], dtype=np.float64))
+            tp, src = tppc_qp.select_task_tangent(
+                self._circ_v5, st, geom, prev, r_goal, Jee, qd, self._dt_qp, d_safe=P.d_safe,
+                r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin, h_commit=P.tppc_commit_margin,
+                v_c=P.tppc_speed, turn_tau=P.tppc_turn_tau)
+            sel = self._circ_v5.last
+        else:
+            tp, src = tppc_mod.select_tangent(st, n, r_goal, v_o, Jp, Jp @ qd, h_bar, P.tppc_commit_margin,
+                                              self._dt_qp, P.tppc_turn_tau)
+        if tp is None:
+            return None
+        ct = tppc_qp.circulation_terms(tp, Jp, qd, v_o, (con.tppc_jd if con is not None else None),
+                                       k_c=P.tppc_gain, v_c=P.tppc_speed, a_max=P.tppc_max_accel)
+        if ct['c_norm'] < 1e-6:
+            return None
+        tp_diag.update(w=st.w, vt=ct['vt'], src=src)
+        ct.update(w=float(st.w), t=np.array(tp, dtype=np.float64), src=src, h_hat=float(h_hat),
+                  n=np.array(n, dtype=np.float64), v_o=np.array(v_o, dtype=np.float64), sel=sel)
+        return ct
+
+    def _circ_qp(self, G, h_qp, n_slack):
+        """The tick's QP data with the circulation term (after padding). Returns
+        (G, h, P, q, box_lb, box_ub, n_slack_cols, Px or None)."""
+        info = self._circ_tick
+        rho = float(self.P.tppc_circ_rho)
+        if self._circ_mode in ('row', 'row_task'):
+            a, b = (None, None) if info is None else tppc_qp.row_coeffs(info['c'], info['r'], info['w'])
+            G2, h2 = tppc_qp.augment_row(G, h_qp, NV + n_slack, NV, a, b)
+            self._circ_last = dict(mode=self._circ_mode, active=info is not None,
+                                   sw=0.0 if info is None else float(np.sqrt(info['w'])), rho=rho)
+            return (G2, h2, self._circ_P, np.append(self._qvec, 0.0), np.append(self._box_lb, 0.0),
+                    np.append(self._box_ub, np.inf), n_slack + 1, None)
+        lam_w = 0.0 if info is None else rho * float(info['w'])
+        c = np.zeros(NV) if info is None else info['c']
+        r = 0.0 if info is None else info['r']
+        Px = tppc_qp.objective_hessian_data(self._circ_P, NV, c, lam_w)
+        Pm = self._circ_P.copy()
+        Pm.data = Px.copy()
+        self._circ_last = dict(mode=self._circ_mode, active=info is not None, lam_w=lam_w, rho=rho)
+        return (G, h_qp, Pm, tppc_qp.objective_linear(self._qvec, NV, c, r, lam_w), self._box_lb, self._box_ub,
+                n_slack, Px)
+
+    def _circ_done(self, x, level, has_col, n_slack):
+        """Bookkeeping after the solve: s_c (v3/v5) or the objective residual (v4) of the EMITTED command."""
+        S, info, last = self._circ_stats, self._circ_tick, self._circ_last or {}
+        S['ticks'] += 1
+        sc, resid = float('nan'), float('nan')
+        if info is not None:
+            S['active'] += 1
+            resid = float(info['c'] @ np.asarray(x[:NV])) - float(info['r'])   # e = cᵀq̈ − r (a_t,achieved − a_des)
+            if level != OSQP_LEVEL_FULL:
+                S['fallback'] += 1
+            elif has_col and len(x) > NV + n_slack:
+                sc = float(x[NV + n_slack])
+                S['binding'] += int(sc > 1e-4)
+                S['sc_sum'] += sc
+                S['sc_max'] = max(S['sc_max'], sc)
+        last.update(s_c=sc, resid=resid, level=int(level))
+        self._circ_last = last
+        if S['ticks'] % 200 == 0:
+            self.get_logger().info(
+                f'TPPCCIRC {tppc_qp.VERSION[self._circ_mode]} ticks={S["ticks"]} active={S["active"]} '
+                f'binding={S["binding"]} sc_mean={S["sc_sum"] / max(S["binding"], 1):.3f} '
+                f'sc_max={S["sc_max"]:.3f} fallback_active={S["fallback"]}'
+                + ('' if self._circ_v5 is None else
+                   f' v5_switches={self._circ_v5.switches} picks='
+                   f'{dict(zip(tppc_qp.V5_CANDIDATES, self._circ_v5.picks))}'))
+
+    def _tppc_study_init(self, P) -> None:
+        import pickle
+        self._ts_pickle = pickle
+        self._ts_shadow = bool(getattr(P, 'tppc_study_shadow', False))
+        path = str(getattr(P, 'tppc_study_log', 'off') or 'off')
+        self._ts_log = path not in ('off', 'none')
+        self._ts_tick, self._ts_fh, self._ts_n = None, None, 0
+        if self._ts_log:
+            if self._qp2 is not None or self._wei_mode or self._tppc_row or self._n_slot:
+                raise ValueError('tppc_study_log needs the plain QP path (no row QP, Wei, TPPC row, row slack)')
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            self._ts_fh = open(path, 'wb', buffering=1 << 20)
+            pickle.dump(dict(kind='header', P_diag=np.asarray(self._P_csc.diagonal(), dtype=np.float64),
+                             nv=NV, tppc_enabled=bool(P.tppc_enabled), shadow=self._ts_shadow,
+                             qp_row_block=int(P.qp_row_block), osqp_max_iter=int(P.osqp_max_iter),
+                             d_safe=float(P.d_safe), tppc_engage_margin=float(P.tppc_engage_margin)),
+                        self._ts_fh, protocol=4)
+            self.get_logger().warn(f'EXPERIMENT tppc_study log: {path} (shadow={self._ts_shadow})')
+
+    def _tppc_study_row(self, now, level, n_c, con, G, h_qp, qddot_safe, res, q, qdot) -> None:
+        if self._ts_fh is None or self._ts_tick is None:
+            return
+        rec = self._ts_tick
+        self._ts_tick = None
+        rec.update(kind='tick', t=float(now), level=int(level), n_c=int(n_c), q=np.array(q, dtype=np.float64),
+                   qdot=np.array(qdot, dtype=np.float64), qvec=self._qvec.copy(),
+                   box_lb=self._box_lb.copy(), box_ub=self._box_ub.copy(),
+                   state_lb=self._state_lb.copy(), state_ub=self._state_ub.copy(),
+                   qdd_safe=np.array(qddot_safe, dtype=np.float64),
+                   G=None if (G is None or not n_c) else np.array(G[:n_c], dtype=np.float64),
+                   h=None if (h_qp is None or not n_c) else np.array(h_qp[:n_c], dtype=np.float64),
+                   group=None if (con is None or not n_c) else np.array(con.group[:n_c]),
+                   x=None if res is None or res.x is None else np.array(res.x, dtype=np.float64),
+                   y=None if res is None or res.y is None else np.array(res.y, dtype=np.float64),
+                   status=None if res is None else int(res.info.status_val),
+                   slew_conflict=int(np.count_nonzero(self._diag_slew_conflict)),
+                   circ_sol=(None if getattr(self, '_circ_mode', None) is None
+                             else dict(self._circ_last or {})))
+        try:
+            self._ts_pickle.dump(rec, self._ts_fh, protocol=4)
+        except Exception as exc:                # noqa: BLE001 — a diagnostic never stops the loop
+            self.get_logger().warn(f'tppc_study log failed: {exc}', throttle_duration_sec=5.0)
+        self._ts_n += 1
+        if self._ts_n % 100 == 0:
+            self._ts_fh.flush()
+
+
+    def _hard_campaign_row(self, now, level, n_c, con, qddot_nom, qddot_safe) -> None:
+        if self._hc_fh is None:
+            return
+        slack = getattr(self, '_diag_slack', None)
+        groups = con.group[:n_c] if (con is not None and n_c) else np.zeros(0, dtype=int)
+        lb, ub = self._box_lb[:NV], self._box_ub[:NV]
+        row = [now, level, self._hc_status, self._hc_iters, n_c]
+        row += [int(np.count_nonzero(groups == g)) for g in self.HC_FAMILIES.values()]
+        row += [self._hc_state_empty, self._hc_slew_empty, self._hc_ref_box_conflict,
+                int(np.count_nonzero(self._diag_slew_conflict)), self._diag_solve_ms]
+        row += [float(slack[g]) if slack is not None else float('nan') for g in self.HC_FAMILIES.values()]
+        row += [float(self._diag_viol_raw[g]) for g in self.HC_FAMILIES.values()]
+        row += [float(np.linalg.norm(qddot_safe - qddot_nom)), float(np.linalg.norm(qddot_safe)),
+                int(np.count_nonzero(np.isfinite(lb) & (qddot_safe <= lb + 1e-6))),
+                int(np.count_nonzero(np.isfinite(ub) & (qddot_safe >= ub - 1e-6)))]
+        self._hc_buf.append(','.join(f'{v:.6g}' if isinstance(v, float) else str(v) for v in row))
+        if len(self._hc_buf) >= 50:
+            self._hc_fh.write('\n'.join(self._hc_buf) + '\n')
+            self._hc_fh.flush()
+            self._hc_buf.clear()
 
     # ── QP tick helpers ──────────────────────────────────────────────────
 
@@ -2186,16 +2549,28 @@ class CBFSafetyFilter(Node):
             G = G.copy(); G[:, :NV] *= sc[:, None]
             h_qp = h_qp * sc
         G, h_qp = pad_rows_to_block(G, h_qp, self.P.qp_row_block)
-        n_rows = 0 if G is None else G.shape[0]
         # Slack layout (family / row_l1). getattr: lightweight test stubs of this
         # node predate the attributes and mean the historical layout.
         n_slack = getattr(self, '_n_slack', N_SLACK)
         n_slot = getattr(self, '_n_slot', 0)
-        l, u = build_osqp_bounds(G, h_qp, self._box_lb, self._box_ub)
+        # TPPC v3/v4/v5 (unified campaign, opt-in): circulation inside THIS solve. Off: every name below is the
+        # historical one (P_qp is self._P_csc, q_qp is self._qvec, the box is the node's box, n_sl = n_slack).
+        P_qp, q_qp, box_lb, box_ub, n_sl, Px = self._P_csc, self._qvec, self._box_lb, self._box_ub, n_slack, None
+        circ = getattr(self, '_circ_mode', None)
+        if circ is not None:
+            G, h_qp, P_qp, q_qp, box_lb, box_ub, n_sl, Px = self._circ_qp(G, h_qp, n_slack)
+        n_rows = 0 if G is None else G.shape[0]
+        l, u = build_osqp_bounds(G, h_qp, box_lb, box_ub)
         self._diag_slack[:] = 0.0
         res, x, why = None, None, ''
         t0 = time.perf_counter()
+        hc_solved = False
         try:
+            # Hard-constraint campaign (EXPERIMENTAL): an empty declared box is a mathematical infeasibility,
+            # reported as such (status -100) without calling the solver; the fallback below answers it.
+            if getattr(self, '_hc_on', False) and np.any(self._box_lb[:NV] > self._box_ub[:NV]):
+                self._hc_status, self._hc_iters = -100, 0
+                raise _HardBoxEmpty('declared hard box empty (mathematical infeasibility)')
             if n_rows != self._prev_nc or self._osqp_prob is None:
                 self._prev_nc = n_rows
                 self._osqp_prob = osqp.OSQP()
@@ -2206,18 +2581,21 @@ class CBFSafetyFilter(Node):
                 tol = ({'eps_rel': float(self.P.obstacle_row_osqp_eps_rel)}
                        if n_slot else {})
                 self._osqp_prob.setup(
-                    P=self._P_csc, q=self._qvec, A=build_osqp_A(G, NV, n_slack),
+                    P=P_qp, q=q_qp, A=build_osqp_A(G, NV, n_sl),
                     l=l, u=u, warm_start=True,
                     max_iter=self.P.osqp_max_iter, verbose=False, **tol)
             elif n_rows > 0:
-                self._osqp_prob.update(q=self._qvec, l=l, u=u,
-                                       Ax=build_osqp_A(G, NV, n_slack).data)
+                self._osqp_prob.update(q=q_qp, l=l, u=u,
+                                       Ax=build_osqp_A(G, NV, n_sl).data,
+                                       **({} if Px is None else {'Px': Px}))
             else:
-                self._osqp_prob.update(q=self._qvec, l=l, u=u)
+                self._osqp_prob.update(q=q_qp, l=l, u=u, **({} if Px is None else {'Px': Px}))
 
             res = self._osqp_prob.solve()
+            self._hc_status, self._hc_iters = int(res.info.status_val), int(res.info.iter)
+            hc_solved = True      # (accept_iterate raises TypeError on an infeasible x of None: keep the status)
             x = accept_iterate(
-                res.x, res.info.status_val, self._box_lb, self._box_ub, NV,
+                res.x, res.info.status_val, box_lb, box_ub, NV,
                 solved=osqp.constant('OSQP_SOLVED'),
                 inaccurate=(osqp.constant('OSQP_SOLVED_INACCURATE')
                             if self.P.accept_inaccurate_qp else -999))
@@ -2225,6 +2603,8 @@ class CBFSafetyFilter(Node):
                 why = str(res.info.status)
         except Exception as exc:                       # noqa: BLE001 — see docstring
             why = f'{type(exc).__name__}: {exc}'
+            if not isinstance(exc, _HardBoxEmpty) and not hc_solved:
+                self._hc_status, self._hc_iters = -200, 0
         solve_ms = (time.perf_counter() - t0) * 1e3
 
         # ── On failure: BRAKE. Never the nominal (see the docstring) ────
@@ -2256,6 +2636,11 @@ class CBFSafetyFilter(Node):
             self._osqp_prob, self._prev_nc = None, -1
         self._fallback_count[level] += 1
         self._last_level = level
+        if circ is not None:
+            # s_c is the circulation row's own slack, never a family slack: report it separately and hand the
+            # family layout (q̈, family slacks) to everything below, exactly as without the formulation.
+            self._circ_done(x, level, n_sl != n_slack, n_slack)
+            x = x[:NV + n_slack]
         # The FULL slack of the emitted iterate, for the relaxed residuals
         # (OPEN_ISSUES S4). On a fallback rung the slack columns of G were not
         # part of the answer, so the honest value is zero: the brake relaxes
@@ -3031,6 +3416,10 @@ def make_executor(mode: str, qp_thread_fifo_prio: int = 0):
         return SingleThreadedExecutor()
     raise ValueError(f'executor_mode {mode!r}: expected one of '
                      f'{list(EXECUTOR_MODES)}')
+
+
+class _HardBoxEmpty(Exception):
+    """Hard-constraint campaign: the declared box is empty, so the QP is infeasible before any row."""
 
 
 def main(args=None):

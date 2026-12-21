@@ -143,7 +143,7 @@ _ALL_PARAMS = [
     'start_move_group',
     'motion_source', 'rl_onnx_model', 'rl_sim_config', 'rl_target_xyz',
     'rl_target_sequence', 'rl_action_scale', 'isolation_test', 'external_plant',
-    'phase_governor', 'governor_feedforward', 'zone_task_fade_enabled',
+    'phase_governor', 'governor_feedforward', 'pentagon_reference', 'zone_task_fade_enabled',
     'cbf_param_overrides',
     'robot_config_yaml', 'torque_command_topic', 'controller_spawner_timeout_s',
     'torque_dynamics_delay_s', 'torque_rtd_delay_s', 'torque_commander_extra_delay_s',
@@ -909,9 +909,16 @@ def _launch_all(context):
         # Runs in the robot namespace so its relative MoveIt service clients
         # (compute_fk, compute_cartesian_path) resolve to move_group above.
         # Its topics are absolute (/NS_1/…) and unaffected by the namespace.
+        # pentagon_reference picks the phase law only: 'time' = the shipped commander; 'obstacle_aware'
+        # / 'deformed' = its subclasses (R7, R9, opt-in). Same node name and topics.
+        reference = p['pentagon_reference'].strip().lower() or 'time'
+        commanders = {'time': 'pentagon_qddot_commander', 'obstacle_aware': 'obstacle_aware_commander',
+                      'deformed': 'path_deform_commander'}
+        if reference not in commanders:
+            raise RuntimeError(f'pentagon_reference="{reference}" — expected one of {sorted(commanders)}')
         commander_node = Node(
             package='franka_experiments',
-            executable='pentagon_qddot_commander',
+            executable=commanders[reference],
             name='pentagon_qddot_commander',
             namespace=p['namespace'],
             # 'both', for the same reason as cbf_safety_filter: the governor's
@@ -945,7 +952,8 @@ def _launch_all(context):
                          **({'governor_feedforward': p['governor_feedforward'].strip().lower()}
                             if p['governor_feedforward'].strip() else {})}],
         )
-        commander_label = 'pentagon_qddot_commander'
+        commander_label = commanders[reference] + (
+            '' if reference == 'time' else ' (experiment, as pentagon_qddot_commander)')
     if motion_source == 'none':
         actions.append(LogInfo(
             msg='[torque_stack] [Motion gen.]     NONE (motion_source:=none: the '
@@ -1287,6 +1295,14 @@ def generate_launch_description():
                 description='pentagon_qddot_commander governor_feedforward: '
                             'original (F-3-3) | consistent (F-3-3 corrected); '
                             'empty = node default (original)'),
+            DeclareLaunchArgument(
+                'pentagon_reference',
+                default_value='time',
+                description='motion_source:=pentagon only. time = the shipped commander (phase '
+                            'advances with time); obstacle_aware = obstacle_aware_commander (R7: the '
+                            'reference waits for an obstacle and skips a blocked arc); deformed = '
+                            'path_deform_commander (R9: the path goes around the obstacle). '
+                            'SIMULATION-tested only'),
             # cbf_safety_filter's zone-ladder task fade (SHP-1). Empty = the
             # fr3_control.yaml default: OFF since 2026-11-24 (Gazebo A/B study
             # zone_fade_ab_20261124; NOT yet validated on the real robot). Row

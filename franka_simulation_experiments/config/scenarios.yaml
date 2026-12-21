@@ -217,6 +217,30 @@ pentagon:
       obstacles: [{p0: [0.40, -0.35, 0.62], radius: 0.06, law: oscillate,
                    axis: [0.0, 1.0, 0.0], amplitude: 0.60, period: 10.0,
                    phase_deg: -90.0}]
+    pentagon_lateral_osc_fast:           # TPPC FINAL CAMPAIGN (2026-12-19): pentagon_lateral_osc at TWICE the speed
+      # Identical to pentagon_lateral_osc (same line, centre, amplitude, birth at the far end) except the period:
+      # 5.0 s instead of 10.0 s, so the peak speed doubles, 0.377 -> 0.754 m/s. Chosen before any result
+      # (docs/framework_study/campaigns/tppc_final_20261219/CAMPAIGN_PLAN.md S3): speed is the only changed factor.
+      # 5 s rather than 6 s so the swing does not lock to the 6 s task cycle (every encounter at the same task
+      # phase); with 5 s the relative phase repeats only every 30 s, i.e. once per episode.
+      scene: diag
+      T: 30.0
+      obstacles: [{p0: [0.40, -0.35, 0.62], radius: 0.06, law: oscillate,
+                   axis: [0.0, 1.0, 0.0], amplitude: 0.60, period: 5.0,
+                   phase_deg: -90.0}]
+    pentagon_on_path_box:                # TPPC FINAL CAMPAIGN (2026-12-19): a static BOX across the path at S1's place
+      # The non-spherical obstacle: an axis-aligned bar, 0.08 (x) x 0.18 (y) x 0.08 (z) m, centred where
+      # pentagon_on_path's ball is (the circle's -y point). The path runs along z there, so the bar lies ACROSS it,
+      # in the task plane: its length blocks the in-plane ways round (through the circle's interior or outside it),
+      # its 8 cm thickness leaves two equally short ways round, in front of the plane (away from the base) and
+      # behind it (toward the base). Flat faces and edges, 1.8x the ball's diameter in one direction: what the
+      # local sphere model of TPPC (r_o = 0.05) and the depth-based normals see is not a ball. The controller is
+      # told nothing about the shape; ground truth (exact point-to-box distance) is for evaluation only.
+      # Length 0.18 m, not 0.24: at 0.24 the bar's inner end starts 8.6 mm inside d_safe of the arm at q0
+      # (check_start), and enforce_start_clearance would have moved it. 0.18 starts 0.116 m clear.
+      # Chosen before any result (campaign plan S4). The campaign runs every cell in scene diag (hc_cell.py).
+      T: 30.0
+      obstacles: [{p0: [0.4, -0.25, 0.45], radius: 0.0, shape: box, size: [0.08, 0.18, 0.08], law: static}]
     pentagon_lateral_y:                  # LEFT-TO-RIGHT sweep, pure +/-y
       # The commanded path is a CIRCLE IN THE yz PLANE (fr3_control.yaml:
       # path_center_xyz [0.4, 0, 0.45], path_radius 0.25, plane 'yz'), so every

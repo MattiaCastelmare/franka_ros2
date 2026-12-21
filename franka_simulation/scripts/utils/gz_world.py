@@ -168,6 +168,25 @@ def sphere_model(name: str, radius: float, xyz: Sequence[float], *,
             f'</material></visual>{_halo_visual(radius, halo_m)}</link></model>')
 
 
+def box_model(name: str, size: Sequence[float], xyz: Sequence[float], *,
+              static: bool = True, rgba: str = '0.9 0.3 0.3 1') -> str:
+    """A visual-only, axis-aligned box (full side lengths ``size`` [m]); otherwise exactly ``sphere_model``.
+
+    TPPC final campaign (2026-12-19): the non-spherical obstacle. Like the sphere it has no ``<collision>``,
+    gravity off and a tiny inertia; the ScenarioObstacles system moves it by name and never rotates it, so it stays
+    axis-aligned and its truth gap is the exact point-to-box distance (simexp.truth_geometry.surface_gaps). No
+    safety halo is drawn for it (the halo is a GUI-only sphere; batch runs never draw one).
+    """
+    return (f'<model name="{name}"><static>{"true" if static else "false"}</static>'
+            f'<pose>{_fmt(xyz)} 0 0 0</pose>'
+            f'<link name="link"><gravity>false</gravity>'
+            f'<inertial><mass>0.01</mass><inertia><ixx>1e-5</ixx><iyy>1e-5</iyy>'
+            f'<izz>1e-5</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>'
+            f'<visual name="visual"><geometry><box><size>{_fmt(size)}</size>'
+            f'</box></geometry><material><ambient>{rgba}</ambient><diffuse>{rgba}</diffuse>'
+            f'</material></visual></link></model>')
+
+
 #: Visibility bit the safety halo lives on. The depth sensor's visibility_mask
 #: clears this bit (DEPTH_VISIBILITY_MASK), so the halo is drawn for the GUI —
 #: and for a screen recording of it — while the depth camera, and therefore the
@@ -267,6 +286,10 @@ def obstacle_models(obstacles) -> list[str]:
     out = []
     for o in obstacles:
         at = o['p0'] if not o.get('park', True) else o.get('park_at', PARK_AT)
+        if o.get('shape', 'sphere') == 'box':
+            out.append(box_model(o['name'], o['size'], at, static=False,
+                                 rgba=o.get('rgba', '0.9 0.3 0.3 1')))
+            continue
         out.append(sphere_model(o['name'], o['radius'], at, static=False,
                                 rgba=o.get('rgba', '0.9 0.3 0.3 1'),
                                 halo_m=halo or None))

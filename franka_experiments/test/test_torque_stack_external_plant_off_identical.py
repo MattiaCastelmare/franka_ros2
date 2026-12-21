@@ -92,6 +92,24 @@ def test_motion_source_none_drops_exactly_the_commander(golden):
                    in json.dumps(a) for a in got)
 
 
+@pytest.mark.parametrize('mode, exe', [('obstacle_aware', 'obstacle_aware_commander'),
+                                       ('deformed', 'path_deform_commander')])
+def test_experimental_reference_changes_exactly_the_commander_executable(mode, exe):
+    """R7, R9: same node name, namespace and parameters; only the executable (and its log label) differ.
+
+    Compared with the current default launch, not with the golden of 94cd7b0."""
+    ref = snapshot(LAUNCH)
+    assert snapshot(LAUNCH, pentagon_reference='time') == ref
+    got = snapshot(LAUNCH, pentagon_reference=mode)
+    idx = [i for i, (a, b) in enumerate(zip(got, ref)) if a != b]
+    assert len(got) == len(ref) and len(idx) == 2 and _is_commander(ref[idx[0]])
+    assert got[idx[1]]['__type__'] == 'LogInfo'
+    assert json.dumps(got[idx[0]]).replace(exe, 'pentagon_qddot_commander') \
+        == json.dumps(ref[idx[0]])
+    with pytest.raises(RuntimeError, match='pentagon_reference'):
+        snapshot(LAUNCH, pentagon_reference='obstacle')
+
+
 def test_an_unknown_motion_source_still_refuses_to_start():
     with pytest.raises(RuntimeError, match='motion_source'):
         snapshot(LAUNCH, motion_source='scenario')

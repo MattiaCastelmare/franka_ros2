@@ -147,6 +147,8 @@ def resolve(name: str, seed: int = 0, cfg: dict | None = None, depth_rate_hz: fl
                     ratios=list(o.get('ratios', WANDER_RATIOS)),
                     phase_deg_xyz=list(o.get('phase_deg_xyz', (0.0, 0.0, 0.0))),
                     park=bool(o.get('park', True)))
+        if o.get('shape', 'sphere') == 'box':           # TPPC final campaign: axis-aligned box, sizes in metres
+            spec.update(shape='box', size=[float(x) for x in o['size']])
         obstacles.append(spec)
     nominal = dict(sc.get('nominal', {'law': 'joint_pd'}))
     if nominal.get('law') == 'joint_pd':
@@ -179,11 +181,11 @@ def _spawn(spec: dict) -> np.ndarray:
 
 def check_start(resolved: dict, cps: list, d_safe: float) -> dict:
     """True gap of every control point to every obstacle at p(0); refuse h < 0 at start."""
-    from .truth_geometry import surface_gaps
+    from .truth_geometry import half_extents_of, surface_gaps
     obs = resolved['obstacles']
     if not obs:
         return {'ok': True, 'min_gap': None}
-    g = surface_gaps(cps, [_spawn(o) for o in obs], [o['radius'] for o in obs])
+    g = surface_gaps(cps, [_spawn(o) for o in obs], [o['radius'] for o in obs], half_extents_of(obs))
     return {'ok': bool(g.min() >= d_safe), 'min_gap': float(g.min()), 'd_safe': d_safe}
 
 
@@ -205,13 +207,13 @@ def enforce_start_clearance(resolved: dict, cps: list, d_safe: float,
     way -- every law is p0 + f(t), so translating p0 translates the WHOLE
     trajectory rigidly and the spawn moves by the same delta.
     """
-    from .truth_geometry import surface_gaps
+    from .truth_geometry import half_extents_of, surface_gaps
     out = copy.deepcopy(resolved)
     out['start_shift'] = []
     P = np.array([c['point'] for c in cps])
     for o in out['obstacles']:
         spawn = _spawn(o)
-        g = surface_gaps(cps, [spawn], [o['radius']])[:, 0]
+        g = surface_gaps(cps, [spawn], [o['radius']], half_extents_of([o]))[:, 0]
         i = int(np.argmin(g))
         if g[i] >= d_safe:
             continue

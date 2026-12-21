@@ -64,14 +64,31 @@ def cp_label(cp: dict) -> str:
     return f"{cp['end_link']}#{cp['cp_idx']}"
 
 
-def surface_gaps(cps: list, centres, radii) -> np.ndarray:
-    """(n_cp, n_obs) true surface gaps [m] (signed)."""
+def surface_gaps(cps: list, centres, radii, half_extents=None) -> np.ndarray:
+    """(n_cp, n_obs) true surface gaps [m] (signed).
+
+    ``half_extents`` (optional, TPPC final campaign 2026-12-19): per obstacle None (a sphere) or the half side
+    lengths (3,) of an axis-aligned box centred at ``centres[j]``. A box's gap is the exact signed point-to-box
+    distance (negative inside: minus the depth to the nearest face) minus the obstacle ``radius`` (0 for a sharp
+    box) and the control point's radius. Omitted or all None = the sphere formula, unchanged."""
     P = np.array([c['point'] for c in cps])
     rcp = np.array([c['radius'] for c in cps])
     C = np.asarray(centres, float).reshape(-1, 3)
     R = np.asarray(radii, float).reshape(-1)
     d = np.linalg.norm(P[:, None, :] - C[None, :, :], axis=2)
+    if half_extents is not None:
+        for j, he in enumerate(half_extents):
+            if he is None:
+                continue
+            q = np.abs(P - C[j]) - np.asarray(he, float).reshape(3)
+            d[:, j] = np.linalg.norm(np.maximum(q, 0.0), axis=1) + np.minimum(q.max(axis=1), 0.0)
     return d - R[None, :] - rcp[:, None]
+
+
+def half_extents_of(obstacles) -> list:
+    """Per obstacle spec: None for a sphere, size/2 for ``shape: box``."""
+    return [None if o.get('shape', 'sphere') != 'box' else (np.asarray(o['size'], float) / 2.0).tolist()
+            for o in obstacles]
 
 
 def closest_point_visible(cp, centre, radius, camera) -> bool:

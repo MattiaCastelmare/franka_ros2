@@ -45,6 +45,8 @@ setup(
             'cbf_velocity_filter = franka_experiments.nodes.cbf_velocity_filter:main',
             # === Torque pipeline 1 (acceleration-level) ===
             'pentagon_qddot_commander = franka_experiments.nodes.pentagon_qddot_commander:main',
+            'obstacle_aware_commander = franka_experiments.nodes.obstacle_aware_commander:main',
+            'path_deform_commander = franka_experiments.nodes.path_deform_commander:main',
             'rl_policy_commander = franka_experiments.nodes.rl_policy_commander:main',
             'qddot_to_torque = franka_experiments.nodes.qddot_to_torque:main',
             'cbf_safety_filter = franka_experiments.nodes.cbf_safety_filter:main',
