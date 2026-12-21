@@ -297,6 +297,74 @@ def test_committed_camera_side_and_width_belong_to_the_accepted_pose():
     assert h.grasp_width == 0.04
 
 
+def _source_votes_hand(epoch=100):
+    from types import SimpleNamespace
+    from franka_thales_experiments.follow.grasp_cycle import GraspCycleMixin
+    from franka_thales_experiments.utils.grasp_commit import GraspCommit
+
+    class Voter(Hand, GraspCycleMixin):
+        def send(self, src, frame, x=0., z=0., until=None):
+            def stamp(ms):
+                return SimpleNamespace(sec=epoch + ms // 1000, nanosec=ms % 1000 * 1_000_000)
+            self.t = max(self.t, epoch + frame * 0.001 + 0.002)
+            pose = SimpleNamespace(position=SimpleNamespace(x=x, y=0., z=0.06),
+                                   orientation=SimpleNamespace(x=0., y=0., z=z, w=np.sqrt(1. - z ** 2)))
+            self.on_grasp(SimpleNamespace(source_stamp=stamp(src), header=SimpleNamespace(stamp=stamp(frame)),
+                                          valid_until=stamp(frame + 300 if until is None else until),
+                                          pose=pose, width=0.04, gripper_camera=True, score=0.8))
+
+    h = Voter()
+    h.gc = GraspCommit(n_commit=2, n_switch=2, abs_pad=True)
+    h.gc_on, h.phase, h.palm_raw, h.held_max = True, 'CONFIRM', np.zeros(3), 0.3
+    h.grasp_source_votes, h.grasp_max_age = True, 0.8
+    h.palm, h.grasp, h.t = None, None, float(epoch)
+    return h
+
+
+def test_source_votes_track_without_committing_or_switching_twice():
+    h = _source_votes_hand()
+    h.send(10, 20)  # The first publication can already have a newer header.
+    h.send(10, 40)
+    assert h.grasp is None and len(h.gc.buf) == len(h.raw_pads) == 1
+    h.send(50, 55)
+    h.send(50, 70, x=0.02)
+    h.send(50, 65, x=0.03)  # Late reprojection.
+    h.send(10, 80, x=0.04)  # Older image, newer header.
+    assert np.allclose(h.grasp[0], [0.02, 0., 0.06])
+    assert np.allclose(h.gc.current(h.t, h.palm_raw)[0], h.grasp[0])
+    assert abs(h.grasp[2] - 100.05) < 1e-8 and h.gc.t == h.grasp[2] == h.grasp_scores[0][0]
+    assert len(h.grasp_scores) == 1 and len(h.raw_pads) == 2 and not h.gc.pads
+    h.send(90, 90, z=0.6)
+    h.send(90, 110, z=0.6, x=0.04)
+    assert not h.gc.switches and len(h.gc.buf) == 1 and np.isclose(h.grasp[0][0], 0.02)
+    h.send(120, 120, z=0.6)
+    assert h.gc.switches == 1 and len(h.grasp_scores) == 2
+    h.phase = 'DESCEND'
+    h.send(150, 150)
+    h.send(150, 170)
+    assert len(h.raw_pads) == 5 and len(h.grasp_scores) == 2
+
+
+def test_source_votes_respect_first_deadline_and_source_age():
+    for epoch in (0, 1_800_000_000):  # Simulated time below 1 s and ROS wall time.
+        h = _source_votes_hand(epoch)
+        h.send(10, 10)
+        h.send(40, 40, until=90)
+        h.send(40, 60, x=0.01)
+        assert h.grasp_fresh(h.t)
+        h.send(40, 100, x=0.02)
+        assert not h.grasp_fresh(h.t) and h.gc.current(h.t, h.palm_raw) is None
+        assert np.isclose(h.grasp[0][0], 0.01)
+        h.send(120, 120, until=121)  # Expired at reception.
+        h.send(120, 140)             # A later replica cannot revive it.
+        h.send(150, 980)             # Fresh header but stale source.
+        assert len(h.raw_pads) == 2 and len(h.grasp_scores) == 1
+        h.send(990, 990)
+        assert h.grasp_fresh(h.t) and len(h.grasp_scores) == 2
+        h.gc.reset()
+        assert not h.grasp_fresh(h.t)
+
+
 def test_last_centimetres_respect_camera_lock():
     from franka_thales_experiments.follow.grasp_cycle import GraspCycleMixin
     h = Hand()
@@ -329,6 +397,116 @@ def test_contact_aborts_before_waiting_for_wrist_or_lateral_alignment():
                          h0=0.075, s=0.05, g=np.array([0.013, 0., 0.]))
         assert GraspCycleMixin.grasp_goal(h, h.t) == 'contact during alignment'
         assert not h.cmds
+
+
+def _arrival_hand():
+    h = Hand()
+    h.phase, h.gripper_active = 'DESCEND', True
+    h.palm, h.palm_v = np.zeros(3), np.zeros(3)
+    h.abort_speed, h.abort_move = 0.3, 0.05
+    h.hand_fresh = h.gripper_open = h.hand_settled = lambda now: True
+    h.object_state = lambda now: (1.,)
+    h.descend_v, h.descend_wait_m, h.grasp_align_deg = 0.06, 0.03, 10.
+    h.hand_close_tol, h.hand_close_dwell, h.hand_close_timeout = 0.006, 0.1, 0.6
+    h.hand_arrival_extra, h.touch_high, h.descend_force = 0.55, 0.015, 20.
+    h.f_ext, h.f_ext_t = np.zeros(3), h.t
+    h.abort_grasp = lambda reason: reason
+    h.set_phase = lambda phase, why: setattr(h, 'phase', phase)
+    h.q, h.pose = np.zeros(7), np.eye(4)
+    h.fk = lambda q: h.pose
+    h.wrist_turn = lambda R: 0.
+    h.descend = dict(t=h.t, at_t=h.t, palm=h.palm.copy(), R=np.eye(3),
+                     axis=np.array([0., 0., 1.]), h0=0.075, s=0.075, g=np.zeros(3))
+    return h
+
+
+def _arrival_tick(h, elapsed, gap, lateral=0., force_age=0.):
+    from franka_thales_experiments.follow.grasp_cycle import GraspCycleMixin
+    h.t = h.descend['at_t'] + elapsed
+    h.f_ext_t = h.t - force_age
+    h.pose[:3, 3] = [lateral, 0., -gap]
+    return GraspCycleMixin.grasp_goal(h, h.t)
+
+
+def test_lagging_hand_only_closes_after_measured_arrival_and_dwell():
+    h = _arrival_hand()
+    for elapsed, gap in ((0.51, 0.038), (0.61, 0.028), (0.71, 0.018), (0.81, 0.009), (0.86, 0.004), (0.95, 0.002)):
+        assert isinstance(_arrival_tick(h, elapsed, gap), tuple)
+        assert not h.cmds
+    _arrival_tick(h, 0.97, 0.002)
+    assert h.cmds == [True] and h.phase == 'GRIP'
+
+
+def test_arrival_extension_preserves_normal_timeout_and_rejects_lost_alignment():
+    h = _arrival_hand()
+    _arrival_tick(h, 0.61, 0.009)
+    assert h.cmds == [True] and h.phase == 'GRIP'
+    h = _arrival_hand()
+    _arrival_tick(h, 0.51, 0.038)
+    _arrival_tick(h, 0.61, 0.028)
+    h.lateral_tol = 0.008
+    assert 'lost lateral alignment' in _arrival_tick(h, 0.71, 0.018, 0.010)
+    assert not h.cmds
+
+
+def test_arrival_extension_requires_motion_alignment_and_fresh_force():
+    for extra, gap, lateral, age in ((0., 0.028, 0., 0.), (0.55, 0.038, 0., 0.), (0.55, 0.040, 0., 0.),
+                                     (0.55, 0.028, 0.007, 0.), (0.55, 0.028, 0., 0.2)):
+        h = _arrival_hand()
+        h.hand_arrival_extra = extra
+        _arrival_tick(h, 0.51, 0.038)
+        assert isinstance(_arrival_tick(h, 0.61, gap, lateral, age), str)
+        assert not h.cmds
+
+
+def test_arrival_extension_aborts_on_expiry_contact_stall_or_lost_feedback():
+    for t, gap, force, age in ((1.16, 0., 0., 0.), (0.71, 0., 21., 0.),
+                               (0.71, 0.028, 0., 0.), (0.71, 0., 0., 0.2)):
+        h = _arrival_hand()
+        _arrival_tick(h, 0.51, 0.038)
+        _arrival_tick(h, 0.61, 0.028)
+        assert h.descend['arriving']
+        h.f_ext[2] = force
+        assert isinstance(_arrival_tick(h, t, gap, force_age=age), str)
+        assert not h.cmds
+
+
+def test_unconfirmed_close_clears_the_palm_before_return_only_after_opening():
+    from franka_thales_experiments.follow.grasp_cycle import GraspCycleMixin
+    from franka_thales_experiments.follow.targets import TargetMixin
+    h = _closing_hand()
+    h.hand_abort_rise = 0.075
+    h.q, h.pose = np.zeros(7), np.eye(4)
+    h.fk = lambda q: h.pose
+    h.abort_grasp = lambda reason: reason
+    h.t += 1.6
+    assert GraspCycleMixin.grasp_goal(h, h.t) == 'no confirmation from the Franka Hand'
+    assert h.cmds == [True, False]
+    h.phase, h.descend_force = 'RETURN', 0.
+    h._goal = lambda now: 'home'
+    h.gripper_open = lambda now: False
+    assert np.allclose(TargetMixin.goal(h, h.t)[0], np.zeros(3))
+    h.gripper_open = lambda now: True
+    assert np.allclose(TargetMixin.goal(h, h.t + 0.4)[0], [0., 0., 0.075])
+    h.pose[2, 3] = 0.073
+    assert TargetMixin.goal(h, h.t + 0.75) == 'home'
+    assert h.abort_pose is None
+
+
+def test_stop_and_contact_preempt_return_clearance():
+    from franka_thales_experiments.follow.targets import TargetMixin
+    h = _closing_hand()
+    h.q, h.phase, h.hand_closed_cmd = np.zeros(7), 'STOP', False
+    h.abort_pose = (h.t, np.eye(4))
+    h._goal = lambda now: 'stopped'
+    assert TargetMixin.goal(h, h.t) == 'stopped'
+    assert h.abort_pose is None
+    h.phase, h.descend_force = 'RETURN', 20.
+    h.f_ext, h.f_ext_t = np.array([25., 0., 0.]), h.t
+    h.abort_pose = (h.t, np.eye(4))
+    h.fk = lambda q: np.eye(4)
+    assert np.allclose(TargetMixin.goal(h, h.t)[0], [0.03, 0., 0.01])
+    assert h.abort_pose is None
 
 
 def test_stop_before_first_joint_message_holds_first_measured_pose():

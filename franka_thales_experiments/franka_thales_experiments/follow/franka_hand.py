@@ -22,6 +22,7 @@ class FrankaHandMixin:
         self.hand_empty = float(par('hand_empty_width_m'))           # closed on nothing: narrower than this
         self.hand_settle_s = float(par('hand_settle_s'))
         self.hand_window = deque() if par('hand_window_settle') else None
+        self.hand_abort_rise = float(par('hand_abort_rise_m', 0.0))
         self.hand_grip_s = float(par('hand_grip_s'))
         self.return_restart = bool(par('return_restart'))
         self.home_real_m, self.home_real_deg = float(par('home_real_m')), float(par('home_real_deg'))   # 10/12: HOME = the measured TCP home           # 10/12: false = back home before any new look (targets RETURN)
@@ -69,6 +70,7 @@ class FrankaHandMixin:
         self.gripper_active = bool(par('gripper_active'))
         self.hand_close_tol = float(par('hand_close_tol_m'))         # the real TCP this near the grasp point ...
         self.hand_close_dwell = float(par('hand_close_dwell_s'))     # ... for this long -> close
+        self.hand_arrival_extra = float(par('hand_arrival_extra_s', 0.0))
         self.hand_close_timeout = float(par('hand_close_timeout_s'))  # close anyway this long after the target arrived
         # 10/12/2026 (the user: "the contacts with the hand moderate, as the KUKA's in the lab": KUKA push peak 4.9 N p50, 10.3 p95, 12.3 max,
         # its push stopped at push_force_limit_n 10 N): the FR3's own estimate of the external force (franka_robot_state_broadcaster,

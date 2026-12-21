@@ -454,10 +454,16 @@ class TargetMixin:
             d += max(0.0, front - (half[2] + center[2]))
         return p - d * R[:, 2]
 
+    def grasp_search_expired(self, now):
+        """One window per confirmed offer. Never interrupt a descent, grip or lift."""
+        limit = getattr(self, 'grasp_search_limit', 0.)
+        start = getattr(self, 'grasp_search_start', None)
+        return limit > 0. and self.phase == 'FOLLOW' and start is not None and now - start >= limit
+
     def follow_goal(self, now):
         p, R_view = self.view_goal()
         # In a plain follow the gripper never turns to a grasp: only the position with the standoff.
-        if not self.grasp_on:
+        if not self.grasp_on or self.grasp_search_expired(now):
             return p, R_view
         R_view = self.early_yaw(now, R_view)
         if self.gc_on:  # a committed grasp: towards its heading from now on, while approaching (the orientation filter makes it one smooth turn)
@@ -571,8 +577,25 @@ class TargetMixin:
                 self._touch_t, self._touch_goal = now, (T[:3, 3] + 0.03 * u + np.array([0.0, 0.0, 0.01]), T[:3, :3].copy())
                 self.get_logger().info(f'touch in {self.phase}: {float(np.linalg.norm(f)):.1f} N: stop and back off 3 cm along it')
             if now - getattr(self, '_touch_t', -1e9) < 0.6:
+                self.abort_pose = None
                 return self._touch_goal
-        return self._goal(now)
+        goal = self._goal(now)
+        abort = getattr(self, 'abort_pose', None)
+        if abort is not None:
+            start, pose = abort
+            if self.phase not in ('FOLLOW', 'RETURN') or not 0 <= now - start < 1.5 or self.hand_closed_cmd:
+                self.abort_pose = None
+            elif self.phase == 'RETURN' and self.q is not None:
+                # After an unconfirmed close, clear the palm before moving home.
+                # This remains a failed trial. Never enter LIFT or change its score.
+                p, R = pose[:3, 3].copy(), pose[:3, :3].copy()
+                if self.gripper_open(now) is not True:
+                    return p, R
+                p[2] += self.hand_abort_rise
+                if self.fk(self.q)[2, 3] < p[2] - 0.005:
+                    return p, R
+                self.abort_pose = None
+        return goal
 
     def _goal(self, now):
         home_p, home_R = self.home
@@ -724,6 +747,7 @@ class TargetMixin:
                     and self.d455_run(now) >= max(1, getattr(self, 'look_consecutive', 3))):
                 self.set_phase('FOLLOW', 'object confirmed (replay: by the D455, the D405 showed another arm pose)')
             elif confirmed:
+                self.grasp_search_start = now
                 self.set_phase('FOLLOW', 'object confirmed')
             elif now - self.phase_t >= self.confirm_timeout:
                 # With the D455 still seeing the object the arm waits in CONFIRM up to confirm_extend_s more for the D405, instead of
@@ -790,7 +814,7 @@ class TargetMixin:
                 return self.low_goal
             if self.grasp_on:
                 self.search_talk(now)   # 20/11: what the robot is doing over the object, said to the operator
-            if self.grasp_on and self.ready_to_descend(now, p):
+            if self.grasp_on and not self.grasp_search_expired(now) and self.ready_to_descend(now, p):
                 low = self.reoffer_needed(now)   # 9/12: one new offer under reoffer_below (off by default)
                 if low is not None:
                     self.ask_reoffer(now, low)

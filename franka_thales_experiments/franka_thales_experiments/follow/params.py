@@ -228,6 +228,7 @@ class ParamsMixin:
         self.grip_model = bool(par('grip_offset_model'))
         # grasp_commit: a grasp chosen early from agreeing poses and kept; the gripper turns only towards it.
         self.gc_on = bool(par('grasp_commit'))
+        self.grasp_source_votes = bool(par('grasp_source_votes', False))
         # 1/12 (141650): the descending pad put on the D405's grasps (utils/grasp_commit.d405_pad)
         self.pad_track = bool(par('grasp_pad_track'))
         self.covered_frac, self.occluded_from_s = float(par('grasp_covered_frac')), float(par('grasp_occluded_from_s'))  # 1/12, see covered_held
@@ -262,6 +263,8 @@ class ParamsMixin:
         self.pad_track_deg = float(par('grasp_agree_deg'))  # 1/12: the same agreement as the commit (declared once)
         self.gc = GraspCommit(n_commit=int(par('grasp_commit_n')), agree_deg=self.pad_track_deg, keep_s=float(par('grasp_keep_s')),
                               n_switch=int(par('grasp_switch_n')), hold_s=float(par('grasp_switch_hold_s')),
+                              switch_pad_m=float(par('grasp_switch_pad_m', 0.0)),
+                              switch_pad_after=int(par('grasp_switch_pad_after', 0)),
                               abs_pad=bool(par('grasp_commit_abs_pad')), abs_pad_s=float(par('grasp_commit_abs_pad_s')))   # 12/12
         self.grip = GripOffset(prior=(self.prior_radial, 0.0), max_rate=float(par('grip_offset_max_rate_m_s')))  # prior: view_offset_prior_radial_m
         self.palm_gap_v = 0.0
@@ -323,6 +326,7 @@ class ParamsMixin:
         self.min_radius = float(par('min_tcp_radius_m'))
         self.view_m = float(par('view_m'))                 # TCP over the palm while no D405 grasp
         self.grasp_view_back = float(par('grasp_view_back_m'))
+        self.grasp_search_limit = float(par('grasp_search_limit_s', 0.0))
         self.pregrasp_m = float(par('pregrasp_m'))          # TCP back from the D405 grasp along its approach
         self.rise_m = float(par('approach_rise_m'))         # extra height while far from the goal (8/11: 0, the arc made the 'waves' of the user's notes; a direct path is the predictable one)
         self.look_tilt = np.radians(float(par('look_tilt_deg')))

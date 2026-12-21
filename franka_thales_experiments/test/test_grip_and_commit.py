@@ -71,6 +71,38 @@ def test_switch_does_not_stall_the_control_loop():
     assert worst < 0.02, f'GraspCommit.add took {1e3 * worst:.0f} ms'
 
 
+def test_switch_needs_distinct_recent_views_of_the_same_pad():
+    gc = GraspCommit(n_commit=1, n_switch=3, abs_pad=True, abs_pad_s=0.3, switch_pad_m=0.02)
+    palm = np.array([0.5, 0.1, 0.42])
+    p = palm + [0., 0., 0.08]
+    turn = Rotation.from_euler('z', 60, degrees=True).as_matrix()
+    assert gc.add(0., p, np.eye(3), palm) == 'commit'
+    assert gc.add(0.01, p, turn, palm) is None
+    assert gc.add(0.40, p, turn, palm) is None
+    assert gc.add(0.40, p, turn, palm) is None
+    assert gc.add(0.42, p + [0.05, 0., 0.], turn, palm) is None
+    assert gc.add(0.44, p + [0.01, 0., 0.], turn, palm) is None
+    assert gc.add(0.46, p - [0.01, 0., 0.], turn, palm) == 'switch'
+    # Keep the new cluster's median even when the tracked palm jitters.
+    pos, heading = gc.current(0.48, palm + [0., 0.03, 0.])
+    assert np.allclose(pos, p) and np.allclose(heading, turn)
+
+
+def test_repeated_switch_filter_restarts_with_each_offer():
+    gc = GraspCommit(n_commit=1, n_switch=2, abs_pad=True, switch_pad_m=0.02, switch_pad_after=1)
+    palm = np.array([0.5, 0.1, 0.42])
+    p, q = palm + [0., 0., 0.08], palm + [0.05, 0., 0.08]
+    turn = Rotation.from_euler('z', 60, degrees=True).as_matrix()
+    for start in [0., 1.]:
+        gc.reset()
+        assert gc.add(start, p, np.eye(3), palm) == 'commit'
+        assert gc.add(start + 0.1, p, turn, palm) is None
+        assert gc.add(start + 0.2, q, turn, palm) == 'switch'
+        assert gc.add(start + 0.3, p, np.eye(3), palm) is None
+        assert gc.add(start + 0.4, q, np.eye(3), palm) is None
+        assert gc.add(start + 0.5, q, np.eye(3), palm) == 'switch'
+
+
 def test_switch_cannot_reuse_old_absolute_pad():
     gc = GraspCommit(n_commit=2, n_switch=2, abs_pad=True)
     old, new = np.array([0.45, 0.1, 0.5]), np.array([0.5, 0.1, 0.5])

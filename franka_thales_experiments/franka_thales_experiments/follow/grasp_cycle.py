@@ -9,10 +9,26 @@ from franka_thales_experiments.utils.grasp_commit import d405_pad, align_flip
 from franka_thales_experiments.follow.common import JOINTS, stamp
 
 
+def _time_ns(t):
+    return t.sec * 1_000_000_000 + t.nanosec
+
+
 def _dls_force(J, dtau, lam=0.05):
     """Tool wrench from a joint torque change, damped least squares (J J^T + lam^2 I)^-1 J dtau: the plain pinv(J^T) exploded at the
     stretched elbow (19/11 review: 'peak force read' 941257 N in PRESENT)."""
     return np.linalg.solve(J @ J.T + lam * lam * np.eye(J.shape[0]), J @ dtau)
+
+
+def _still_approaching(d, tcp, now):
+    """Check measured travel along the approach every 80 ms, independent of the target."""
+    if 'arrival_sample' not in d:
+        return False
+    t, prev = d['arrival_sample']
+    dt = now - t
+    if dt < 0.08:
+        return dt >= 0 and d.get('arriving', False)
+    d['arrival_sample'] = (now, tcp.copy())
+    return dt <= 0.16 and (tcp - prev) @ d['axis'] > 0.02 * dt
 
 
 class GraspCycleMixin:
@@ -21,6 +37,9 @@ class GraspCycleMixin:
         if self.grasp is None:
             return False
         age = now - self.grasp[2]
+        if getattr(self, 'grasp_source_votes', False):
+            if age < 0 or now > self.gc.valid_until or (self.gc_on and self.gc.t != self.grasp[2]):
+                return False
         if age <= self.grasp_max_age:
             return True
         return (age <= self.grasp_still_age and self.grasp_palm is not None and self.palm_raw is not None and now - self.tracked_t <= 0.3
@@ -28,18 +47,46 @@ class GraspCycleMixin:
 
     def on_grasp(self, msg):
         # 9/12: the published scores of the last 2 s, for the new-offer rule (reoffer_needed)
-        t_g = self.now()
+        now = t_g = self.now()
+        votes = getattr(self, 'grasp_source_votes', False)
+        moved = False
+        if votes:
+            # One depth image can be published repeatedly with a newer header and
+            # deadline. Even the first publication may already be reprojected.
+            src, frame = _time_ns(msg.source_stamp), _time_ns(msg.header.stamp)
+            last = getattr(self, '_grasp_source_ns', 0)
+            if not (0 < src <= frame and frame * 1e-9 <= now) or src < last:
+                return
+            moved = src == last
+            if moved and frame <= self._grasp_frame_ns:
+                return
+            self._grasp_source_ns, self._grasp_frame_ns = src, frame
+            t_g, deadline = src * 1e-9, _time_ns(msg.valid_until) * 1e-9
+            if now > deadline or now - t_g > self.grasp_max_age:
+                return
         p, o = msg.pose.position, msg.pose.orientation
         point = np.array([p.x, p.y, p.z])
-        rotation = Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix()
-        locked = not bool(msg.gripper_camera)
         if self.gc_on:
             if self.palm_raw is None or self.phase not in ('CONFIRM', 'FOLLOW', 'DESCEND'):
                 self.grasp = None
                 return
             if float(np.linalg.norm(point - self.palm_raw)) > getattr(self, 'grasp_max_palm', self.held_max * 0.6):
-                self.grasp = None
+                if not moved:
+                    self.grasp = None
                 return
+        if moved:
+            # Apply only the translation to the already filtered point. A rejected
+            # heading cannot move the accepted grasp or renew its confirmation.
+            if (self.phase in ('CONFIRM', 'FOLLOW') and self.grasp is not None and
+                    self.grasp[2] == t_g and self.grasp_fresh(now)):
+                tracked = self.grasp[0] + (point - self._grasp_source_point)
+                self._grasp_source_point = point
+                self.grasp = (tracked, self.grasp[1], t_g)
+                if self.gc_on:
+                    self.gc.tracked_rel = tracked - self.palm_raw
+            return
+        rotation = Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix()
+        locked = not bool(msg.gripper_camera)
         self.raw_pads = [x for x in getattr(self, 'raw_pads', []) if t_g - x[0] <= 1.0] + [(t_g, point, rotation)]
         if self.gc_on:
             if self.phase == 'DESCEND':
@@ -53,11 +100,17 @@ class GraspCycleMixin:
             if res is not None and locked:
                 # The fingers are symmetric, the wrist camera is not.
                 self.gc.R = align_flip(rotation, self.gc.R)
-            c = self.gc.current(t_g, self.palm_raw)
+            if votes and res is not None:
+                self.gc.valid_until, self.gc.tracked_rel = deadline, None
+                self._grasp_source_point = point
+            c = self.gc.current(now, self.palm_raw)
             if res is None or c is None:
                 self.grasp = (c[0], c[1], self.gc.t) if c is not None else None
                 return
             point, rotation = c
+        elif votes:
+            self.gc.valid_until = deadline
+            self._grasp_source_point = point
         self.grasp = (point, rotation, t_g)
         self.grasp_cam_locked = locked
         self.grasp_width = float(getattr(msg, 'width', 0.0)) or None
@@ -415,7 +468,14 @@ class GraspCycleMixin:
                     tau = float(np.interp(x_, [10 * v ** 3 - 15 * v ** 4 + 6 * v ** 5 for v in np.linspace(0, 1, 51)], np.linspace(0, 1, 51)))
             # The alignment waits must not keep commanding a blocked target.
             contact = getattr(self, 'gripper_active', False) and hasattr(self, 'touching') and self.touching(now)
+            if d.get('arriving'):
+                if contact or d.get('soft_hold'):
+                    return self.abort_grasp('contact awaiting TCP arrival')
+                if now - d['at_t'] >= self.hand_close_timeout + self.hand_arrival_extra:
+                    return self.abort_grasp('TCP arrival timeout')
             if d['h0'] - s_next < self.descend_wait_m and self.wrist_turn(d['R']) > np.radians(self.grasp_align_deg):
+                if d.get('arriving'):
+                    return self.abort_grasp('lost alignment awaiting TCP arrival')
                 if contact:
                     return self.abort_grasp('contact during alignment')
                 return top - d['axis'] * max(d['h0'] - d['s'], 0.0), d['R']
@@ -427,6 +487,8 @@ class GraspCycleMixin:
                 tcp_l = self.fk(self.q)[:3, 3]
                 e_ = top - tcp_l
                 lat = float(np.linalg.norm(e_ - (e_ @ d['axis']) * d['axis']))
+                if lat > lat_tol and d.get('arriving'):
+                    return self.abort_grasp('lost lateral alignment awaiting TCP arrival')
                 if lat > lat_tol and contact:
                     return self.abort_grasp('contact during alignment')
                 if lat > lat_tol and now - d.get('lat_t', now) < 2.0:
@@ -474,13 +536,37 @@ class GraspCycleMixin:
                 if d.get('touch'):   # 10/12: stopped by a touch: the TCP is where it can be, close now
                     close_to, d['in_t'] = True, d.get('in_t') or (now - self.hand_close_dwell)
                 d['in_t'] = (d.get('in_t') or now) if close_to else None
-                if not ((d['in_t'] is not None and now - d['in_t'] >= self.hand_close_dwell) or now - d['at_t'] >= self.hand_close_timeout):
+                elapsed = now - d['at_t']
+                extra = getattr(self, 'hand_arrival_extra', 0.0)
+                if (extra > 0 and tcp is not None and 'arrival_sample' not in d
+                        and self.hand_close_timeout - 0.1 <= elapsed < self.hand_close_timeout):
+                    d['arrival_sample'] = (now, tcp.copy())
+                settled = d['in_t'] is not None and now - d['in_t'] >= self.hand_close_dwell
+                if not settled and elapsed < self.hand_close_timeout:
                     return top, d['R']
                 if not self.hand_settled(now) or self.gripper_open(now) is not True:
                     return self.abort_grasp('Franka Hand opening unconfirmed')
                 if tcp is None or not np.isfinite(tcp).all() or not np.isfinite(top).all():
                     return self.abort_grasp('missing TCP or grasp position')
                 err = float(np.linalg.norm(tcp - top))
+                # Only rescue an otherwise aborted approach. During the extension require
+                # continuous alignment, fresh force feedback and the full position dwell.
+                if extra > 0 and not d.get('touch') and (d.get('arriving') or err > self.touch_high):
+                    gap = top - tcp
+                    along = float(gap @ d['axis'])
+                    aligned = float(np.linalg.norm(gap - along * d['axis'])) <= self.hand_close_tol
+                    clear = (not d.get('soft_hold') and self.f_ext is not None and 0 <= now - self.f_ext_t < 0.1
+                             and 0 < self.descend_force and np.linalg.norm(self.f_ext) < self.descend_force)
+                    if d.get('arriving') or (along > 0.02 and aligned and clear):
+                        if not (aligned and clear and elapsed < self.hand_close_timeout + extra):
+                            return self.abort_grasp('TCP arrival no longer confirmed')
+                        if not close_to and (along <= 0 or not _still_approaching(d, tcp, now)):
+                            return self.abort_grasp('TCP stopped short of the grasp point')
+                        if not settled:
+                            if not d.get('arriving'):
+                                self.get_logger().info(f'waiting for moving TCP, {1000 * along:.0f} mm short')
+                            d['arriving'] = True
+                            return top, d['R']
                 # 10/12/2026 (tazza10z: closed by the timeout with the TCP 8.1 cm from the grasp point, held up on the rim / the hand; the
                 # cup dropped): after the timeout, farther than hand_touch_high_m = not at the object: again, no closing in the air
                 if not d.get('touch') and np.isfinite(err) and err > getattr(self, 'touch_high', 1e9):
@@ -536,7 +622,10 @@ class GraspCycleMixin:
                 if hi - lo > 0.0005:
                     held = None
             if held is None and now - d['grip_t'] >= self.hand_grip_s:
-                self.hand_cmd(False, 'no confirmation of closing')
+                opening = self.hand_cmd(False, 'no confirmation of closing')
+                if opening and getattr(self, 'hand_abort_rise', 0.) > 0 and self.q is not None:
+                    # A diagonal return can sweep the open fingers across the thumb.
+                    self.abort_pose = (now, self.fk(self.q).copy())
                 return self.abort_grasp('no confirmation from the Franka Hand')
             # The wrist also reacts to a blocked object. Reopen on high force
             # without inferring which surface was touched.

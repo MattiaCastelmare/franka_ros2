@@ -35,11 +35,13 @@ def align_flip(R_ref, R):
 
 class GraspCommit:
     def __init__(self, n_commit=5, window_s=1.0, agree_deg=20.0, agree_m=0.03, alpha=0.1, keep_s=3.0, n_switch=15, hold_s=0.0,
-                 abs_pad=False, abs_pad_s=0.5):
+                 abs_pad=False, abs_pad_s=0.5, switch_pad_m=0.0, switch_pad_after=0):
         # 12/12/2026 (twin RF: 8 of the 11 time-outs had ONE rules decision and 2-7 'grasp switch'; the pads of the switches 1-5 cm apart
         # with the same heading: the commit keeps the pad as an offset from the D455 palm, 2-4 cm of noise, while the rules' grasps follow
         # the object): abs_pad: the committed grasp changes only with its heading; its pad is the median of the last abs_pad_s of the
         # poses with that heading, in the base frame (the grasp node already moves them with the object); without poses, palm + offset
+        self.switch_pad_m = switch_pad_m if abs_pad else 0.0
+        self.switch_pad_after = switch_pad_after
         self.abs_pad, self.abs_pad_s, self.pads = abs_pad, abs_pad_s, []
         # 25/11 lab (112137, the user: "it looked for a grasp for 40 s though the grasps on the image were there and similar"): the grasp
         # node gives ~55 poses/s now (30 on 8/11) from several families (tilt 0-45 deg, headings 20-50 deg apart); 15 of another family
@@ -54,6 +56,8 @@ class GraspCommit:
     def reset(self):
         self.buf, self.R, self.rel, self.t, self.t_commit, self.keep_t = [], None, None, -1e9, None, -1e9
         self.pads = []
+        self.switches = 0
+        self.valid_until, self.tracked_rel = np.inf, None
 
     def _agree(self, a, b):
         return heading_err(a[1], b[1]) <= self.agree and (self.abs_pad or float(np.linalg.norm(a[2] - b[2])) <= self.agree_m)
@@ -69,6 +73,8 @@ class GraspCommit:
     def add(self, t, p, R, palm):
         """A grasp (pad point p, orientation R, base frame) with the palm of the moment. Returns 'commit', 'switch', 'keep' or None."""
         g = (t, np.asarray(R, float), np.asarray(p, float) - np.asarray(palm, float))
+        if self.switch_pad_m > 0.0:
+            g += (np.array(p, float),)
         self.buf = [x for x in self.buf if t - x[0] <= self.win] + [g]
         if self.abs_pad and self.R is not None and self._agree((0, self.R, self.rel), g):
             self.pads = [x for x in self.pads if t - x[0] <= self.abs_pad_s] + [(t, np.asarray(p, float))]
@@ -85,6 +91,12 @@ class GraspCommit:
             group = [x for x in group if id(x) not in kept]
         if self.R is not None and t - self.keep_t < self.hold_s:
             return None
+        # On a switch, similar headings can belong to distinct sides of an
+        # object. Require recent, distinct frames supporting the new point.
+        spatial_switch = self.R is not None and self.switch_pad_m > 0.0 and self.switches >= self.switch_pad_after
+        if spatial_switch:
+            group = list({x[0]: x for x in group if 0.0 <= t - x[0] <= self.abs_pad_s
+                          and np.linalg.norm(x[3] - g[3]) <= self.switch_pad_m + 1e-12}.values())
         if len(group) >= (self.n if self.R is None else self.n_switch):
             Rs, rel = np.array([x[1] for x in group]), np.array([x[2] for x in group])
             cost = (heading_errs(Rs, Rs) + np.linalg.norm(rel[:, None] - rel[None], axis=2) / self.agree_m * self.agree).sum(1)
@@ -94,7 +106,8 @@ class GraspCommit:
             self.R, self.rel, self.t = (align_flip(self.R, med[1]) if same else med[1].copy()), np.mean([x[2] for x in group], axis=0), t
             # Absolute pad samples belong to one heading. Mixing the old pad with
             # the new rotation can put the fingers several centimetres off target.
-            self.pads = []
+            self.switches = self.switches + 1 if was else 0
+            self.pads = [(x[0], x[3]) for x in group] if spatial_switch else []
             self.t_commit = self.t_commit if same else t
             self.keep_t = t
             self.buf = []
@@ -106,6 +119,10 @@ class GraspCommit:
         if self.R is None or now - self.t > self.keep_s:
             self.R = None
             return None
+        if now > self.valid_until:
+            return None
+        if self.tracked_rel is not None:
+            return np.asarray(palm, float) + self.tracked_rel, self.R
         if self.abs_pad:
             ps = [x[1] for x in self.pads if now - x[0] <= self.abs_pad_s]
             if len(ps) >= 3:
