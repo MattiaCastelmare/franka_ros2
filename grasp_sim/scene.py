@@ -746,6 +746,11 @@ def offer_pose_person(mode, side, rng, name=None):
         # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): the person
         # faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg)
         f = np.array([0.0, 1.0])
+        # 19/12 (GRASP_SIM_TURN_DEG): the robot is on the person's left; giving with the left hand, a person turns towards the
+        # receiver (the giver orients body and object to the receiver, Strabala et al. 2013): the torso turned by this angle
+        turn = float(os.environ.get('GRASP_SIM_TURN_DEG', '0') or 0.0)
+        if side == 'l' and turn > 0.0:
+            f = np.array([-np.sin(np.radians(turn)), np.cos(np.radians(turn))])
         fw = np.r_[f, 0.0]
         left = np.cross(up, fw)
         base = np.array([tx, ty, FLOOR_Z])
@@ -758,8 +763,9 @@ def offer_pose_person(mode, side, rng, name=None):
         el_t = sh + TB.L['upper'] * (-np.cos(phi) * up + np.sin(phi) * fw)
         wr_t = el_t + TB.L['fore'] * (-np.cos(phi + flx) * up + np.sin(phi + flx) * fw)
         el, wr, _ = TB.sagittal_arm(sh, fw, up, wr_t, TB.L['upper'], TB.L['fore'], medial=-(1.0 if side == 'l' else -1.0) * left)
-        R, ang = G.solve_hand(mode, side, sh, el, wr, f, rng, upright=upright)
-        if G.pose_cost(mode, side, R, f, upright) > (10.0 if mode == 'palm' else 15.0):   # 2/12: this arm cannot do the pose: another
+        to = G.present_to(wr, f, side) if G.PRESENT and side == 'l' else None
+        R, ang = G.solve_hand(mode, side, sh, el, wr, f, rng, upright=upright, to=to)
+        if G.pose_cost(mode, side, R, f, upright, to) > (10.0 if mode == 'palm' else 15.0):   # 2/12: this arm cannot do the pose: another
             continue
         palm = wr + R @ np.array([0.075, 0.0, 0.0])
         # 10/12/2026 (the user: "offered with the left hand it struggles"; cup runs 10m-10s: left 2/14, right 10/15): the left hand

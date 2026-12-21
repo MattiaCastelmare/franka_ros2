@@ -299,7 +299,11 @@ def build_model():
             g_ = body.add_geom(name=f'{name}_{j}', type=GEOM[kind], size=list(size) + [0.0] * (3 - len(size)), pos=pos,
                                quat=quat, material=f'{name}_material', mass=o['mass'] * volume(kind, size) / total, condim=4,
                                friction=[1.0, 0.01, 0.0001], solref=[STIFF_S, 1.0], group=OBJ_GROUP)
-            if kind == 'box' and min(size) <= 0.003:
+            # 20/12 (the pen, 10 mm, read 4.5 mm by the closed Franka Hand; pencils and chopsticks of 7-9 mm read under the 1.5 mm
+            # 'closed on nothing' and let go): the same soft contact lets the fingers cross thin round parts. GRASP_SIM_THIN_R_M: the
+            # same full impedance on cylinders and capsules up to this radius [m]; unset/0 = as before
+            thin_r = float(os.environ.get('GRASP_SIM_THIN_R_M', '0') or 0)
+            if (kind == 'box' and min(size) <= 0.003) or (thin_r > 0 and kind in ('cylinder', 'capsule') and size[0] <= thin_r):
                 # 10/12/2026 (twin vis10b / rho93, the cup held in the fist: the fingers slowed at 8-9 mm and went on to 0, through
                 # the 4 mm wall): the default soft contact lets 40 N per finger cross a thin wall. A wall of a real cup does not
                 # give: full impedance within 1 mm of penetration on the thin parts only (the cup's wall); 0 = as before
@@ -1337,7 +1341,7 @@ class World(Node):
             up_ = bool(o.get('upright'))
             key = (name, o.get('pose'), sd, tuple(np.round(np.asarray(o.get('stand', (0.0, 0.0)), float), 3)))
             if getattr(self, 'offer_angles', None) is None or self.offer_angles[0] != key:
-                _, ang = GR.solve_hand(o['pose'], sd, sh, el, wr, f, None, upright=up_)
+                _, ang = GR.solve_hand(o['pose'], sd, sh, el, wr, f, None, upright=up_, to=GR.present_to(wr, f, sd) if GR.PRESENT and sd == 'l' else None)
                 self.offer_angles = (key, ang)
                 # 2/12, 12:40 (the user's screenshot 12:35:01: the cup on a vertical palm while the hand came): a new offer starts with
                 # the hand already in its pose, at the rest point where the object appears (a person turns the palm up BEFORE taking
@@ -1350,7 +1354,8 @@ class World(Node):
             # angles found. GRASP_SIM_REFINE_EVERY=1: every pose as before
             last = getattr(self, '_refine_wr', None)
             if last is None or float(fnorm(wr - last)) > 0.005 or getattr(self, 'pose_turn_fast', False):
-                _, goal = GR.refine_hand(o['pose'], sd, sh, el, wr, f, self.offer_angles[1], upright=up_)
+                _, goal = GR.refine_hand(o['pose'], sd, sh, el, wr, f, self.offer_angles[1], upright=up_,
+                                         to=GR.present_to(wr, f, sd) if GR.PRESENT and sd == 'l' else None)
                 self.offer_angles = (self.offer_angles[0], goal)
                 self._refine_wr = wr.copy()
             else:
@@ -1376,7 +1381,9 @@ class World(Node):
         if sd not in ('l', 'r') or getattr(self.tb, 'Rh_used', None) is None or getattr(self, 'offer_angles', None) is None:
             return False   # the new hand not posed yet
         f = np.asarray(getattr(self, 'tb_facing', np.array([0.0, 1.0])), float)
-        return GR.pose_cost(o['pose'], sd, np.asarray(self.tb.Rh_used, float), f, bool(o.get('upright'))) < 20.0
+        wr = np.asarray(self.d.mocap_pos[self.tb.ids[f'wrist_{sd}']], float)
+        return GR.pose_cost(o['pose'], sd, np.asarray(self.tb.Rh_used, float), f, bool(o.get('upright')),
+                            GR.present_to(wr, f, sd) if GR.PRESENT and sd == 'l' else None) < 20.0
 
     def keep_upright(self):
         """2/12 (the user: "a cup is offered upright"): a container (grips.UPRIGHT) stays upright whatever the wrist's ranges did to the

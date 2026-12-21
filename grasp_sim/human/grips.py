@@ -484,7 +484,32 @@ def step_angles(cur, goal, step=1.5):
     return tuple(float(c + np.clip(v, -step, step)) for c, v in zip(cur, d))
 
 
-def pose_cost(pose, side, R, fwd, upright=False):
+# 19/12 (GRASP_SIM_PRESENT=1): since 10/12 the person faces across the table, the robot on the person's left; the hand was still
+# turned towards the person's forward, so every left-hand fist / pinch showed the robot the BACK of the hand with the object behind it
+# (palm normal . robot -0.9; the right hand +0.99). As a giver turns the object to present it to the receiver (Strabala et al. 2013),
+# the pose is now solved towards the robot (the wrist -> the FR3's base, horizontal), the forearm free to supinate within its ROM; a
+# container still kept upright by the world (keep_upright)
+PRESENT = os.environ.get('GRASP_SIM_PRESENT', '0') == '1'
+
+
+def present_to(wr, fwd, side='l'):
+    """The direction the pose presents the object to: the robot's base (the origin) from the wrist with PRESENT, else fwd. Only the
+    left hand (the robot is on the person's left): the right hand's palm already faces the robot (palm normal . robot +0.99)."""
+    if not PRESENT or side != 'l':
+        return fwd
+    t = -np.asarray(wr, float)[:2]
+    n = float(np.hypot(t[0], t[1]))
+    return t / n if n > 1e-6 else fwd
+
+
+def _angles(key):
+    (s0, s1), fl = POSE_ANGLES[key]
+    if PRESENT and key in ('fist', 'pinch', 'cup'):
+        s1 = ROM['sup']
+    return (s0, s1), fl
+
+
+def pose_cost(pose, side, R, fwd, upright=False, to=None):
     """How far [deg] the hand frame R is from what the pose is for, facing the robot (fwd: horizontal, towards it):
       palm   the palm's normal up, a little towards the robot (8 deg);
       end    the bar (along the fingers, 12 deg towards the palm's side) pointing at the robot, 10 deg up;
@@ -494,6 +519,10 @@ def pose_cost(pose, side, R, fwd, upright=False):
     The back of the hand towards the robot costs a lot."""
     if pose in FIST_END:   # 12/12: as the marker's fist
         pose, upright = 'fist', False
+    if to is not None:
+        fwd = to
+        if PRESENT and pose == 'fist' and upright and side == 'l':
+            upright = False   # presented as the marker; the world keeps the container upright
     up = np.array([0.0, 0.0, 1.0])
     f = np.r_[np.asarray(fwd, float)[:2], 0.0]
     f /= fnorm(f)
@@ -523,36 +552,36 @@ def _key(pose, upright):
     return 'cup' if (pose == 'fist' and upright) else pose
 
 
-def solve_hand(pose, side, sh, el, wr, fwd, rng=None, upright=False):
+def solve_hand(pose, side, sh, el, wr, fwd, rng=None, upright=False, to=None):
     """The anatomical angles (supination, flexion, deviation) [deg] within ROM and the pose's own ranges that minimise pose_cost on this
     arm (a grid). Returns (R, angles)."""
-    (s0, s1), (f0, f1) = POSE_ANGLES[_key(pose, upright)]
+    (s0, s1), (f0, f1) = _angles(_key(pose, upright))
     best, arg = None, None
-    for sup in np.linspace(s0, s1, 5):                  # a coarse grid (5 x 5 x 10), then local steps of 1.5 deg
+    for sup in np.linspace(s0, s1, 5 if not PRESENT else 9):                  # a coarse grid (5 x 5 x 10), then local steps of 1.5 deg
         for fl in np.linspace(f0, f1, 5):
             for dv in np.linspace(-ROM['ulnar'], ROM['radial'], 10):
-                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, sup, fl, dv, fwd), fwd, upright) + 0.02 * (abs(dv) + abs(fl))
+                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, sup, fl, dv, fwd), fwd, upright, to) + 0.02 * (abs(dv) + abs(fl))
                 if best is None or c < best:
                     best, arg = c, (float(sup), float(fl), float(dv))
     for _ in range(12):
-        _, nxt = refine_hand(pose, side, sh, el, wr, fwd, arg, upright, step=1.5)
+        _, nxt = refine_hand(pose, side, sh, el, wr, fwd, arg, upright, step=1.5, to=to)
         if nxt == arg:
             break
         arg = nxt
     return hand_from_angles(sh, el, wr, side, *arg, fwd=fwd), arg
 
 
-def refine_hand(pose, side, sh, el, wr, fwd, angles, upright=False, step=1.5):
+def refine_hand(pose, side, sh, el, wr, fwd, angles, upright=False, step=1.5, to=None):
     """One step of the angles from the previous ones (each at most `step` deg, within the ranges) towards a lower pose_cost on the arm
     as it is now: the hand follows what the pose is for while the arm moves, continuously (no jump). Returns (R, angles)."""
-    (s0, s1), (f0, f1) = POSE_ANGLES[_key(pose, upright)]
+    (s0, s1), (f0, f1) = _angles(_key(pose, upright))
     lim = ((s0, s1), (f0, f1), (-ROM['ulnar'], ROM['radial']))
     best, arg = None, None
     for ds in (-step, 0.0, step):
         for df in (-step, 0.0, step):
             for dd in (-step, 0.0, step):
                 a = tuple(float(np.clip(v + dv, lo, hi)) for v, dv, (lo, hi) in zip(angles, (ds, df, dd), lim))
-                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, *a, fwd=fwd), fwd, upright) + 0.02 * (abs(a[2]) + abs(a[1]))
+                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, *a, fwd=fwd), fwd, upright, to) + 0.02 * (abs(a[2]) + abs(a[1]))
                 if best is None or c < best - 1e-6:
                     best, arg = c, a
     return hand_from_angles(sh, el, wr, side, *arg, fwd=fwd), arg
