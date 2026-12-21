@@ -376,6 +376,24 @@ FINAL4 = tuple(Z_ON_PALM) + tuple(Z_PINCH) + tuple(Z_FIST)
 
 FLAT_ON_PALM = FLAT_ON_PALM + ('w_stapler', 'w_lighter', 'w_wallet', 'w_dice', 'w_tee')
 
+# 20/12: a DEVELOPMENT set, never in the tests: shapes like the unseen ones that always failed (flat on the palm, a thin strip in a
+# pinch, a slim cylinder in the fist), to choose the grasp rules on without looking at the test objects
+OBJECTS.update({
+    'd_card': _u(0.02, 'cup', 'UP', (0.054, 0.086, 0.006), [('box', (0.027, 0.043, 0.003), (0, 0, 0), _I, (0.20, 0.50, 0.80, 1.0))]),
+    'd_case': _u(0.08, 'cup', 'UP', (0.06, 0.11, 0.016), [('box', (0.030, 0.055, 0.008), (0, 0, 0), _I, (0.30, 0.30, 0.30, 1.0))]),
+    'd_disc': _u(0.05, 'cup', 'UP', (0.07, 0.07, 0.010), [('cylinder', (0.035, 0.005), (0, 0, 0), _I, (0.80, 0.30, 0.20, 1.0))]),
+    'd_strip': _u(0.02, 'pinch', 'SIDE', (0.025, 0.002, 0.18), [('box', (0.0125, 0.001, 0.090), (0, 0, 0), _I, (0.60, 0.60, 0.70, 1.0))]),
+    'd_stick': _u(0.01, 'pinch', 'SIDE', (0.008, 0.008, 0.18), [('cylinder', (0.004, 0.090), (0, 0, 0), _I, (0.70, 0.50, 0.30, 1.0))]),
+    'd_bar': _u(0.15, 'power', 'SIDE', (0.032, 0.032, 0.13), [('cylinder', (0.016, 0.065), (0, 0, 0), _I, (0.40, 0.70, 0.40, 1.0))]),
+    'd_flask': _u(0.20, 'power', 'SIDE', (0.044, 0.044, 0.15), [('cylinder', (0.022, 0.075), (0, 0, 0), _I, (0.50, 0.50, 0.90, 1.0))]),
+})
+D_ON_PALM = {'d_card': (0.003, False), 'd_case': (0.008, False), 'd_disc': (0.005, False)}
+D_PINCH = {'d_strip': 0.060, 'd_stick': 0.060}
+D_FIST = {'d_bar': 0.045, 'd_flask': 0.045}
+U_ON_PALM.update(D_ON_PALM), U_PINCH.update(D_PINCH), U_FIST.update(D_FIST)
+DEV = tuple(D_ON_PALM) + tuple(D_PINCH) + tuple(D_FIST)
+FLAT_ON_PALM = FLAT_ON_PALM + ('d_card', 'd_case')
+
 
 def hand_posture(name):
     """The hand posture holding (or, table mode, under) the object: 'flat' / 'cup' (open palm) for UNSEEN_ON_PALM. An offer of the

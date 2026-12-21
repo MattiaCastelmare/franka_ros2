@@ -1235,6 +1235,8 @@ class World(Node):
                 m.eq_data[e][:] = np.r_[np.zeros(3), p_g, scene.matrix_quat(R_g), 1.0]
                 d.eq_active[e] = 1
                 self.last_object = self.attached
+                # 21/12 (the user: "check at every run that the twin does it all right, offer and object"): the audit line
+                self.get_logger().info(f'AUDIT object in hand: {self.attached} ({want[0]}) at sim {d.time:.2f} s')
             self.welded = want
         gs_ = getattr(self, 'giver_soft', None)
         if gs_ is not None and getattr(self, 'letgo_open', None) is None and d.time - gs_[0] > 0.5:
@@ -1343,6 +1345,7 @@ class World(Node):
             if getattr(self, 'offer_angles', None) is None or self.offer_angles[0] != key:
                 _, ang = GR.solve_hand(o['pose'], sd, sh, el, wr, f, None, upright=up_, to=GR.present_to(wr, f, sd) if GR.PRESENT and sd == 'l' else None)
                 self.offer_angles = (key, ang)
+                self._offer_key_t = self.d.time   # 21/12: see pose_ready
                 # 2/12, 12:40 (the user's screenshot 12:35:01: the cup on a vertical palm while the hand came): a new offer starts with
                 # the hand already in its pose, at the rest point where the object appears (a person turns the palm up BEFORE taking
                 # the cup); before, the wrist turned 1.5 deg per pose from the last offer's fist (~2 s) with the object already in it
@@ -1377,6 +1380,12 @@ class World(Node):
         o = scene.OFFER.get(name, {}) if name else {}
         sd = getattr(self.tb, 'side', None) if self.tb is not None else None
         if not o.get('skin') or o.get('pose') not in getattr(GR, 'POSES_ALL', GR.POSES):
+            return True
+        # 21/12/2026 (the user: "in the left fist there is no screwdriver"; 13 of 13 left-fist screwdrivers never put in the hand: the
+        # arm's pose kept the cost over 20 deg, the object parked out of the scene all along): GRASP_SIM_READY_MAX_S after the offer
+        # the hand takes the object in the pose it has (0 = wait for the pose, as before)
+        mx = float(os.environ.get('GRASP_SIM_READY_MAX_S', '0') or 0.0)
+        if mx > 0.0 and self.d.time - getattr(self, '_offer_key_t', self.d.time) >= mx:
             return True
         if sd not in ('l', 'r') or getattr(self.tb, 'Rh_used', None) is None or getattr(self, 'offer_angles', None) is None:
             return False   # the new hand not posed yet

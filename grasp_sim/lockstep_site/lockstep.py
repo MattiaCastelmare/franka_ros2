@@ -35,7 +35,7 @@ ON = os.environ.get('GRASP_SIM_LOCKSTEP', '0') == '1'
 MASTER = os.environ.get('LOCKSTEP_ROLE', '') == 'master'
 DIR = f"/dev/shm/lockstep_{os.environ.get('ROS_DOMAIN_ID', '0')}"
 SKIP = {'/clock', '/rosout', '/parameter_events', '/tf_static', '/robot_description'}
-TIMEOUT_S = float(os.environ.get('LOCKSTEP_TIMEOUT_S', '20'))
+TIMEOUT_S = float(os.environ.get('LOCKSTEP_TIMEOUT_S', '120'))
 # 11/12/2026 (the user: "is it as fast as the PC allows?"): the message limit of each topic at each tick read with numpy from the
 # ring (one slice per process) and the topic -> index of each table cached; the same numbers as the loop (checked), ~60 us less per
 # topic per tick in every node. 0 = the loop as before
@@ -641,9 +641,12 @@ class Master:
 
     def _wait(self, cond, what, republish=None):
         t0 = time.monotonic()
-        last_pub = t0
+        last_pub = prev = t0
         while not cond():
             now = time.monotonic()
+            if now - prev > 1.0:   # 21/12: the container was frozen (a KUKA run on this PC, docker pause): that time does not count
+                t0 += now - prev
+            prev = now
             if republish is not None and now - last_pub > 0.02:
                 republish()   # /clock is best effort: a lost tick is sent again (a node runs a tick once)
                 last_pub = now
