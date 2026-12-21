@@ -525,8 +525,34 @@ sola tenuta tra 7 s esclusi e 7,295 s inclusi. La tolleranza successiva
 `TOLLERANZA_1_SU_50` ammette una tenuta oltre 7 s nelle prime 45 offerte,
 compreso il sottoinsieme di 20, e nelle 46 a coppie complete. Sulle 146
 offerte estese ne ammette fino a tre. Il massimo viene sempre riportato.
+La valutazione estesa richiede almeno 125/146 e un minimo dell'80%
+in ciascun gruppo. Occorrono 39/48 nel gruppo a, 15/18 nel gruppo b,
+34/42 sul palmo, 12/14 in pinch e 20/24 in pugno. Il rapporto riporta
+anche le tenute divise per seme.
 Il verdetto originale di
 `obiettivo.py` resta rigoroso. La soglia secondaria per l'urto è <30 N.
+
+Le 45 offerte di sviluppo riguardano solo 15 oggetti. Per una nuova
+verifica stratificata usare `screening.py PREFISSO VERSIONE --campione48`.
+Il profilo e il campione vengono fissati prima di partire. Le 20 offerte
+di riferimento e le 48 stratificate si valutano separatamente. La verifica
+estesa parte con almeno 17/20 e 41/48 e i vincoli su tempi e contatti
+rispettati in entrambe le serie. Il rapporto sulle sole 48 offerte è in
+`campione48/risultati.md`.
+
+Per valutare
+un profilo già congelato su un campione proporzionale dei cinque gruppi
+usare `python3 tools/fr3_twin/analisi/campione.py VERSIONE --simulate`.
+Il programma legge `screening/parametri.json`, attende il blocco esclusivo
+e confronta gli scenari con quelli delle 146 offerte di v75CE. La nuova
+esecuzione scrive in `campione48`. Senza `--simulate` estrae le stesse
+48 offerte da una serie completa esistente e scrive in `estratto48`.
+
+L’estrazione ha seme 20261218 e mantiene le coppie destra e sinistra.
+Sono 16 offerte del gruppo a, 6 del b, 14 sul palmo, 4 in pinch e 8 in
+pugno. Il campione comprende 22 oggetti distinti. I 40 oggetti riservati
+restano esclusi dalla scelta dei parametri. Per controllare le soglie
+finali e i picchi di forza occorre l’intera serie di 146 offerte.
 
 Da v19AB il gemello in lockstep con contatto rigoroso scrive la misura
 di ogni offerta al termine del ritiro, anche sull'ultima. Nei log precedenti
@@ -548,10 +574,57 @@ contiene i parametri, i risultati per oggetto e il dettaglio dei tentativi.
 
 Per ripetere lo screening di AD dalla radice usare
 `bash tools/fr3_twin/profili/AD.sh PREFISSO VERSIONE` con nomi nuovi.
+Per ripetere BF, usare `bash tools/fr3_twin/profili/BF.sh PREFISSO VERSIONE`.
+BF ha superato le 20 offerte di riferimento, ma ha tenuto solo 36 delle
+prime 45 nello screening.
+Per ripetere BH, usare `bash tools/fr3_twin/profili/BH.sh PREFISSO VERSIONE`.
+BH ha tenuto 17/20 e 38/45, con 0 N sulla persona. La valutazione estesa
+straordinaria ha dato 79/146 e un picco di 85,798 N sulla persona.
+Lo script ripete lo screening e avvia le 146 solo se supera le soglie.
+Per CE usare `bash tools/fr3_twin/profili/CE.sh PREFISSO VERSIONE`.
+CE ha tenuto 17/20 e 40/45 con 0 N sulla persona e un solo ritardo di
+5 ms. Sulle 146 ha tenuto 86 oggetti, 55 entro 5 s e 85 entro 7 s.
+Tre offerte hanno registrato un contatto diretto, con picco di 196,7 N.
+Il profilo rimane sperimentale. I dati sono in `risultati/tempo7/v75CE`.
+Il formato compatto richiede 1 GiB di spazio libero durante lo screening.
+La registrazione completa ne richiede 2.
 Il file conserva l'ordine originale delle opzioni ROS. Vale l'ultimo
 valore per i parametri ripetuti. Il lancio usa soltanto il gemello.
 
 Le opzioni sperimentali non cambiano i valori di laboratorio.
+Con `grasp_commit_abs_pad` attivo, `grasp_switch_pad_m` positivo limita
+il cambio di presa ai fotogrammi recenti che concordano con il nuovo
+punto entro la distanza impostata. Ogni istante conta una volta sola.
+Al cambio di orientamento si usa la mediana delle nuove posizioni.
+A zero rimane il criterio precedente basato sull'orientamento.
+`grasp_switch_pad_after` permette di applicare il controllo della
+posizione dopo un numero di cambi già accettati nella stessa offerta.
+Il valore predefinito è zero, quindi il filtro, se attivo, vale dal primo cambio.
+
+Nel cervello, `grasp_search_limit_s` limita il tempo per iniziare una
+discesa a partire dalla conferma visiva dell’oggetto. A zero è disattivato.
+I tentativi successivi condividono la stessa finestra. Dopo la scadenza,
+in FOLLOW il robot torna a osservare dall’alto. Una discesa in corso,
+la conferma della presa e il sollevamento proseguono con le regole usuali.
+Lo scenario valuta comunque l’intera offerta, incluso il ritiro, e misura
+i tempi dalla prima offerta della persona. Una rinuncia è un fallimento.
+
+Con `hand_arrival_extra_s` positivo, alla scadenza del tempo di chiusura
+il gemello può attendere il TCP che avanza ancora lungo l'asse di presa.
+La condizione si applica ai tentativi che altrimenti verrebbero interrotti
+con oltre 20 mm di distanza assiale. Richiede allineamento e misure
+recenti della forza sotto soglia. Per chiudere occorre restare nella
+tolleranza per tutto `hand_close_dwell_s`. Un contatto, la perdita di
+allineamento o la scadenza dell'attesa interrompono il tentativo.
+A zero, valore predefinito, il comportamento resta invariato.
+
+`hand_abort_rise_m` abilita un rientro verticale dopo una chiusura
+non confermata. In RETURN la pinza aspetta l'apertura prima di salire
+a polso fermo. Il rientro normale riprende raggiunta la quota richiesta
+(con 5 mm di tolleranza) o dopo 1,5 s dalla richiesta di apertura.
+Arresto e reazione al contatto hanno precedenza. Il tentativo resta
+fallito. Il parametro vale zero fuori dai profili che lo attivano.
+
 `rules_turn_w` usa l'orientamento del TCP ricavato dai giunti.
 `rules_rim_reserve_m` limita la profondità di inserimento sul bordo degli
 oggetti bassi offerti sul palmo. La stima usa il 98° percentile della
@@ -560,11 +633,19 @@ distanza dal bordo nella nuvola, con inserimento fra 7 e 22 mm.
 geometrica di qualità superiore. Il punteggio GQ5 moltiplicato per il
 peso viene sottratto alla posizione originale. Restano i veti, la priorità
 della presa pubblicata ancora valida e l'ordine delle proposte di riserva.
-Entrambe le opzioni sono disattivate con valore zero.
+Se il bordo non è raggiungibile in verticale, `rules_rim_lean_deg`
+aggiunge una proposta con il polso inclinato verso la base, fino a 20°
+e con inserimento massimo di 12 mm. `rules_flat_tilt_deg` limita
+l’inclinazione per oggetti alti fino a 65 mm rispetto al palmo rivolto
+verso l’alto. `rules_closing_margin_m` richiede spazio anche fra le
+dita della pinza rispetto ai punti osservati della mano e alle ossa
+stimate. Queste opzioni sono disattivate con valore zero.
 `rules_release_margin_m` riserva spazio per le dita in apertura nelle
 offerte laterali, usando le misure del tracker. `rules_live_guard`
 ripete il controllo dopo la scelta dell'orientamento della D405 e verifica
 la cinematica inversa quando è consentito un solo orientamento.
+Se la rotazione di 180° della D405 interferisce con le dita in apertura,
+il nodo blocca l’orientamento sicuro stimato anche nelle offerte laterali.
 `rules_middle_w` pesa la distanza dal centro e `rules_pad_offset_w`
 penalizza le prese con i contatti stimati sulle due dita sfalsati.
 Con `rules_face_w` positivo, per gli oggetti sul palmo si provano anche
@@ -572,6 +653,47 @@ prese con le dita parallele alle facce del parallelepipedo stimato dai
 punti. Il peso penalizza la chiusura obliqua. Restano i vincoli sulla
 mano e sulla raggiungibilità. Queste stime non garantiscono l'assenza
 di contatti.
+
+Con `rules_lift_margin_m` positivo si verifica il volume percorso dalle
+dita, dal corpo della pinza e dalla D405 durante un sollevamento verticale
+di 12 cm. La verifica considera la mano osservata ferma e comprende la
+chiusura. Con `rules_live_guard` si ripete sulle misure della maschera
+della mano prima di pubblicare una presa delle regole. Il valore
+predefinito è zero. Il calcolo non copre il moto successivo verso casa
+né prevede gli spostamenti della mano.
+
+Con il palmo rivolto verso l’alto, se lo spessore osservato lungo la normale
+è al massimo 80 mm e la geometria non indica un oggetto in piedi,
+`rules_low_tilt_w` positivo sostituisce il peso dell’inclinazione.
+`rules_mid_tilt` aggiunge l’approccio intermedio a 22,5° nelle stesse
+condizioni. Si applicano i normali controlli su mano, oggetto e
+raggiungibilità. Entrambe le opzioni sono disattivate in laboratorio.
+
+Con `rules_keep_published` e `rules_motion_w` positivo, le alternative alla
+presa pubblicata vengono ordinate anche per lo spostamento del punto di
+presa, del punto di avvicinamento a 75 mm e delle dita aperte. Il peso
+moltiplica la somma degli spostamenti in centimetri. La priorità per la
+distanza dalla mano viene mantenuta. Il calcolo vale solo all’interno
+della stessa decisione geometrica. Il valore predefinito è zero.
+Quando si salvano le nuvole con `rules_dump_dir` e il margine di rilascio
+è attivo, il campo `sweep` include i punti previsti durante l’apertura
+della mano per ripetere il controllo fuori dal gemello.
+
+Con `rules_side_policy_delay_s` non negativo, in assenza di una decisione
+geometrica per un’offerta laterale, il nodo può valutare anche proposte
+della policy dopo l’attesa indicata. Servono `rules_live_guard`, margine
+di apertura positivo, scheletro coerente con il palmo e riscontro nella
+maschera D405 della mano. Restano attivi il veto GQ5 e i controlli al
+momento della pubblicazione. Il valore predefinito è −1, opzione disattivata.
+
+### Come leggere il risultato storico RU
+
+Le quattro serie RU5–RU8 riportano 77 tenute su 88 offerte di 11 oggetti.
+Il 67% corrisponde a 59 chiusure riuscite entro 5 s. Ricostruendo l'inizio
+del sollevamento dai tempi CLOSE e HOLD, si contano 31 tenute entro 5 s
+e 66 entro 7 s. La mediana al sollevamento è 5,24 s. Il risultato storico
+non include la verifica integrale del ritiro. Otto tenute hanno avuto
+un urto sull'oggetto di almeno 30 N, con picco di 295,7 N.
 
 ### Ripetere il confronto
 

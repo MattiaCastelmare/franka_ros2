@@ -27,7 +27,7 @@ def test_screening_is_disjoint_and_keeps_both_hands():
     assert not set(SCREEN[6].split(',')) & set(','.join(GROUPS[k] for k in GROUPS if k.startswith('c-')).split(','))
     good = dict(success=True, close_s=3., lift_s=5., hand_force_max_n=0.)
     miss = dict(success=False, hand_force_max_n=0.)
-    for n, needed in ((20, 17), (45, 39), (46, 40), (146, 125)):
+    for n, needed in ((20, 17), (45, 39), (46, 40), (48, 41), (146, 125)):
         rows = [good] * needed + [miss] * (n - needed)
         assert meets_limits(rows, n)
         assert not meets_limits([miss] + rows[1:], n)
@@ -42,3 +42,63 @@ def test_screening_is_disjoint_and_keeps_both_hands():
         assert verdict([late] + occasional[:-1], n) == 'FAIL'
         assert verdict(occasional[:-1] + [dict(miss, hand_force_max_n=.001)], n) == 'FAIL'
         assert verdict(occasional[:-1] + [dict(good, lift_s=None)], n) == 'FAIL'
+
+
+def test_minimum_held_per_group_cannot_be_compensated_by_other_groups():
+    from generalizzazione import minimum_holds
+    from screening import extended_verdict
+    good = dict(success=True, close_s=3., lift_s=5., hand_force_max_n=0.)
+    miss = dict(success=False, hand_force_max_n=0.)
+    sizes = dict(zip(GROUPS, (48, 18, 42, 14, 24)))
+    assert [minimum_holds(n) for n in sizes.values()] == [39, 15, 34, 12, 20]
+    assert minimum_holds(10) == 8
+    for group, n in sizes.items():
+        groups = {name: [({}, [good] * count)] for name, count in sizes.items()}
+        required = minimum_holds(n)
+        rows = [good] * required + [miss] * (n - required)
+        groups[group] = [({}, rows)]
+        assert extended_verdict(groups) == 'PASS'
+        rows[0] = miss
+        assert extended_verdict(groups) == 'FAIL'
+        del groups[group]
+        assert extended_verdict(groups) == 'FAIL'
+
+
+def test_paired_audit_is_proportional_and_reproducible():
+    from collections import Counter
+    from campione import sample_plan
+    plan = list(sample_plan())
+    assert plan == list(sample_plan())
+    pairs = [(g, seed, obj) for g, seed, names in plan for obj in names.split(',')]
+    assert len(set(pairs)) == len(pairs) == 24
+    assert all(o in GROUPS[g].split(',') for g, _, o in pairs)
+    assert Counter(g for g, _, _ in pairs) == {'a': 8, 'b': 3, 'c-palmo': 7, 'c-pinch': 2, 'c-pugno': 4}
+    assert Counter(seed for g, seed, _ in pairs if g == 'a') == {2: 2, 3: 2, 4: 2, 5: 2}
+    assert {o for g, _, o in pairs if g == 'a'} == set(GROUPS['a'].split(','))
+
+
+def test_stratified_screen_keeps_reference_separate(tmp_path, monkeypatch):
+    import campione
+    import screening
+    monkeypatch.setenv('FR3_PROFILE', 'seconda_vista')
+    monkeypatch.setattr(screening, 'R', tmp_path)
+    monkeypatch.setattr(screening, 'fingerprint', lambda: {})
+    monkeypatch.setattr(screening, 'benchmark_issue', lambda runs: None)
+    monkeypatch.setattr(screening, 'qualify', lambda *args, **kw: None)
+    monkeypatch.setattr(screening, 'report', lambda *args: None)
+    for seed in (0, 1):
+        (tmp_path / f'ref_{seed}.json').touch()
+    good = dict(success=True, close_s=3., lift_s=4., hand_force_max_n=0., bump_n=0.)
+    miss = dict(good, success=False)
+    monkeypatch.setattr(screening, 'trials', lambda name, seed, objects: ({}, [good] * (2 * len(objects.split(',')))))
+    # 40/48 fails even though including the reference would give 60/68.
+    data = {'a': [({}, [good] * 40 + [miss] * 8)]}
+    monkeypatch.setattr(campione, 'audit', lambda *args, **kwargs: data)
+    promoted = []
+    monkeypatch.setattr(screening, 'run', lambda *args, **kw: promoted.append(True) or {})
+    screening.screen('ref', 'sample', stratified=True)
+    table = (tmp_path / 'tempo7/sample/screening/verifica.md').read_text()
+    assert '20/20' in table and '40/48' in table and not promoted
+    data['a'][0][1][-1] = good
+    screening.screen('ref', 'other', stratified=True)
+    assert promoted == [True]

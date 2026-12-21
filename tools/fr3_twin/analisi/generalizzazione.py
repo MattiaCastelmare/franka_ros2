@@ -46,7 +46,12 @@ def qualify(prefix, require_target=True):
     issue = benchmark_issue(runs)
     if issue:
         raise ValueError(issue)
-    for (_, rows), ref in zip(runs, ('FR3view245', 'FR3viewB245')):
+    # 19/12: the offers presented to the robot (GRASP_SIM_PRESENT=1, the left hand turned to the receiver) are a new scenario:
+    # every variant on it is compared with its first reference run (FR3t7p01)
+    refs = ('FR3t7p01_0', 'FR3t7p01_1') if os.environ.get('GRASP_SIM_PRESENT') == '1' else ('FR3view245', 'FR3viewB245')
+    if os.environ.get('TEMPO7_SCEN'):   # 19/12: another offer scenario (PREFIX:VERSION of its first run), e.g. the turned person
+        refs = tuple(f"{os.environ['TEMPO7_SCEN'].split(':')[0]}_{k}" for k in (0, 1))
+    for (_, rows), ref in zip(runs, refs):
         baseline = list(map(json.loads, (R / f'{ref}.jsonl').read_text().splitlines()))
         for a, b in zip(rows, baseline, strict=True):
             if any(a[k] != b[k] for k in ('key', 'palm', 'give', 'offer', 'hand_side', 'yaw_deg', 'tilt_deg', 'pose')):
@@ -80,6 +85,11 @@ def failure(row):
     return 'presa non trovata'
 
 
+def minimum_holds(n):
+    """Minimum whole number of holds for the 80% floor in each group."""
+    return (4 * n + 4) // 5
+
+
 def report(groups, out):
     lines = ['# Generalizzazione FR3', '', '| Gruppo | Tenute | ≤5 s | ≤7 s | Max s | Mediana s | Mano N | Oggetto N |',
              '|---|---:|---:|---:|---:|---:|---:|---:|']
@@ -103,6 +113,16 @@ def report(groups, out):
                 lines.append(stats(group, rows))
         if total:
             lines.append(stats('Totale', total))
+    if groups.keys() == GROUPS.keys() and len(total) == 146:
+        lines += ['', '## Minimo dell’80% per gruppo', '',
+                  '| Gruppo | Tenute | Percentuale | Minimo | Mancano | Tenute per seme |',
+                  '|---|---:|---:|---:|---:|---|']
+        for group, series in groups.items():
+            n = sum(len(rows) for _, rows in series)
+            held = sum(r['success'] for _, rows in series for r in rows)
+            goal = minimum_holds(n)
+            seeds = ', '.join(f"seme {m['seed']} → {sum(r['success'] for r in rows)}/{len(rows)}" for m, rows in series)
+            lines.append(f'| {group} | {held}/{n} | {100 * held / n:.1f}% | {goal} | {max(0, goal - held)} | {seeds} |')
     lines += ['', '## Percentuali di tenuta per oggetto', '']
     for name in ('>90%', '70–90%', '50–70%', '<50%'):
         items = [f'{o} {sum(v)}/{len(v)} ({100*sum(v)/len(v):g}%)' for o, v in objects.items() if band(sum(v)/len(v)) == name]
@@ -178,6 +198,7 @@ def run(prefix, version, evaluate=False):
             groups[group].append(data)
             report(groups, out)
             print(stats(group, data[1]), flush=True)
+    return groups
 
 
 if __name__ == '__main__':
