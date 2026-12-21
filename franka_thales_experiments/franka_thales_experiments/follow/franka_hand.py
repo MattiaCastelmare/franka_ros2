@@ -24,6 +24,8 @@ class FrankaHandMixin:
         self.hand_window = deque() if par('hand_window_settle') else None
         self.hand_abort_rise = float(par('hand_abort_rise_m', 0.0))
         self.hand_grip_s = float(par('hand_grip_s'))
+        self.view_d455_obj = float(par('view_d455_obj_m'))   # 21/12: see targets.view_goal
+        self.hand_window_tol = float(par('hand_window_tol_m'))   # 21/12: see grasp_cycle (GRIP)
         self.return_restart = bool(par('return_restart'))
         self.home_real_m, self.home_real_deg = float(par('home_real_m')), float(par('home_real_deg'))   # 10/12: HOME = the measured TCP home           # 10/12: false = back home before any new look (targets RETURN)
         self.hand_lift_after_s = float(par('hand_lift_after_s'))
@@ -37,6 +39,8 @@ class FrankaHandMixin:
         # finger that touches (from the moment of the force) goes off the object's edge; still touching after hand_soft_hold_s:
         # up and again. 0 = off
         self.soft_n, self.soft_v = float(par('hand_soft_n')), float(par('hand_soft_v_m_s'))
+        self.soft_first = bool(par('hand_soft_first'))   # 21/12: the touch abort waits while the soft slide runs (see grasp_cycle)
+        self.early_yaw_turns = int(par('grasp_early_yaw_turns'))   # 21/12: see targets.early_yaw
         # 13/12: grasp_d455_track: in the blind end of the descent the target follows the object as the D455 sees it (grasp_cycle)
         self.d455_track, self.d455_track_max = bool(par('grasp_d455_track')), float(par('grasp_d455_track_max_m'))
         self.d455_track_h = float(par('grasp_d455_track_h_m'))

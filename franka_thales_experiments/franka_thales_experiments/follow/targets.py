@@ -140,6 +140,15 @@ class TargetMixin:
             self.view_off *= np.exp(-0.01 / 1.0)
             self.z_off *= np.exp(-0.01 / 1.0)
         hand = self.palm_pred().copy()
+        # 21/12/2026: view_d455_obj_m > 0: while the D405 has not seen an object for 0.5 s, the view goes over the D455's object (its xy
+        # offset from the palm, at most this far). Off: in the twin 66/84 held against 64/84, but 6 hand contacts against 3
+        vo = getattr(self, 'view_d455_obj', 0.0)
+        b = self.obj_box
+        if (vo > 0.0 and self.phase in ('CONFIRM', 'FOLLOW') and b is not None and now - b[0] <= 0.5
+                and now - self.d405_t > 0.5 and not (self.gc_on and self.gc.t_commit is not None)):
+            dxy = np.asarray(b[1][:2], float) - hand[:2]
+            n_ = float(np.linalg.norm(dxy))
+            hand[:2] += dxy * min(1.0, vo / max(n_, 1e-9))
         # In the approach the goal is where the hand is going (velocity x approach_lead_s, at most 25 cm), fading out: one
         # motion instead of going to where the hand was and back.
         k = float(np.clip((now - self.approach_t - self.approach_s) / self.approach_blend, 0.0, 1.0))
@@ -426,6 +435,14 @@ class TargetMixin:
             a = np.arctan2(g[1, 0], g[0, 0]) - np.arctan2(R_view[1, 0], R_view[0, 0])
             a = (a + np.pi) % (2 * np.pi) - np.pi
             want = float(a)
+            lim = getattr(self, 'early_yaw_turns', 0)
+            if lim > 0:   # 21/12 (the user: at most 2 turns): a new target heading only 25 deg from the kept one, at most lim per offer
+                kept = getattr(self, '_ey_keep', None)
+                if kept is None or (abs((want - kept + np.pi) % (2 * np.pi) - np.pi) > np.radians(25.0) and getattr(self, '_ey_n', 0) < lim):
+                    self._ey_keep, self._ey_n = want, (getattr(self, '_ey_n', 0) + 1 if kept is not None else 1)
+                want = self._ey_keep
+        elif getattr(self, 'early_yaw_turns', 0) > 0 and getattr(self, '_ey_keep', None) is not None:
+            want = self._ey_keep
         dt = float(np.clip(now - getattr(self, '_ey_t', now), 0.0, 0.1))
         self._ey_t = now
         cur = getattr(self, '_ey', 0.0)

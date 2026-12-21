@@ -261,7 +261,7 @@ class ParamsMixin:
         self.low_sure_s = float(par('low_hand_sure_s'))
         self.max_acc = float(par('target_max_acc_m_s2'))
         self.pad_track_deg = float(par('grasp_agree_deg'))  # 1/12: the same agreement as the commit (declared once)
-        self.gc = GraspCommit(n_commit=int(par('grasp_commit_n')), agree_deg=self.pad_track_deg, keep_s=float(par('grasp_keep_s')),
+        self.gc = GraspCommit(n_commit=int(par('grasp_commit_n')), max_turns=int(par('grasp_max_turns')), agree_deg=self.pad_track_deg, keep_s=float(par('grasp_keep_s')),
                               n_switch=int(par('grasp_switch_n')), hold_s=float(par('grasp_switch_hold_s')),
                               switch_pad_m=float(par('grasp_switch_pad_m', 0.0)),
                               switch_pad_after=int(par('grasp_switch_pad_after', 0)),

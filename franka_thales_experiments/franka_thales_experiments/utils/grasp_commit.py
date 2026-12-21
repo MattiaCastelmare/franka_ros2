@@ -35,7 +35,11 @@ def align_flip(R_ref, R):
 
 class GraspCommit:
     def __init__(self, n_commit=5, window_s=1.0, agree_deg=20.0, agree_m=0.03, alpha=0.1, keep_s=3.0, n_switch=15, hold_s=0.0,
-                 abs_pad=False, abs_pad_s=0.5, switch_pad_m=0.0, switch_pad_after=0):
+                 abs_pad=False, abs_pad_s=0.5, switch_pad_m=0.0, switch_pad_after=0, max_turns=0):
+        # 21/12 (the user: "at most 2 turns: it starts one way and at most turns the other way once"; twin, 238 offers: joint 7 turned
+        # back more than twice before the descent in 92, up to 7 times): max_turns headings per grasp attempt (the first + the
+        # corrections, also after a drop); then only poses with the heading held count. 0 = off
+        self.max_turns = max_turns
         # 12/12/2026 (twin RF: 8 of the 11 time-outs had ONE rules decision and 2-7 'grasp switch'; the pads of the switches 1-5 cm apart
         # with the same heading: the commit keeps the pad as an offset from the D455 palm, 2-4 cm of noise, while the rules' grasps follow
         # the object): abs_pad: the committed grasp changes only with its heading; its pad is the median of the last abs_pad_s of the
@@ -56,7 +60,7 @@ class GraspCommit:
     def reset(self):
         self.buf, self.R, self.rel, self.t, self.t_commit, self.keep_t = [], None, None, -1e9, None, -1e9
         self.pads = []
-        self.switches = 0
+        self.switches, self.turns, self.R_held = 0, 0, None
         self.valid_until, self.tracked_rel = np.inf, None
 
     def _agree(self, a, b):
@@ -73,6 +77,9 @@ class GraspCommit:
     def add(self, t, p, R, palm):
         """A grasp (pad point p, orientation R, base frame) with the palm of the moment. Returns 'commit', 'switch', 'keep' or None."""
         g = (t, np.asarray(R, float), np.asarray(p, float) - np.asarray(palm, float))
+        if (self.max_turns > 0 and self.turns >= self.max_turns and self.R_held is not None
+                and heading_err(self.R_held, g[1]) > self.agree):
+            return None
         if self.switch_pad_m > 0.0:
             g += (np.array(p, float),)
         self.buf = [x for x in self.buf if t - x[0] <= self.win] + [g]
@@ -104,6 +111,9 @@ class GraspCommit:
             was = self.R is not None
             same = was and heading_err(self.R, med[1]) <= self.agree
             self.R, self.rel, self.t = (align_flip(self.R, med[1]) if same else med[1].copy()), np.mean([x[2] for x in group], axis=0), t
+            if self.R_held is None or heading_err(self.R_held, self.R) > self.agree:
+                self.turns += 1
+                self.R_held = self.R.copy()   # not refined after: the tolerance does not creep
             # Absolute pad samples belong to one heading. Mixing the old pad with
             # the new rotation can put the fingers several centimetres off target.
             self.switches = self.switches + 1 if was else 0

@@ -1086,7 +1086,14 @@ class GraspPoseNode(Node):
         t = stamp(depth_msg)
         palm = min(list(self.normals), key=lambda n: abs(n[0] - t), default=None)  # palm normal of that frame
         if palm is not None and abs(t - palm[0]) <= self.palm_max_age_s and self.palm_approach < np.pi:
-            ok &= palm_side_ok(axes[:, :, 0], palm[1], self.palm_approach, getattr(self, 'palm_top_deg', 0.0))
+            ps_ = palm_side_ok(axes[:, :, 0], palm[1], self.palm_approach, getattr(self, 'palm_top_deg', 0.0))
+            lv_ = getattr(self, '_palm_side_level_ok', None)
+            if lv_ is not None and time.monotonic() - lv_ < 2.0:
+                # 20/12 (rules_flat_over_m): a flat object sticking out of the palm, taken level on that part: the approach lies in
+                # the palm's plane (the lower finger where there is no hand), which the palm-side cone would refuse
+                nn_ = palm[1] / max(np.linalg.norm(palm[1]), 1e-9)
+                ps_ |= np.abs(axes[:, :, 0] @ nn_) < np.sin(np.radians(25.))
+            ok &= ps_
             if not ok.any():
                 self.stats['palm side'] += 1
                 return

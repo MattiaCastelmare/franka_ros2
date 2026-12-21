@@ -498,7 +498,7 @@ class GraspCycleMixin:
                     return self.abort_grasp(f'{100 * lat:.1f} cm aside of the grasp point after 2 s')
             if T > 0.0:
                 d['tau'] = tau
-            if contact and not d.get('touch'):
+            if contact and not d.get('touch') and not (getattr(self, 'soft_first', False) and d.get('soft_hold')):
                 # 10/12: touching (the object or the hand) on the way down: no further down, close here (the KUKA's force limit)
                 rem = float(d['h0'] - d['s'])
                 if self.q is not None:   # the REAL TCP's distance from the grasp point (the target can be down already, the arm held up or aside)
@@ -619,7 +619,9 @@ class GraspCycleMixin:
                 lo, hi = d.get('held_range', (self.hand_width, self.hand_width))
                 lo, hi = min(lo, self.hand_width), max(hi, self.hand_width)
                 d['held_range'] = lo, hi
-                if hi - lo > 0.0005:
+                # 21/12: the allowed creep of the closed width, hand_window_tol_m (0.5 mm as before; 3 mm in the twin: 58/80 held
+                # against 64/80, so not raised)
+                if hi - lo > getattr(self, 'hand_window_tol', 0.0005):
                     held = None
             if held is None and now - d['grip_t'] >= self.hand_grip_s:
                 opening = self.hand_cmd(False, 'no confirmation of closing')

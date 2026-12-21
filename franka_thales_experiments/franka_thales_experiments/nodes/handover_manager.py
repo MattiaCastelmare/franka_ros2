@@ -128,6 +128,8 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
                 self.take_spot = self.palm_raw.copy()  # where the hand was when the object was confirmed in it
             if phase == 'CONFIRM' and self.gc_on:
                 self.gc.reset()
+            if phase == 'CONFIRM' and getattr(self, 'early_yaw_turns', 0) > 0:
+                self._ey_keep, self._ey_n, self._ey = None, 0, 0.0   # 21/12: early yaw per offer
             # 14/12/2026 (twin R2L7 t21, R2M7 t6 / t21: a 12 cm can, a hammer given 8 cm over the palm stood on it, the zero of the force
             # wrong, the give released at once): how far the object reaches under the TCP = the TCP over the palm it was taken from
             if phase == 'GRIP':

@@ -343,6 +343,29 @@ class RLPoseNode(HP.PriorPoseNode):
         self.rules_release_margin = float(par('rules_release_margin_m', 0.0))
         self.rules_palm_release_margin = float(par('rules_palm_release_margin_m', 0.0))
         self.rules_k = int(par('rules_k', 10))
+        # 20/12 (the user: "take the unknown objects as the known ones of a similar shape"); all off by default:
+        #  - rules_flat_trust_m > 0: a flat object on the palm (palm up, <= 2.5 cm over it: wallet, coaster, card) is taken as the box
+        #    lying on the palm, from above with the pads on its sides; the palm is in view there, so the rules' own clearance from the
+        #    hand is trusted: when the evaluator vetoes every rule grasp, those with that clearance or more are kept (in the twin
+        #    every flat object of this kind was decided and never published);
+        #  - rules_min_close_m > 0: no closing on less than this (a 2 mm ruler read under the 1.5 mm 'closed on nothing'): a thin
+        #    strip is closed across its width, as the phone held in a pinch;
+        #  - rules_side_max_tilt_deg > 0: on a side offer of an object at least 2 cm thick (a can or a bottle in the fist), no
+        #    approach steeper than this (the 90 deg level approaches failed; the hammer and the screwdriver are taken from 0-30 deg)
+        self.rules_flat_trust = float(par('rules_flat_trust_m', 0.0))
+        # 20/12 (the user: "the flat ones on the palm: from above, or, if they stick out of the hand, from the side there"):
+        # rules_flat_over_m > 0: on a flat object on the palm, the part farther than this from every hand point (in the palm's
+        # plane) is the overhang; grasps level with the palm come to it from outside and close on its thickness (the lower finger
+        # where there is no hand). Up to 4 of them join the decided set
+        self.rules_flat_over = float(par('rules_flat_over_m', 0.0))
+        # 20/12 (the user's labels on the development set: card and case "from above on the short sides", the disc "from above on the
+        # middle diameters"): rules_flat_top true = on a flat object on the palm, grasps straight down the palm's axis (no tilt), through
+        # the middle, closing across the short side (and the long one when it fits), the fingertips over the palm; first in the set and
+        # kept over the evaluator (they are what the rules decide for this shape, the evaluator never saw it). Needs rules_flat_trust_m > 0
+        self.rules_flat_top = bool(par('rules_flat_top', False))
+        self.rules_min_close = float(par('rules_min_close_m', 0.0))
+        self.rules_side_max_tilt = float(par('rules_side_max_tilt_deg', 0.0))
+        self._rules_flat = None
         # 20/12: rules_far_end_m > 0: on a long object offered on its side (pinch, fist: the palm not up), the grasp at least this far
         # from the palm along the object's long axis, towards its free end. The thumb that holds it is often hidden by the object and
         # the skeleton guesses it (the twin with rigid thin parts: pen 78 N, key 901 N on the thumb while the rules saw the hand
@@ -1018,6 +1041,12 @@ class RLPoseNode(HP.PriorPoseNode):
                     self.get_logger().info(f'rules_mode: long object on its side: {len(far_)} of {len(C)} grasps >= '
                                            f'{100 * self.rules_far_end:.0f} cm from the palm along it', throttle_duration_sec=1.0)
                     C = far_
+            if self.rules_min_close > 0. and C:
+                C = [c for c in C if c['width'] >= self.rules_min_close] or C
+            if self.rules_side_max_tilt > 0. and _n[2] < .6 and len(obj) > 20 and C:
+                ax2_ = self.GR.box_axes(obj)
+                if float(np.ptp((obj - obj.mean(0)) @ ax2_.T, axis=0).min()) >= 0.02:
+                    C = [c for c in C if c['tilt'] <= self.rules_side_max_tilt] or C
             if self.rules_min_width_frac > 0. and len(obj) > 20 and C:
                 axes = self.GR.box_axes(obj)
                 floor = self.rules_min_width_frac * float(np.ptp((obj - obj.mean(0)) @ axes.T, axis=0).min())
@@ -1057,6 +1086,68 @@ class RLPoseNode(HP.PriorPoseNode):
                         self.get_logger().info(f'rules_mode: {len(C) - len(keep)} of {len(C)} candidates close within '
                                                f'{self.rules_fingers_min:.0f} deg of the fingers' + ('' if keep else ': all, kept'))
                         C = keep if keep else C
+            top_ = []
+            if (self.rules_flat_top and _n[2] >= .6 and len(obj) > 20 and float(np.ptp(obj @ _n)) <= 0.025):
+                # the fingertips 3 mm over the object's underside (the palm): the pads' lowest 1 cm goes past the TCP. No crude reach
+                # sphere here (it threw away every straight-down grasp 65 cm out): the reach factor from the IK below ranks them
+                oc_ = obj.mean(0); F_ = obj - np.outer((obj - oc_) @ _n, _n)
+                ev_, V_ = np.linalg.eigh(np.cov((F_ - oc_).T))
+                b8_ = self.GR.boxes(0.08)[1]; tip_ = b8_[0][2] + b8_[1][2]
+                po_ = self.GR.PREOPEN; self.GR.PREOPEN = 0.010
+                try:
+                    for i_ in np.argsort(ev_)[::-1][:2][::-1]:          # the short side first
+                        y_ = V_[:, i_] - (V_[:, i_] @ _n) * _n; y_ /= np.linalg.norm(y_); x_ = np.cross(y_, -_n)
+                        L_, zall_ = (obj - oc_) @ x_, (obj - oc_) @ (-_n)
+                        for s_ in (0.0, -0.0075, 0.0075):
+                            m_ = np.abs(L_ - s_) < 0.0105
+                            if m_.sum() < 8:
+                                continue
+                            yy_, zz_ = (obj[m_] - oc_) @ y_, zall_[m_]
+                            w_ = float(np.ptp(yy_))
+                            if w_ > self.GR.MAX_OPEN:
+                                continue
+                            zb_ = float(np.percentile(zall_, 98))
+                            pm_ = oc_ + s_ * x_ + 0.5 * (yy_.max() + yy_.min()) * y_ - zb_ * _n     # on the underside, mid slice
+                            rad_ = pm_ - np.array([0., 0., pm_[2]]); rad_ -= (rad_ @ _n) * _n
+                            sx_ = 1. if x_ @ rad_ >= 0. else -1.
+                            # the arm cannot hold the tool vertical 65-78 cm out: lean toward the robot (about the closing axis, the
+                            # pads still on the same two faces) where the object is thick enough for the lower pad corner's rise
+                            thick_ = float(np.ptp(zall_))
+                            for tl_ in (0., 15., 25.):
+                                st_, ct_ = np.sin(np.radians(tl_)), np.cos(np.radians(tl_))
+                                if tl_ > 0. and (abs(x_ @ rad_) < 0.5 * np.linalg.norm(rad_) or thick_ - 0.003 - 0.0105 * st_ < 0.005):
+                                    continue
+                                a_ = -ct_ * _n + st_ * sx_ * x_; a_ /= np.linalg.norm(a_); xt_ = np.cross(y_, a_)
+                                p_ = pm_ + (0.003 + 0.0105 * st_) * _n - tip_ * a_
+                                self.GR.add(obj, oc_, p_, a_, xt_, y_, w_, 0., H, r, False, True, 0., 'flattop', False, top_)
+                finally:
+                    self.GR.PREOPEN = po_
+                if margin > 0. and sweep is not None:
+                    top_ = [c for c in top_ if self.GR.release_clear(c['p'], c['R'], sweep, HG.BONE_R + margin)]
+                top_ = sorted(top_, key=lambda c: (c['off'] > 0.004, -min(c['clear'], 0.008), c['width']))[:6]
+                self.get_logger().info(f'rules_mode: flat object on the palm: {len(top_)} straight-down grasps through the middle',
+                                       throttle_duration_sec=1.0)
+            over_ = []
+            if (self.rules_flat_over > 0. and _n[2] >= .6 and len(obj) > 20 and len(H) > 20
+                    and float(np.ptp(obj @ _n)) <= 0.025):
+                from scipy.spatial import cKDTree
+                flat2 = lambda X: X - np.outer(X @ _n, _n)
+                d_ = cKDTree(flat2(H)).query(flat2(obj))[0]
+                S_ = obj[d_ > self.rules_flat_over]
+                if len(S_) >= 30 and float(np.ptp(flat2(S_), axis=0).max()) >= 0.015:
+                    oc_ = S_.mean(0)
+                    a0_ = flat2((palm - oc_)[None])[0]
+                    if np.linalg.norm(a0_) > 1e-3:
+                        a0_ /= np.linalg.norm(a0_)
+                        b0_ = np.cross(_n, a0_)
+                        for az_ in np.radians([-30., -15., 0., 15., 30.]):
+                            a_ = np.cos(az_) * a0_ + np.sin(az_) * b0_
+                            self.GR.across(S_, oc_, a_, _n.copy(), H, r, True, False, 0., 'over', over_)
+                    if margin > 0. and sweep is not None:
+                        over_ = [c for c in over_ if self.GR.release_clear(c['p'], c['R'], sweep, HG.BONE_R + margin)]
+                    over_ = sorted(over_, key=lambda c: (-c['clear'], c['off']))[:4]
+                    self.get_logger().info(f'rules_mode: flat object sticking out of the hand: {len(S_)} points out, {len(over_)} '
+                                           'level grasps on that part', throttle_duration_sec=1.0)
             state = self._reach_state
             # The latest joints can postdate the camera image. Freshness
             # concerns the robot at decision time, not the image timestamp.
@@ -1084,6 +1175,11 @@ class RLPoseNode(HP.PriorPoseNode):
             if self.rules_upright:
                 C.sort(key=lambda c: (c['clear'] < self.GR.HAND_PREFER, c['kind'] != 'upright'))
             pick = self.GR.shortlist(C, self.rules_k, self.rules_unique)
+            if over_:
+                pick = list(pick) + over_
+                self._palm_side_level_ok = time.monotonic()      # the live palm-side guard lets level grasps by (grasp_pose_base)
+            if top_:
+                pick = top_ + list(pick)
             adaptive = self.rules_adaptive and fresh and self.rules_reach_w > 0.
             if adaptive:
                 # Deduplicate the union before IK. R_now is already included
@@ -1121,6 +1217,8 @@ class RLPoseNode(HP.PriorPoseNode):
                 self.get_logger().info('rules_mode: no grasp fits (too far, or nothing between the fingers and the hand)', throttle_duration_sec=2.0)
                 return None
             self._rules_set = rs = (t, palm.copy(), np.array([c['p'] for c in pick]), np.array([c['R'] for c in pick]))
+            flat_ = (self.rules_flat_trust > 0. and _n[2] >= .6 and len(obj) > 20 and float(np.ptp(obj @ _n)) <= 0.025)
+            self._rules_flat = (rs, np.array([1. if c.get('kind') == 'flattop' else c['clear'] for c in pick])) if flat_ else None
             self._rules_motion = self.GR.rule_motion_cost(pick) if self.rules_motion_w > 0. and self.rules_keep_published else None
             self._rules_ref = (obj[::max(1, len(obj) // 800)].copy(), palm.copy())   # 12/12 rules_track: the decided cloud, at the palm of the decision
             self._rules_shift = (t, np.zeros(3), palm.copy())
@@ -1772,7 +1870,26 @@ class RLPoseNode(HP.PriorPoseNode):
                 ids, gq_score = self.GR.accepted_grasps(gq_score, self.rules_min, self._rules_n, previous,
                                                        quality_weight=self.rules_quality_w, motion_cost=self._rules_motion,
                                                        motion_weight=self.rules_motion_w)
+                fl_ = self._rules_flat
+                if not ids and fl_ is not None and fl_[0] is self._rules_set and len(fl_[1]) >= self._rules_n:
+                    keep_ = [i for i in range(self._rules_n) if fl_[1][i] >= self.rules_flat_trust]
+                    if keep_:
+                        self.get_logger().info(f'rules_mode: flat object on the palm, taken as the box lying on it: {len(keep_)} rule '
+                                               f'grasps >= {1000 * self.rules_flat_trust:.0f} mm from the seen hand kept over the '
+                                               'evaluator', throttle_duration_sec=1.0)
+                        self.stats['flat trusted'] = self.stats.get('flat trusted', 0) + 1
+                        ids = keep_
+                        gq_score = np.maximum(np.minimum.accumulate(np.nan_to_num(np.asarray(gq_score, np.float64)[ids], nan=self.rules_min)),
+                                              self.rules_min) - 1e-5 * np.arange(len(ids))
                 if not ids:
+                    # 20/12: why the rules' grasps die (the flat objects on the palm: decided, never published)
+                    if not self.rules_flat_top:
+                        return None
+                    qr_ = np.asarray(q_all[:self._rules_n], dtype=np.float64)
+                    self.get_logger().info(f'rules_mode: the evaluator vetoes all {self._rules_n} rule grasps (best '
+                                           f'{np.nanmax(qr_) if len(qr_) and np.isfinite(qr_).any() else float("nan"):.2f} < '
+                                           f'{self.rules_min:.2f})', throttle_duration_sec=0.5)
+                    self.stats['rules vetoed'] = self.stats.get('rules vetoed', 0) + 1
                     return None
                 if self.rules_mix:
                     ids, gq_score = self._mix_arbitrate(ids, gq_score, q_all, acts, cv, A)

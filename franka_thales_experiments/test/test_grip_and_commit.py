@@ -114,3 +114,21 @@ def test_switch_cannot_reuse_old_absolute_pad():
     assert gc.add(0.15, new, turn, palm) == 'switch'
     p, R = gc.current(0.15, palm)
     assert np.allclose(p, new) and np.allclose(R, turn)
+
+
+def test_commit_max_turns_one_correction_only():
+    """21/12: with max_turns 2 the heading changes once after the first commit, then only the held heading counts."""
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from franka_thales_experiments.utils.grasp_commit import GraspCommit, heading_err
+    rz = lambda d: Rotation.from_euler('z', d, degrees=True).as_matrix()
+    p, palm = np.array([.5, 0., .5]), np.array([.5, 0., .4])
+    for limit, final in ((2, 60.), (0, 10.)):
+        gc, t = GraspCommit(n_commit=3, n_switch=3, max_turns=limit), 0.
+        for deg in (0., 60., 120. if limit == 0 else 0., 10.):
+            for _ in range(8):
+                t += .02
+                gc.add(t, p, rz(deg), palm)
+        assert np.degrees(heading_err(gc.R, rz(final))) < 12.
+    gc.reset()
+    assert gc.turns == 0 and gc.R_held is None
