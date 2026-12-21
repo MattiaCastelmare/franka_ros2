@@ -143,7 +143,8 @@ _ALL_PARAMS = [
     'start_move_group',
     'motion_source', 'rl_onnx_model', 'rl_sim_config', 'rl_target_xyz',
     'rl_target_sequence', 'rl_action_scale', 'isolation_test', 'external_plant',
-    'phase_governor', 'governor_feedforward', 'pentagon_reference', 'zone_task_fade_enabled',
+    'phase_governor', 'governor_feedforward', 'pentagon_reference', 'publish_task_preview',
+    'zone_task_fade_enabled',
     'cbf_param_overrides',
     'robot_config_yaml', 'torque_command_topic', 'controller_spawner_timeout_s',
     'torque_dynamics_delay_s', 'torque_rtd_delay_s', 'torque_commander_extra_delay_s',
@@ -916,6 +917,17 @@ def _launch_all(context):
                       'deformed': 'path_deform_commander'}
         if reference not in commanders:
             raise RuntimeError(f'pentagon_reference="{reference}" — expected one of {sorted(commanders)}')
+        # B2 / F-8-239: the commander's task preview feeds the filter's TPPC. Empty = node default (off), so
+        # the parameter list is unchanged. TPPC asked for through cbf_param_overrides without the preview
+        # would stay inert (w = 0) without saying so: refuse it, as gz_cbf_stack's stage5_set does.
+        preview_arg = p['publish_task_preview'].strip()
+        preview_on = _as_bool(preview_arg)
+        if preview_arg and preview_arg.lower() not in ('true', 'false'):
+            raise RuntimeError(f'publish_task_preview="{preview_arg}" — expected true or false (or empty)')
+        overrides = (_cbf_param_overrides(p.get('cbf_param_overrides', '')) or [{}])[0]
+        if overrides.get('tppc_enabled') is True and not preview_on:
+            raise RuntimeError('cbf_param_overrides: tppc_enabled=true needs publish_task_preview:=true '
+                               '(otherwise TPPC never sees a preview and stays inert)')
         commander_node = Node(
             package='franka_experiments',
             executable=commanders[reference],
@@ -950,7 +962,8 @@ def _launch_all(context):
                          **({'governor_enabled': _as_bool(p['phase_governor'])}
                             if p['phase_governor'].strip() else {}),
                          **({'governor_feedforward': p['governor_feedforward'].strip().lower()}
-                            if p['governor_feedforward'].strip() else {})}],
+                            if p['governor_feedforward'].strip() else {}),
+                         **({'publish_task_preview': preview_on} if preview_arg else {})}],
         )
         commander_label = commanders[reference] + (
             '' if reference == 'time' else ' (experiment, as pentagon_qddot_commander)')
@@ -1295,6 +1308,13 @@ def generate_launch_description():
                 description='pentagon_qddot_commander governor_feedforward: '
                             'original (F-3-3) | consistent (F-3-3 corrected); '
                             'empty = node default (original)'),
+            DeclareLaunchArgument(
+                'publish_task_preview',
+                default_value='',
+                description='motion_source:=pentagon only. true = the commander publishes the '
+                            'task preview (/NS_1/task_preview) that TPPC needs (B2, F-8-239); '
+                            'false or empty = off (node default). Required when '
+                            'cbf_param_overrides sets tppc_enabled=true'),
             DeclareLaunchArgument(
                 'pentagon_reference',
                 default_value='time',

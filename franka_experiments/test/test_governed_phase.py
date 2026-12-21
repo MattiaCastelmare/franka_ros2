@@ -234,3 +234,24 @@ def test_the_hardware_launch_leaves_the_node_default_when_unset():
 def test_the_hardware_launch_can_enable_the_governor_explicitly(pg, ff, want):
     assert _commander_params(phase_governor=pg, governor_feedforward=ff) == [
         dict({'isolation_test': False}, **want)]
+
+
+# B2 / F-8-239: the hardware launch can turn the commander's task preview on (TPPC needs it).
+def test_the_hardware_launch_task_preview_is_off_and_absent_when_unset():
+    assert _commander_params(publish_task_preview='') == [{'isolation_test': False}]
+
+
+@pytest.mark.parametrize('val, want', [('true', True), ('false', False)])
+def test_the_hardware_launch_can_set_the_task_preview(val, want):
+    assert _commander_params(publish_task_preview=val) == [
+        {'isolation_test': False, 'publish_task_preview': want}]
+
+
+def test_the_hardware_launch_refuses_tppc_without_the_preview():
+    with pytest.raises(RuntimeError, match='publish_task_preview'):
+        _commander_params(cbf_param_overrides='tppc_enabled=true')
+    with pytest.raises(RuntimeError, match='publish_task_preview'):
+        _commander_params(publish_task_preview='yes')
+    got = _commander_params(cbf_param_overrides='tppc_enabled=true;tppc_formulation=row',
+                            publish_task_preview='true')
+    assert got == [{'isolation_test': False, 'publish_task_preview': True}]
