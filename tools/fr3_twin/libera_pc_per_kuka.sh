@@ -11,6 +11,17 @@ RUN_PID=${1:-$PPID}
 mkdir -p "$OUT"; echo "$RUN_PID" > "$OUT/LAB_RUN"
 {
   echo "== $(date '+%F %T') KUKA run (pid $RUN_PID): the PC freed"
+  # 21/12/2026 (the user: "the simulation stops for a moment until the end of the lab voice run on the real robot, then goes on"):
+  # the parallel twins (containers fr3_g*, queue analisi/parallelo.py) are FROZEN, not stopped: they keep their memory, use no CPU / GPU
+  # time, and go on from where they were when the run's process ends (also after Ctrl-C or a crash of the run)
+  Q=$(pgrep -f '[p]ython3 .*analisi/parallelo\.py'); G=$(docker ps --filter name='^fr3_g[0-9]+$' --filter status=running --format '{{.Names}}')
+  if [ -n "$G" ]; then
+    [ -n "$Q" ] && kill -STOP $Q
+    docker pause $G > /dev/null && echo "   twins frozen: $(echo $G | wc -w) containers, queue ${Q:-none}"
+    setsid nohup bash -c 'while kill -0 "$(cat "$1")" 2>/dev/null; do sleep 1; done
+      docker unpause $2 > /dev/null 2>&1; [ -n "$3" ] && kill -CONT $3 2>/dev/null
+      echo "== $(date "+%F %T") KUKA run over: twins going on" >> "$4"' ripresa_gemelli "$OUT/LAB_RUN" "$(echo $G)" "$(echo $Q)" "$LOG" > /dev/null 2>&1 < /dev/null &
+  fi
   # host processes of the twin / benches: only shells, python and docker clients, whose command line names this repo's tools
   PIDS=$(ps -eo pid=,comm=,args= | awk -v me=$$ -v run="$RUN_PID" '
     $1!=me && $1!=run && ($2=="bash" || $2=="sh" || $2 ~ /^python/ || $2=="docker" || $2=="timeout" || $2=="tee") &&
@@ -27,3 +38,4 @@ mkdir -p "$OUT"; echo "$RUN_PID" > "$OUT/LAB_RUN"
   rm -f "$OUT/TWIN_RUNNING"
 } >> "$LOG" 2>&1
 grep -c "stop pid\|container franka_ros2 stopped" <(sed -n "/pid $RUN_PID)/,\$p" "$LOG") | { read n; [ "$n" -gt 0 ] && echo "   FR3 twin / benches stopped for this run ($n, list in franka_ros2/.hand_tmp/lab_switch.log)"; true; }
+sed -n "/pid $RUN_PID)/,\$p" "$LOG" | grep -q "twins frozen" && echo "   FR3 twins frozen: they go on by themselves when this run closes"; true

@@ -30,7 +30,7 @@ def container_env(domain):
         'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'ROS_DOMAIN_ID': domain, 'ROS_LOCALHOST_ONLY': '1',
         'FASTRTPS_DEFAULT_PROFILES_FILE': '/ros2_ws/src/fastdds_shm.xml',   # Fast DDS shared memory, as on the real robot
         'TZ': 'UTC%+03d:%02d' % (-(time.localtime().tm_gmtoff // 3600), abs(time.localtime().tm_gmtoff) % 3600 // 60),
-        'GRASP_SIM_DT': '0.001', 'GRASP_SIM_JS_EVERY': '1', 'GRASP_SIM_OUT': '/ros2_ws/src/risultati/sim', 'GRASP_SIM_SWAY_SPREAD': '0.7',
+        'GRASP_SIM_DT': '0.001', 'GRASP_SIM_JS_EVERY': '1', 'GRASP_SIM_OUT': f'/ros2_ws/src/risultati/sim/{NAME}', 'GRASP_SIM_SWAY_SPREAD': '0.7',
     }
     env.update({k: v for k, v in os.environ.items() if k.startswith('GRASP_SIM_') and k not in ('GRASP_SIM_DT', 'GRASP_SIM_OUT')})
     env.update({k: os.environ[k] for k in ('BRAIN_ARGS', 'FOLLOWER_ARGS', 'FR3_D405_EXTRINSICS') if os.environ.get(k)})
