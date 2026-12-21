@@ -1,0 +1,25 @@
+{
+ "created": "2026-12-18T19:33:54",
+ "n_experiments": 6,
+ "counts": {
+  "pending": 0,
+  "running": 0,
+  "done": 6,
+  "failed": 0
+ },
+ "next_experiment": null,
+ "last_written": "2026-12-18T22:57:00",
+ "resume_command": "cd /home/mattia/Git/franka_ros2/docs/framework_study/campaigns/tppc_on_off_20261218/scripts && nohup python3 -I campaign_runner.py run >> ../logs/runner.out 2>&1 &",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "a791a8b6e39f6943",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "564fbaa18b90c683",
+  "fr3_control.yaml": "1d6d54406f60a7be"
+ },
+ "runner_pid": null,
+ "runner_started": "2026-12-18T22:22:23",
+ "current": null,
+ "last_completed": "P04",
+ "last_completed_at": "2026-12-18T22:27:55",
+ "note": "campaign complete; REPORT.md written; awaiting the user review (no REF change)"
+}

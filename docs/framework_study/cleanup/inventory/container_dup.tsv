@@ -1,0 +1,60 @@
+sg_20261124	15.13	15.13	14313	14313	container_preserve 15.01G, cbf_reactivity/sg_stage5_20261125 0.11G
+hard_ablation_20261216	15.04	13.96	11463	11033	cbf_reactivity/hard_ablation_20261216 13.96G, cbf_reactivity/o1_executor_20261201 0.00G
+wei_20261201	6.74	6.74	3463	3463	cbf_reactivity/wei_circulation_20261201 6.74G, cbf_reactivity/o1_executor_20261201 0.00G
+r9_deformed_20261214	5.86	5.62	5101	4483	cbf_reactivity/r9_deformed_path_20261214 5.61G, cbf_reactivity/o1_executor_20261201 0.00G
+zf_20261124	4.45	4.45	2643	2643	container_preserve 4.45G, cbf_reactivity/o1_executor_20261201 0.00G
+o1_20261201	3.56	3.45	1459	1414	cbf_reactivity/o1_executor_20261201 3.45G, cbf_reactivity/zone_fade_ab_20261124 0.00G
+s5_20261125	3.10	3.10	3457	3457	cbf_reactivity/sg_stage5_20261125 3.09G, cbf_reactivity/o1_executor_20261201 0.00G
+abc_20261123	2.78	2.78	1753	1753	container_preserve 2.78G, cbf_reactivity/governor_abc_20261123 0.00G
+tppc_final_20261219	2.19	2.17	1728	1465	cbf_reactivity/tppc_final_20261219 1.73G, cbf_reactivity/tppc_unified_20261218 0.44G
+s5x_20261126	2.10	2.10	5240	5240	cbf_reactivity/sg_stage5x_20261126 2.09G, cbf_reactivity/governor_abc_20261123 0.00G
+r5_20261202	1.75	1.73	1011	979	cbf_reactivity/r5_e123_20261202 1.73G, cbf_reactivity/o1_executor_20261201 0.00G
+tppc_unified_20261218	1.75	1.74	1596	1449	cbf_reactivity/tppc_unified_20261218 1.52G, cbf_reactivity/link_speed_20261218 0.22G
+opt_diag_20261201	1.64	1.64	701	701	cbf_reactivity/opt_diag_20261201 1.64G, cbf_reactivity/o1_executor_20261201 0.00G
+e3_20261116	1.58	1.58	983	983	refactor_r1_e3/runs 1.58G, cbf_reactivity/o1_executor_20261201 0.00G
+r10_hocbf_20261215	1.34	1.20	1214	1047	cbf_reactivity/r10_hocbf_terms_20261215 1.11G, cbf_reactivity/tppc_v0_3scen_20261214 0.09G
+viz_abc_20261123	1.31	1.31	465	465	container_preserve 1.31G, cbf_reactivity/o1_executor_20261201 0.00G
+minimal_arch_20261218	1.26	1.26	1161	1126	cbf_reactivity/minimal_arch_20261218 1.08G, cbf_reactivity/hard_ablation_20261216 0.17G
+viz_20261123	1.07	1.07	165	165	container_preserve 1.07G, cbf_reactivity/o1_executor_20261201 0.00G
+tppc_on_off_20261218	1.03	1.02	813	774	cbf_reactivity/tppc_on_off_20261218 0.85G, cbf_reactivity/hard_ablation_20261216 0.17G
+viz_sg_20261124	0.87	0.87	455	455	container_preserve 0.87G, cbf_reactivity/r9_deformed_path_20261214 0.00G
+e0_20261202	0.83	0.83	313	313	cbf_reactivity/r5_e0_decomposition_20261202 0.83G, cbf_reactivity/tppc_v0_3scen_20261214 0.00G
+viz_abc_20261123_v1_farcam	0.79	0.79	252	252	container_preserve 0.79G, cbf_reactivity/o1_executor_20261201 0.00G
+r2gz_20261120	0.79	0.79	467	467	refactor_r2/05_gz_static 0.75G, refactor_r2/06_f841 0.03G
+viz_abc_20261123_v3_unequal_windows	0.79	0.79	268	268	container_preserve 0.79G, cbf_reactivity/o1_executor_20261201 0.00G
+viz_zf_20261124	0.75	0.75	303	303	container_preserve 0.75G, cbf_reactivity/r9_deformed_path_20261214 0.00G
+viz_p24piece_20261201	0.73	0.73	241	241	cbf_reactivity/viz_p24piece_20261201 0.73G, cbf_reactivity/o1_executor_20261201 0.00G
+cmd3_20261123	0.66	0.66	346	346	cbf_reactivity/cmd3_governor_20261123 0.66G, cbf_reactivity/o1_executor_20261201 0.00G
+viz_sgonoff_20261125	0.66	0.66	211	211	container_preserve 0.66G, cbf_reactivity/o1_executor_20261201 0.00G
+r7_ref_20261214	0.53	0.51	465	414	cbf_reactivity/r7_reference_20261214 0.50G, cbf_reactivity/o1_executor_20261201 0.00G
+copts_20261201	0.40	0.40	471	470	cbf_reactivity/compute_opts_20261201 0.40G, cbf_reactivity/sg_stage5_20261125 0.00G
+link_speed_20261218	0.40	0.40	352	328	cbf_reactivity/link_speed_20261218 0.22G, cbf_reactivity/hard_ablation_20261216 0.17G
+viz_opt_ab_20261201	0.29	0.29	163	161	cbf_reactivity/viz_opt_ab_20261201 0.29G, cbf_reactivity/o1_executor_20261201 0.00G
+r8_memory_20261214	0.27	0.26	270	240	cbf_reactivity/r8_memory_20261214 0.26G, cbf_reactivity/o1_executor_20261201 0.00G
+tppc_20261214	0.27	0.26	227	203	cbf_reactivity/tppc_v0_3scen_20261214 0.26G, cbf_reactivity/o1_executor_20261201 0.00G
+smoke_default_off_20261124	0.24	0.24	150	150	container_preserve 0.24G, cbf_reactivity/governor_default_off_20261124 0.00G
+sg_pilot_20261124	0.21	0.21	401	401	container_preserve 0.21G, cbf_reactivity/o1_executor_20261201 0.00G
+zf_default_off_20261124	0.16	0.16	134	134	container_preserve 0.16G, cbf_reactivity/r9_deformed_path_20261214 0.00G
+s6b_20261112	0.08	0.08	56	56	baseline_f708991/06_static_obstacle 0.08G, cbf_reactivity/o1_executor_20261201 0.00G
+viz_abc_20261123_v2_midcam	0.08	0.08	25	25	container_preserve 0.08G, cbf_reactivity/o1_executor_20261201 0.00G
+sgrc_20261125	0.06	0.06	55	55	cbf_reactivity/sg_stage5_20261125 0.05G, cbf_reactivity/sg_rootcause_20261125 0.00G
+m3_20261118	0.04	0.04	81	81	refactor_r1_m3/attempt1 0.04G, refactor_r1_m3/smoke 0.00G
+prof_20261201	0.04	0.04	266	266	cbf_reactivity/profiling_p24piece_20261201 0.04G
+r2_20261120	0.04	0.04	118	118	refactor_r2/04_perf 0.03G, refactor_r2/02_sequential_identity 0.01G
+r1_20261112	0.04	0.04	55	55	refactor_r1_executor/03_replay 0.03G, refactor_r2/02_sequential_identity 0.00G
+(files)	0.03	0.03	28	24	container_preserve 0.02G, cbf_reactivity/governor_abc_20261123 0.02G
+m1_20261118	0.03	0.03	48	48	refactor_r1_m1/runs 0.02G, refactor_r1_m1/smoke 0.00G
+r7_20261214	0.03	0.00	4	0	
+s6a_20261112	0.02	0.02	62	62	baseline_f708991/04_gazebo_smoke 0.02G, cbf_reactivity/o1_executor_20261201 0.00G
+m3b_20261120	0.01	0.01	33	33	refactor_r1_m3b/data 0.01G, refactor_r1_m3b/smoke 0.00G
+s6b1_20261112	0.01	0.01	2	2	baseline_f708991/07_clearance_audit 0.01G
+qpperf_20261112	0.01	0.01	27	27	baseline_f708991/08_qp_performance 0.01G, baseline_f708991/06_static_obstacle 0.00G
+head_check_abc	0.01	0.01	280	280	cbf_reactivity/governor_abc_20261123 0.01G, container_preserve 0.00G
+s6b_20261112_analysis	0.00	0.00	2	2	baseline_f708991/06_static_obstacle 0.00G
+s6a_20261112_analysis	0.00	0.00	4	4	baseline_f708991/04_gazebo_smoke 0.00G
+h2fix_20261118	0.00	0.00	3	3	refactor_r1_e3/06_h2_fix_unit_tests 0.00G
+h2_20261118	0.00	0.00	3	3	refactor_r1_e3/05_h2_unit_tests 0.00G, refactor_r1_e3/06_h2_fix_unit_tests 0.00G
+s6a1_20261112_analysis	0.00	0.00	4	4	baseline_f708991/05_offline_timing 0.00G
+s5src	0.00	0.00	1	1	cbf_reactivity/sg_stage5_20261125 0.00G
+h1_20261116	0.00	0.00	1	1	refactor_r1_e3/00_h1_build 0.00G
+.sdformat	0.00	0.00	1	0	

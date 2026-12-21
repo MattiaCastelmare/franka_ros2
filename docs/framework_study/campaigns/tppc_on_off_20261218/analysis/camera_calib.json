@@ -1,0 +1,11 @@
+{
+ "f": 253.8107911619898,
+ "cx": 475.01094642345345,
+ "cy": 339.8924103977357,
+ "green_px": 97,
+ "cost": 15.372658157244881,
+ "circle_px_median_err": 1.518279935337779,
+ "circle_px_p90_err": 5.641902584426978,
+ "frame": 300,
+ "raw": "/home/mattia/franka_baseline_evidence/cbf_reactivity/tppc_on_off_20261218/videos/raw/P01_S1_s0_B.mkv"
+}

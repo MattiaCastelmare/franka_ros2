@@ -1,0 +1,40 @@
+{
+ "cell": "RM1_M1_s0_R",
+ "cp": "fr3_link6#0",
+ "shell": 0.16,
+ "dil": 0.02,
+ "rows": [
+  {
+   "t": 25.8,
+   "truth_gap": 0.1114,
+   "visible_gap": 0.1186,
+   "surviving_gap": 0.1203,
+   "visible_pts": 19251,
+   "surviving_pts": 16511
+  },
+  {
+   "t": 26.1,
+   "truth_gap": 0.0968,
+   "visible_gap": 0.0993,
+   "surviving_gap": 0.1052,
+   "visible_pts": 19268,
+   "surviving_pts": 15181
+  },
+  {
+   "t": 26.3,
+   "truth_gap": 0.0152,
+   "visible_gap": 0.0156,
+   "surviving_gap": 0.0593,
+   "visible_pts": 19300,
+   "surviving_pts": 8144
+  },
+  {
+   "t": 26.47,
+   "truth_gap": -0.0385,
+   "visible_gap": -0.0385,
+   "surviving_gap": 0.0236,
+   "visible_pts": 19341,
+   "surviving_pts": 6676
+  }
+ ]
+}

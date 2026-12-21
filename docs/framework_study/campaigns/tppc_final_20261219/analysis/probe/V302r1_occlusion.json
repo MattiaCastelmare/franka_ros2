@@ -1,0 +1,59 @@
+{
+ "cell": "V302r1_M1_s0_V3",
+ "cp": "fr3_link5#1",
+ "camera": [
+  1.993009,
+  0.032024,
+  1.080394
+ ],
+ "rows": [
+  {
+   "t": 25.3,
+   "truth_gap": 0.0916,
+   "nearest_visible": false,
+   "visible_gap": 0.1302,
+   "excess": 0.0386,
+   "normal_to_camera_deg": 149.7
+  },
+  {
+   "t": 25.5,
+   "truth_gap": 0.0851,
+   "nearest_visible": false,
+   "visible_gap": 0.1273,
+   "excess": 0.0423,
+   "normal_to_camera_deg": 153.0
+  },
+  {
+   "t": 25.6,
+   "truth_gap": 0.0804,
+   "nearest_visible": false,
+   "visible_gap": 0.1262,
+   "excess": 0.0458,
+   "normal_to_camera_deg": 156.2
+  },
+  {
+   "t": 25.7,
+   "truth_gap": 0.0773,
+   "nearest_visible": false,
+   "visible_gap": 0.1253,
+   "excess": 0.048,
+   "normal_to_camera_deg": 158.0
+  },
+  {
+   "t": 25.72,
+   "truth_gap": 0.0771,
+   "nearest_visible": false,
+   "visible_gap": 0.1252,
+   "excess": 0.0481,
+   "normal_to_camera_deg": 157.9
+  },
+  {
+   "t": 25.8,
+   "truth_gap": 0.0795,
+   "nearest_visible": false,
+   "visible_gap": 0.1263,
+   "excess": 0.0468,
+   "normal_to_camera_deg": 157.0
+  }
+ ]
+}

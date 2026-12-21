@@ -1,0 +1,74 @@
+{
+ "tol": 0.04,
+ "configs": {
+  "E0": {
+   "gate": true,
+   "fails": [],
+   "T": 0.32,
+   "C": 0.531,
+   "P": 0.483,
+   "T_ok": true,
+   "C_ok": true,
+   "acceptable_by_metrics": true
+  },
+  "E1": {
+   "gate": true,
+   "fails": [],
+   "T": 0.26,
+   "C": 0.471,
+   "P": 0.429,
+   "T_ok": false,
+   "C_ok": false,
+   "acceptable_by_metrics": false
+  },
+  "E2": {
+   "gate": false,
+   "fails": [
+    "S1:d_safe"
+   ],
+   "T": 0.243,
+   "C": 0.494,
+   "P": 0.431,
+   "T_ok": false,
+   "C_ok": true,
+   "acceptable_by_metrics": false
+  },
+  "E3": {
+   "gate": false,
+   "fails": [
+    "M1:d_safe"
+   ],
+   "T": 0.316,
+   "C": 0.49,
+   "P": 0.463,
+   "T_ok": true,
+   "C_ok": false,
+   "acceptable_by_metrics": false
+  },
+  "E4": {
+   "gate": false,
+   "fails": [
+    "S1:d_safe;contact",
+    "M1:d_safe"
+   ],
+   "T": 0.331,
+   "C": 0.504,
+   "P": 0.476,
+   "T_ok": true,
+   "C_ok": true,
+   "acceptable_by_metrics": false
+  },
+  "X1": {
+   "gate": false,
+   "fails": [
+    "S1:d_safe"
+   ],
+   "T": 0.322,
+   "C": 0.506,
+   "P": 0.473,
+   "T_ok": true,
+   "C_ok": true,
+   "acceptable_by_metrics": false
+  }
+ }
+}

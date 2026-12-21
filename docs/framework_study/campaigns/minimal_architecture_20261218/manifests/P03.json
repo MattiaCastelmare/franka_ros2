@@ -1,0 +1,158 @@
+{
+ "cell": {
+  "scenario": "pentagon_on_path",
+  "condition": "full",
+  "seed": 0,
+  "perception": "true"
+ },
+ "scenario_key": "S1",
+ "config": "E1",
+ "config_desc": {
+  "removed": [
+   "slew"
+  ],
+  "hocbf": "soft (REF slack weights)"
+ },
+ "extra_args": {
+  "phase_governor": "false",
+  "governor_feedforward": "original",
+  "zone_task_fade_enabled": "false",
+  "state_governor_diag": "false",
+  "stage5_set": "cbf_timing_diag=true;compute_opts=all;cbf_tangential_gain=0.0;tppc_enabled=true;publish_task_preview=true",
+  "episode_start": "legacy",
+  "state_governor": "false"
+ },
+ "sets": {
+  "lateral_evasion": "false",
+  "livelock_escape": "false",
+  "outrun_evasion": "false",
+  "enable_go_around": "false"
+ },
+ "filter_params": "hocbf_geometric_term=measured;retreat_cap_enabled=false;minimal_campaign_qp_slew=false;hard_campaign_diag_csv=/home/user/minimal_arch_20261218/cells/P03r1_S1_s0_E1/campaign_diag.csv",
+ "duration_s": 30.0,
+ "scene": "diag",
+ "wall_s": 129.13371014595032,
+ "timed_out": false,
+ "returncode": 0,
+ "rtf_control": [
+  {
+   "rtf_target": 0.3,
+   "set_after_wall_s": 1.6383609771728516
+  }
+ ],
+ "live_params": {
+  "nodes": {
+   "filter": [
+    "/cbf_safety_filter"
+   ]
+  },
+  "retreat_cap_enabled": "Boolean value is: False",
+  "link_speed_rows_enabled": "Boolean value is: True",
+  "state_governor_enabled": "Boolean value is: False",
+  "tppc_enabled": "Boolean value is: True",
+  "tppc_qp_row": "String value is: off",
+  "tppc_policy": "String value is: geometric",
+  "hocbf_geometric_term": "String value is: measured",
+  "hocbf_obstacle_accel": "String value is: off",
+  "self_collision_pieces": "String value is: off",
+  "d_safe": "Double value is: 0.1",
+  "cbf_tangential_gain": "Double value is: 0.0",
+  "enable_go_around": "Boolean value is: False",
+  "enable_lateral_evasion": "Boolean value is: False",
+  "enable_livelock_escape": "Boolean value is: False",
+  "enable_outrun_evasion": "Boolean value is: False",
+  "zone_task_fade_enabled": "Boolean value is: False",
+  "enable_obstacle_memory": "Boolean value is: False",
+  "joint_limit_rows_enabled": "Boolean value is: True",
+  "singularity_rows_enabled": "Boolean value is: True",
+  "slew_box_enabled": "Boolean value is: True",
+  "slew_yields_to_state_box": "Boolean value is: True",
+  "accel_box_clip_to_limits": "Boolean value is: True",
+  "brake_slew_limited": "Boolean value is: True",
+  "qp_failure_policy": "String value is: brake",
+  "accept_inaccurate_qp": "Boolean value is: True",
+  "obstacle_slack_max": "Double value is: 1000000.0",
+  "cbf_slack_mode": "String value is: family",
+  "velocity_box_mode": "String value is: nominal",
+  "velocity_box_margin": "Double value is: 0.7",
+  "position_brake_eta": "Double value is: 0.6",
+  "position_margin_rad": "Double value is: 0.05",
+  "max_qddot_delta": "Double value is: 0.5",
+  "qp_rate_hz": "Double value is: 100.0",
+  "hard_campaign_enabled": "Boolean value is: False",
+  "hard_campaign_hard_families": "String value is: none",
+  "hard_campaign_box_terms": "String value is: accel,velocity,position,slew",
+  "hard_campaign_diag_csv": "String value is: /home/user/minimal_arch_20261218/cells/P03r1_S1_s0_E1/campaign_diag.csv",
+  "minimal_campaign_qp_slew": "Boolean value is: False",
+  "minimal_campaign_firmware_envelope": "Boolean value is: True",
+  "rho_slack": "Double value is: 1000.0",
+  "rho_slack_self_collision": "Double value is: 20000.0",
+  "rho_slack_joint_limit": "Double value is: 200.0",
+  "rho_slack_singularity": "Double value is: 2000.0",
+  "rho_slack_link_speed": "Double value is: 500.0"
+ },
+ "ok": true,
+ "error": null,
+ "closed_loop": {
+  "qp_rate_target_hz": 100.0,
+  "qp_rate_hz": 99.16694435188272,
+  "qp_rate_err": -0.008330556481172757,
+  "qp_rate_ok": true,
+  "rtf": 0.2985173901802853,
+  "rtf_p10": 0.2932899195832155,
+  "reflex_verdict": "PASS",
+  "reflex_trips": 0,
+  "rate_clips": 102,
+  "controller_active_at_start": true,
+  "reflex_trips_whole_run": 0,
+  "min_h": 0.014682686788577107,
+  "min_gap": 0.11468268678857711,
+  "neg_duration_s": 0.0,
+  "contact": false,
+  "min_h_cp": "fr3_link5#0",
+  "t_min_h": 15.845,
+  "rows_latency_ms_p50": 31.00000000000236,
+  "rows_latency_ms_p95": 49.000000000001265,
+  "rows_rate_hz": 56.24791736087971,
+  "jerk_p50": 4.236242199004599,
+  "jerk_p99": 98.93976960728413,
+  "jerk_max": 858.3254605147138,
+  "qp_dt_s": 0.009000000000000341,
+  "slack_max_any": 0.04480104026924064,
+  "fault_ticks": 0,
+  "status_ticks": 2976,
+  "n_rows_max": 45,
+  "fallback_levels": {
+   "full": 3002,
+   "box-only": 0,
+   "brake": 0
+  },
+  "slew_conflict": {
+   "ticks": 0,
+   "joint_ticks": 0
+  },
+  "livelock_escapes": 0,
+  "slack_max": {
+   "obs": 0.018,
+   "sc": 0.0,
+   "qlim": 0.0,
+   "sing": 0.045,
+   "cap": 0.0,
+   "spd": 0.006,
+   "ssb": 0.0,
+   "n_lines": 522,
+   "ssb_rows_max": 0.0,
+   "ssb_gap_min": null
+  },
+  "capage_ms_p50": 30.5,
+  "capage_ms_p95": 49.0
+ },
+ "exp_id": "P03",
+ "cell_dir_host": "/home/mattia/franka_baseline_evidence/cbf_reactivity/minimal_arch_20261218/cells/P03r1_S1_s0_E1",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "c9490f48ab77d6b1",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "ef48efb04b2ea58d",
+  "fr3_control.yaml": "7fd2409855f19c2e"
+ }
+}

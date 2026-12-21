@@ -1,0 +1,31 @@
+{
+ "created": "2026-12-16T18:17:21",
+ "n_experiments": 132,
+ "counts": {
+  "pending": 0,
+  "running": 0,
+  "done": 148,
+  "failed": 0
+ },
+ "next_experiment": null,
+ "last_written": "2026-12-17T02:09:34",
+ "resume_command": "cd /home/mattia/Git/franka_ros2/docs/framework_study/campaigns/hard_constraint_ablation_20261216/scripts && nohup python3 -I campaign_runner.py run >> ../logs/runner.out 2>&1 &",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "8da4d651edf77bb9",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "ef48efb04b2ea58d",
+  "fr3_control.yaml": "3c60fc56dc3ed1b6"
+ },
+ "runner_pid": null,
+ "runner_started": "2026-12-17T01:25:39",
+ "current": null,
+ "last_completed": "E148",
+ "last_completed_at": "2026-12-17T02:09:34",
+ "campaign_state": "complete",
+ "completed_at": "2026-12-17T03:25",
+ "deliverables": {
+  "report": "REPORT.md",
+  "videos": "~/franka_baseline_evidence/cbf_reactivity/hard_ablation_20261216/videos/",
+  "recommendation": "none adopted; awaiting user"
+ }
+}

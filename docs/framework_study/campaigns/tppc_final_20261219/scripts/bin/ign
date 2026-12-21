@@ -1,0 +1,14 @@
+#!/bin/bash
+# viz_opt_ab_20261201: transparent wrapper for `ign`, placed first on PATH for the headless cells only.
+# Adds Gazebo state recording to the SERVER (`ign gazebo -s ...`) when VIZ_REC_DIR is set, so the run can be
+# rendered AFTER the headless simulation (log playback). Every other call (ign service/topic, ...) is passed
+# through unchanged. No source, launch or config file is modified.
+if [ "$1" = gazebo ] && [ -n "$VIZ_REC_DIR" ]; then
+  for a in "$@"; do
+    if [ "$a" = -s ]; then
+      mkdir -p "$VIZ_REC_DIR"
+      exec /usr/bin/ign gazebo --record-path "$VIZ_REC_DIR" --record-resources --record-period 0.02 --log-overwrite "${@:2}"
+    fi
+  done
+fi
+exec /usr/bin/ign "$@"

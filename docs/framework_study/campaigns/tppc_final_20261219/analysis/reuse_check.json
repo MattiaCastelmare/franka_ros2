@@ -1,0 +1,118 @@
+{
+ "B01_S1_s0_B": {
+  "config": "A",
+  "filter_params_equal": true,
+  "old": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_study_shadow=true",
+  "new": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_study_shadow=true",
+  "stage5_equal": true,
+  "extra_equal": true,
+  "sets_equal": true,
+  "scenario": "pentagon_on_path",
+  "seed": 0,
+  "duration": 30.0,
+  "scene": "diag",
+  "rtf": [
+   {
+    "rtf_target": 0.3,
+    "set_after_wall_s": 1.639697551727295
+   }
+  ],
+  "study_log": true,
+  "live": {
+   "tppc_formulation": "'bias'",
+   "link_speed_rows_enabled": "False",
+   "tppc_enabled": "False",
+   "tppc_study_shadow": "True",
+   "d_safe": "0.1",
+   "tppc_circ_rho": "100.0",
+   "tppc_activation": null
+  }
+ },
+ "B02_M1_s0_B": {
+  "config": "A",
+  "filter_params_equal": true,
+  "old": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_study_shadow=true",
+  "new": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_study_shadow=true",
+  "stage5_equal": true,
+  "extra_equal": true,
+  "sets_equal": true,
+  "scenario": "pentagon_lateral_osc",
+  "seed": 0,
+  "duration": 30.0,
+  "scene": "diag",
+  "rtf": [
+   {
+    "rtf_target": 0.3,
+    "set_after_wall_s": 1.6360361576080322
+   }
+  ],
+  "study_log": true,
+  "live": {
+   "tppc_formulation": "'bias'",
+   "link_speed_rows_enabled": "False",
+   "tppc_enabled": "False",
+   "tppc_study_shadow": "True",
+   "d_safe": "0.1",
+   "tppc_circ_rho": "100.0",
+   "tppc_activation": null
+  }
+ },
+ "V301_S1_s0_V3": {
+  "config": "P",
+  "filter_params_equal": true,
+  "old": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_formulation=row",
+  "new": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_formulation=row",
+  "stage5_equal": true,
+  "extra_equal": true,
+  "sets_equal": true,
+  "scenario": "pentagon_on_path",
+  "seed": 0,
+  "duration": 30.0,
+  "scene": "diag",
+  "rtf": [
+   {
+    "rtf_target": 0.3,
+    "set_after_wall_s": 1.6306161880493164
+   }
+  ],
+  "study_log": true,
+  "live": {
+   "tppc_formulation": "'row'",
+   "link_speed_rows_enabled": "False",
+   "tppc_enabled": "True",
+   "tppc_study_shadow": "False",
+   "d_safe": "0.1",
+   "tppc_circ_rho": "100.0",
+   "tppc_activation": null
+  }
+ },
+ "V302r1_M1_s0_V3": {
+  "config": "P",
+  "filter_params_equal": true,
+  "old": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_formulation=row",
+  "new": "hocbf_geometric_term=measured;retreat_cap_enabled=false;link_speed_rows_enabled=false;tppc_formulation=row",
+  "stage5_equal": true,
+  "extra_equal": true,
+  "sets_equal": true,
+  "scenario": "pentagon_lateral_osc",
+  "seed": 0,
+  "duration": 30.0,
+  "scene": "diag",
+  "rtf": [
+   {
+    "rtf_target": 0.3,
+    "set_after_wall_s": 1.627967119216919
+   }
+  ],
+  "study_log": true,
+  "live": {
+   "tppc_formulation": "'row'",
+   "link_speed_rows_enabled": "False",
+   "tppc_enabled": "True",
+   "tppc_study_shadow": "False",
+   "d_safe": "0.1",
+   "tppc_circ_rho": "100.0",
+   "tppc_activation": null
+  }
+ }
+}

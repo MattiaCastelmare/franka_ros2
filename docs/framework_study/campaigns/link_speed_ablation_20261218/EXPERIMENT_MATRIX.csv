@@ -1,0 +1,5 @@
+exp_id,order,phase,config,scenario,seed,removed,n_removed,status,attempts,cell,started,finished,sim_ok,metrics_status,note
+R01,1,R,E0,S1,0,REF reused (Link Speed Cap on),0,done,0,E001,,,True,ok,reused: hard_constraint_ablation_20261216 E001 (identical REF parameters)
+R02,2,R,E0,M1,0,REF reused (Link Speed Cap on),0,done,0,E002,,,True,ok,reused: hard_constraint_ablation_20261216 E002 (identical REF parameters)
+L01,3,A,L,S1,0,REF_NO_LINK_SPEED (link_speed_rows_enabled=false),0,done,0,L01,2026-12-18T22:28:09,2026-12-18T22:30:32,True,ok,
+L02,4,A,L,M1,0,REF_NO_LINK_SPEED (link_speed_rows_enabled=false),0,done,0,L02,2026-12-18T22:30:51,2026-12-18T22:33:13,True,ok,

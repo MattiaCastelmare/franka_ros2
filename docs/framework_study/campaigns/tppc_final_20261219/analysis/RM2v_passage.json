@@ -1,0 +1,1 @@
+[{"t0": 28.28, "t1": 28.78, "legacy_cls": "retreat", "cls": "blocked", "censored": true, "passed": false, "side": null, "d_req": 0.21, "off_max": 0.705, "arc_off": null, "arc_block": null, "arc_skip": null, "chord": null, "rejoin_s": null, "min_gap": 0.2282, "left": false, "toward_base_max": 0.644, "away_from_base_max": -0.394, "r_min": 0.535}]

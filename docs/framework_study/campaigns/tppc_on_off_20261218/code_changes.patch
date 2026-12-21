@@ -1,0 +1,234 @@
+--- a/franka_experiments/franka_experiments/nodes/cbf_safety_filter.py
++++ b/franka_experiments/franka_experiments/nodes/cbf_safety_filter.py
+@@ -671,13 +671,20 @@
+                 f'(a_max {P.hocbf_obstacle_accel_max:g}, sigma {P.hocbf_obstacle_accel_sigma:g} m/s^2)')
+         # ── R6 (experiment/cbf-reactivity, opt-in): TPPC v0 (utils/tppc.py) ──
+         # Off (default): no subscription, STEP 3b' unchanged.
+-        if P.tppc_enabled:
++        # TPPC on/off campaign (EXPERIMENTAL, 2026-12-18): tppc_study_shadow computes the v0 bias with TPPC
++        # disabled and never applies it (B arm's counterfactual); default false = no subscription, as before.
++        _ts_shadow = bool(getattr(P, 'tppc_study_shadow', False))
++        if _ts_shadow and (P.tppc_enabled or getattr(P, 'tppc_qp_row', 'off') != 'off'
++                           or getattr(P, 'tppc_policy', 'geometric') != 'geometric'):
++            raise ValueError('tppc_study_shadow needs tppc_enabled false, tppc_qp_row off, tppc_policy geometric')
++        if P.tppc_enabled or _ts_shadow:
+             if P.enable_go_around:
+                 raise ValueError('tppc_enabled and enable_go_around are mutually exclusive')
+             self.create_subscription(Float64MultiArray, P.tppc_preview_topic, self._on_task_preview,
+                                      QoSProfile(depth=1), callback_group=grp_io)
+             self.get_logger().warn(
+-                f'EXPERIMENT tppc v0: preview {P.tppc_preview_topic}, r_o={P.tppc_obstacle_radius:g} m, '
++                ('EXPERIMENT tppc v0 SHADOW (computed, NEVER applied): ' if _ts_shadow else 'EXPERIMENT tppc v0: ')
++                + f'preview {P.tppc_preview_topic}, r_o={P.tppc_obstacle_radius:g} m, '
+                 f'engage={P.tppc_engage_margin:g} m, cut={P.tppc_cut_margin:g} m, '
+                 f'commit={P.tppc_commit_margin:g} m, k={P.tppc_gain:g}, v={P.tppc_speed:g} m/s')
+         # R6 v1 (opt-in, tppc_qp_row: soft): soft circulation row in a SECOND, lexicographic QP (R4 machinery).
+@@ -709,6 +716,7 @@
+                 f'EXPERIMENT tppc v1: soft circulation row, rho={P.tppc_row_rho:g}, '
+                 f'slack_tol={P.tppc_row_slack_tol:g}, normal guard on')
+         self._hard_campaign_init(P)
++        self._tppc_study_init(P)
+         self._status_msg = Float64MultiArray()
+         # The eleven historical fields, then the rest of the schema at "not
+         # measured". _publish_status builds the row POSITIONALLY, and this is
+@@ -1704,7 +1712,11 @@
+         # ── STEP 3b'' (R6, opt-in): Task-Preserving Predictive Circulation v0 ──
+         # Same contract as the go-around above (QP target only, rate-limited,
+         # fades out when blind or when the task preview is stale).
+-        if P.tppc_enabled:
++        ts_pre = qddot_nom
++        ts_log = getattr(self, '_ts_log', False)          # tests' stubs predate the campaign
++        ts_shadow = getattr(self, '_ts_shadow', False)
++        ts_bias = None
++        if P.tppc_enabled or ts_shadow:
+             geom = (con.tppc_geom if (n_c > 0 and con is not None) else None)
+             prev = None
+             if self._tppc_prev is not None and (time.monotonic() - self._tppc_prev[0]
+@@ -1732,13 +1744,26 @@
+                     f'picks={dict(zip(tppc_mod.POLICIES, v2.picks or [0] * 4))}',
+                     throttle_duration_sec=2.0)
+             else:
+-                qddot_nom = qddot_nom + tppc_mod.tppc_step(
++                ts_bias = tppc_mod.tppc_step(
+                     self._tppc, qddot_nom, self._qdot_cbf, geom, prev, self._dt_qp,
+                     d_safe=P.d_safe, r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin,
+                     h_cut=P.tppc_cut_margin, h_commit=P.tppc_commit_margin, k_c=P.tppc_gain,
+                     v_c=P.tppc_speed, a_max=P.tppc_max_accel, max_bias=P.tppc_max_bias,
+                     max_jerk=P.tppc_max_jerk, damping=P.tppc_damping, turn_tau=P.tppc_turn_tau,
+                     diag=tp_diag)
++                if P.tppc_enabled:              # shadow (tppc_study_shadow): computed, never added
++                    qddot_nom = qddot_nom + ts_bias
++            if ts_log:
++                self._ts_tick = dict(pre=np.array(ts_pre, dtype=np.float64), geom=geom, prev=prev,
++                                     tdiag=dict(tp_diag), t_hat=(None if self._tppc.t is None
++                                                                 else self._tppc.t.copy()),
++                                     jd=(con.tppc_jd if con is not None else None))
++        if ts_log and not (P.tppc_enabled or ts_shadow):
++            self._ts_tick = dict(pre=np.array(ts_pre, dtype=np.float64), geom=None, prev=None, tdiag={},
++                                 t_hat=None, jd=None)
++        if ts_log:
++            self._ts_tick['bias'] = None if ts_bias is None else np.array(ts_bias, dtype=np.float64)
++        if P.tppc_enabled:
+             self._rows.diag_tppc_on = True
+             self._rows.diag_tppc_w = float(tp_diag.get('w', 0.0))
+             self._rows.diag_tppc_hhat = float(tp_diag.get('h_hat', float('inf')))
+@@ -1933,6 +1958,8 @@
+                      qddot_nom, slack, solve_ms, res)
+         if self._hc_diag:
+             self._hard_campaign_row(now, level, n_c, con, qddot_nom, qddot_safe)
++        if getattr(self, '_ts_log', False):
++            self._tppc_study_row(now, level, n_c, con, G, h_qp, qddot_safe, res, js.q, qdot)
+ 
+     # ── Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16) ──
+     # docs/framework_study/campaigns/hard_constraint_ablation_20261216/CAMPAIGN_PLAN.md. Every default is
+@@ -2067,6 +2094,56 @@
+         self._box_lb[:NV] = lb
+         self._box_ub[:NV] = ub
+ 
++    # ── TPPC on/off campaign (EXPERIMENTAL, simulation only, 2026-12-18; defaults = shipped) ──
++    # docs/framework_study/campaigns/tppc_on_off_20261218/CAMPAIGN_PLAN.md. tppc_study_log: path of a per-QP-tick
++    # pickle stream ('off' = off) with the TPPC inputs and outputs and the exact QP of the tick (G, h, box, q,
++    # solution, duals), for the offline decomposition and paired solves. Diagnostics only: it reads, never writes,
++    # a control quantity. tppc_study_shadow: see __init__ (the B arm's counterfactual bias, never applied).
++    def _tppc_study_init(self, P) -> None:
++        import pickle
++        self._ts_pickle = pickle
++        self._ts_shadow = bool(getattr(P, 'tppc_study_shadow', False))
++        path = str(getattr(P, 'tppc_study_log', 'off') or 'off')
++        self._ts_log = path not in ('off', 'none')
++        self._ts_tick, self._ts_fh, self._ts_n = None, None, 0
++        if self._ts_log:
++            if self._qp2 is not None or self._wei_mode or self._tppc_row or self._n_slot:
++                raise ValueError('tppc_study_log needs the plain QP path (no row QP, Wei, TPPC row, row slack)')
++            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
++            self._ts_fh = open(path, 'wb', buffering=1 << 20)
++            pickle.dump(dict(kind='header', P_diag=np.asarray(self._P_csc.diagonal(), dtype=np.float64),
++                             nv=NV, tppc_enabled=bool(P.tppc_enabled), shadow=self._ts_shadow,
++                             qp_row_block=int(P.qp_row_block), osqp_max_iter=int(P.osqp_max_iter),
++                             d_safe=float(P.d_safe), tppc_engage_margin=float(P.tppc_engage_margin)),
++                        self._ts_fh, protocol=4)
++            self.get_logger().warn(f'EXPERIMENT tppc_study log: {path} (shadow={self._ts_shadow})')
++
++    def _tppc_study_row(self, now, level, n_c, con, G, h_qp, qddot_safe, res, q, qdot) -> None:
++        if self._ts_fh is None or self._ts_tick is None:
++            return
++        rec = self._ts_tick
++        self._ts_tick = None
++        rec.update(kind='tick', t=float(now), level=int(level), n_c=int(n_c), q=np.array(q, dtype=np.float64),
++                   qdot=np.array(qdot, dtype=np.float64), qvec=self._qvec.copy(),
++                   box_lb=self._box_lb.copy(), box_ub=self._box_ub.copy(),
++                   state_lb=self._state_lb.copy(), state_ub=self._state_ub.copy(),
++                   qdd_safe=np.array(qddot_safe, dtype=np.float64),
++                   G=None if (G is None or not n_c) else np.array(G[:n_c], dtype=np.float64),
++                   h=None if (h_qp is None or not n_c) else np.array(h_qp[:n_c], dtype=np.float64),
++                   group=None if (con is None or not n_c) else np.array(con.group[:n_c]),
++                   x=None if res is None or res.x is None else np.array(res.x, dtype=np.float64),
++                   y=None if res is None or res.y is None else np.array(res.y, dtype=np.float64),
++                   status=None if res is None else int(res.info.status_val),
++                   slew_conflict=int(np.count_nonzero(self._diag_slew_conflict)))
++        try:
++            self._ts_pickle.dump(rec, self._ts_fh, protocol=4)
++        except Exception as exc:                # noqa: BLE001 — a diagnostic never stops the loop
++            self.get_logger().warn(f'tppc_study log failed: {exc}', throttle_duration_sec=5.0)
++        self._ts_n += 1
++        if self._ts_n % 100 == 0:
++            self._ts_fh.flush()
++
++
+     def _hard_campaign_row(self, now, level, n_c, con, qddot_nom, qddot_safe) -> None:
+         if self._hc_fh is None:
+             return
+--- a/franka_experiments/franka_experiments/utils/cbf_state_rows.py
++++ b/franka_experiments/franka_experiments/utils/cbf_state_rows.py
+@@ -2672,7 +2672,8 @@
+         around_best = None          # (h̄, Jp, n̂, label) of the closest obstacle row
+         go_on = bool(getattr(self._P, 'enable_go_around', False))
+         tppc_best = None            # R6: (h̄, Jp, n̂, label, p_cp, o, v_o, offset)
+-        tppc_on = bool(getattr(self._P, 'tppc_enabled', False))
++        tppc_on = (bool(getattr(self._P, 'tppc_enabled', False))   # geometry only (QP target), never a row
++                   or bool(getattr(self._P, 'tppc_study_shadow', False)))  # TPPC on/off campaign, B arm
+         tppc_jd = None              # R6 v1: J̇ₚq̇ of the tppc_best row
+         gate_on = bool(getattr(self._P, 'margin_gate_on_approach', False))
+         gate_v = float(getattr(self._P, 'margin_gate_ref_speed', 0.15))
+--- a/franka_experiments/franka_experiments/utils/config.py
++++ b/franka_experiments/franka_experiments/utils/config.py
+@@ -826,6 +826,8 @@
+     # Minimal-architecture campaign (EXPERIMENTAL, simulation only, 2026-12-18; defaults = shipped).
+     'minimal_campaign_qp_slew': ('bool', dict()),
+     'minimal_campaign_firmware_envelope': ('bool', dict()),
++    'tppc_study_shadow': ('bool', dict()),
++    'tppc_study_log': ('str', dict()),
+     'qp_row_block': ('int', dict(minimum=1, maximum=256)),
+     'qp_thread_fifo_prio': ('int', dict(minimum=0, maximum=99)),
+     # R1: which rclpy executor cbf_safety_filter.main() spins the node with.
+--- a/franka_experiments/config/fr3_control.yaml
++++ b/franka_experiments/config/fr3_control.yaml
+@@ -2786,6 +2786,15 @@
+   #     position braking curve and the shipped repairs stay. The fallback keeps the shipped box.
+   minimal_campaign_qp_slew: true
+   minimal_campaign_firmware_envelope: true
++  # TPPC on/off campaign (EXPERIMENTAL, simulation only, 2026-12-18; docs/framework_study/campaigns/
++  # tppc_on_off_20261218/). Defaults = shipped: no log, no shadow.
++  #   tppc_study_shadow: true -> with tppc_enabled false, the TPPC v0 bias is computed every tick (same code, same
++  #     parameters, same preview) and NEVER added to the QP target: the HOCBF-only arm's counterfactual tangent,
++  #     weight and prediction, for diagnostics only.
++  #   tppc_study_log: path of a per-QP-tick pickle stream (TPPC inputs/outputs, the tick's exact QP and duals);
++  #     'off' = off. Reads control quantities, never writes one.
++  tppc_study_shadow: false
++  tppc_study_log: 'off'
+ 
+   # [rows] quantisation of the QP's row count. OSQP's sparsity pattern depends
+   # on n_c, so every change forces a fresh osqp.OSQP() + factorization — and
+--- a/franka_experiments/test/test_tppc_study.py
++++ b/franka_experiments/test/test_tppc_study.py
+@@ -0,0 +1,50 @@
++"""TPPC on/off campaign (2026-12-18, EXPERIMENTAL): the B arm's shadow fills the TPPC geometry and nothing else.
++
++tppc_study_shadow makes the builder compute the closest-row geometry TPPC reads (tppc_geom, tppc_jd) with TPPC
++disabled. That geometry is a QP-target input only; these tests check that it changes no row, bound or barrier
++value, and that the shipped defaults are off.
++"""
++import os
++
++import numpy as np
++import yaml
++
++from _cbf_builder_harness import _Kin, make_builder, make_obstacle, run
++
++BALL = np.array([0.40, -0.25, 0.45])
++CP = {'fr3_link8#0': np.array([0.40, -0.05, 0.45]), 'fr3_link5#0': np.array([0.40, 0.10, 0.45])}
++
++
++def _snap(**over):
++    kin = _Kin()
++    kin.cp_positions.update({k: v.copy() for k, v in CP.items()})
++    b = make_builder(kin=kin, cp_jacobian=True)
++    for k, v in over.items():                      # the harness namespace predates these two keys
++        setattr(b._P, k, v)
++    obs = [make_obstacle(d=float(np.linalg.norm(CP[k] - BALL)) - 0.06, pr=CP[k], ph=BALL, v=(0.0, 0.1, 0.0),
++                         frames_seen=20, track_id=3, link=k.partition('#')[0], cp_label=k) for k in CP]
++    return run(b, obs, n_frames=4, qdot=0.2)
++
++
++def test_shadow_fills_the_tppc_geometry_and_changes_no_row():
++    off = _snap(tppc_enabled=False, tppc_study_shadow=False)
++    shadow = _snap(tppc_enabled=False, tppc_study_shadow=True)
++    on = _snap(tppc_enabled=True, tppc_study_shadow=False)
++    assert off.tppc_geom is None
++    assert shadow.tppc_geom is not None and on.tppc_geom is not None
++    assert shadow.tppc_geom[3] == on.tppc_geom[3]                       # same closest row
++    for f in ('A', 'h_bar', 'jdot_qdot', 'group', 'links'):
++        a, b = getattr(off, f), getattr(shadow, f)
++        if isinstance(a, np.ndarray):
++            assert np.array_equal(a, b), f
++        else:
++            assert a == b, f
++
++
++def test_shipped_defaults_are_off():
++    here = os.path.dirname(os.path.abspath(__file__))
++    with open(os.path.join(here, '..', 'config', 'fr3_control.yaml')) as fh:
++        y = yaml.safe_load(fh)
++    p = y['params']
++    assert p['tppc_study_shadow'] is False
++    assert p['tppc_study_log'] == 'off'

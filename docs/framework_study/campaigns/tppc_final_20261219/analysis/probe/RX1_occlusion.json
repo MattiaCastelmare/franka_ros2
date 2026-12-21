@@ -1,0 +1,27 @@
+{
+ "cell": "RX1_X1_s0_R",
+ "cp": "fr3_link8#1",
+ "camera": [
+  1.993009,
+  0.032024,
+  1.080394
+ ],
+ "rows": [
+  {
+   "t": 24.5,
+   "truth_gap": 0.1247,
+   "nearest_visible": false,
+   "visible_gap": 0.1249,
+   "excess": 0.0002,
+   "normal_to_camera_deg": 156.8
+  },
+  {
+   "t": 24.877,
+   "truth_gap": 0.0954,
+   "nearest_visible": false,
+   "visible_gap": 0.0954,
+   "excess": 0.0,
+   "normal_to_camera_deg": 156.9
+  }
+ ]
+}

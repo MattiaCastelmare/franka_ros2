@@ -20,9 +20,40 @@
 >
 > Every TPPC experiment is **n = 1** (seed 0, Gazebo, simulation only). Treat every comparison as descriptive.
 
+> **Update 2026-12-19, later (campaign `tppc_final_20261219`, C-126 / C-127).**
+> - **TPPC v3 is the final research method (D-8-7).**
+> - **Read first:** `campaigns/tppc_final_20261219/TPPC_FINAL_EXECUTIVE_SUMMARY.md` and
+>   `TPPC_FINAL_RESEARCH_REPORT.md`.
+> - **Covered there:** reactive vs predictive activation; four scenarios, including a fast ball and a box;
+>   side-neutral scoring; the perception causes of the violations; the hardware protocol.
+
+> **Update 2026-12-19 (campaign `tppc_unified_20261218`, C-124 / C-125).** This report is superseded, as the main
+> reference, by `campaigns/tppc_unified_20261218/TPPC_COMPLETE_MATHEMATICAL_AND_EXPERIMENTAL_REPORT.md`, which covers
+> v0–v5. It is kept as the historical record of v0–v2. In short:
+> - three new opt-in formulations exist (`tppc_formulation`):
+>   - `row` = v3, constraint-only circulation in the single QP;
+>   - `objective` = v4, objective-only;
+>   - `row_task` = v5, v3 plus a task-aware tangent;
+>   - the default `bias` = v0 is unchanged;
+> - all were compared with B (HOCBF only) and with v0, v1 and v2 under `REF_TPPC_NO_LINK_SPEED` (D-8-6: the Link
+>   Speed Cap off);
+> - in-QP circulation keeps 74–94 % of its demand, against 22–36 % for v0's bias;
+> - no version produced a task-preserving circumvention: all pass the static ball on the base side;
+> - none beats B on task preservation (F-8-226…F-8-232).
+
 ---
 
 ## 1. Current status
+
+> **Reference configuration for TPPC development (since 2026-12-16, D-8-4, C-116; supersedes D-8-3):**
+> R10's REF_NO_GOV (cell G01): TPPC v0, HOCBF geometric term `measured`, no obstacle-acceleration term, no PIECE,
+> **Retreat Cap off**, Link Speed Cap on, **State Governor off**.
+> - TPPC is the only pre-QP nominal shaping; the QP owns safety and feasibility.
+> - Specification, launch recipe (harness arm `REF`) and verification: `TPPC_REFERENCE_CONFIG.md`.
+> - Full inventory of the running control problem: `TPPC_REF_ARCHITECTURE_AUDIT.md`.
+> - Global and hardware defaults are unchanged.
+>
+> The sections below describe the state on 2026-12-03 and are kept as written.
 
 ### 1.1 Repository
 
@@ -65,6 +96,10 @@ with go-around off (V, `gz_cbf_stack.launch.py::_stage5_params`).
   sections are still "Pending" (`R5_E123_EXPERIMENTS.md`). The user stopped the campaign after E1's first cells
   (L01, L02, L03, M01, M02r2) and moved to TPPC.
 - **TPPC v1 and v2 have no static on-path run.** v0 has one static run (T01) and one moving run (T02).
+  *Update 2026-12-15:* v1 and v2 were run once each in the three scenarios (V01–V06, seed 0; F-8-178, F-8-179):
+  v1 static 20 % on path, 0.132 m; v1 combined **0.089 m, 0.50 s below d_safe**; v2 static **0.017 m, 2.05 s below
+  d_safe** (perception blind 1.2 s twice); v2 moving 11 %, combined 8 %. Videos v0 | v1 | v2:
+  `~/franka_baseline_evidence/cbf_reactivity/r9_deformed_path_20261214/videos/tppc_v0_v1_v2/`.
 - **No replication.** Each version has been run on seed 0 of one or two scenarios only.
 - **The corrected T01 passage and rejoin metrics have no saved script.** They are recorded only in
   `R6_TPPC_PROTOTYPE.md`; the saved script `r6_behaviour.py` assumes a moving ball.
@@ -662,6 +697,9 @@ Source: `analysis/r6_behaviour_{M01,T02,T03,T04}*.json` and R6; R; n = 1.
   RTF 0.3. The QP fell to 96.7 Hz (about 3 % lost ticks).
 
 ### 5.5 Videos and evidence
+
+> **Video retention (2026-12-20, C-130).** Kept: `r6_iter4`, `r6_iter1_onpath_geometry.png`; R4 `onpath`, `combined`; R9 `tppc_v0_v1_v2/3_misto`. The other videos named here were deleted; reasons and
+> regeneration: [`TPPC_CLEANUP_SECOND_PASS.md`](../TPPC_CLEANUP_SECOND_PASS.md).
 
 The base directory is `~/franka_baseline_evidence/cbf_reactivity/r5_e123_20261202/`. All videos are synchronised, 1x
 sim time, and rendered after headless runs from Gazebo state logs.

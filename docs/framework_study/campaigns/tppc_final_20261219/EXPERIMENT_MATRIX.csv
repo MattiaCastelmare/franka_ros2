@@ -1,0 +1,21 @@
+exp_id,order,phase,config,scenario,seed,removed,n_removed,status,attempts,cell,started,finished,sim_ok,metrics_status,note
+AS1,1,U,A,S1,0,"HOCBF only (TPPC off, shadow v0 logged)",0,done,0,B01,,,True,,"reused: tppc_unified_20261218 B01 (identical configuration, plan §4)"
+AM1,2,U,A,M1,0,"HOCBF only (TPPC off, shadow v0 logged)",0,done,0,B02,,,True,,"reused: tppc_unified_20261218 B02 (identical configuration, plan §4)"
+PS1,3,U,P,S1,0,"TPPC v3, predictive activation",0,done,0,V301,,,True,,"reused: tppc_unified_20261218 V301 (identical configuration, plan §4)"
+PM1,4,U,P,M1,0,"TPPC v3, predictive activation",0,done,0,V302r1,,,True,,"reused: tppc_unified_20261218 V302r1 (identical configuration, plan §4)"
+RS1,5,N,R,S1,0,"TPPC v3, reactive activation",0,done,0,RS1,2026-12-19T20:33:56,2026-12-19T20:36:18,True,ok,
+RM1,6,N,R,M1,0,"TPPC v3, reactive activation",0,done,0,RM1,2026-12-19T20:36:37,2026-12-19T20:38:59,True,ok,
+AM2,7,N,A,M2,0,"HOCBF only (TPPC off, shadow v0 logged)",0,done,0,AM2,2026-12-19T20:39:18,2026-12-19T20:41:40,True,ok,
+RM2,8,N,R,M2,0,"TPPC v3, reactive activation",0,done,0,RM2,2026-12-19T20:41:59,2026-12-19T20:44:22,True,ok,
+PM2,9,N,P,M2,0,"TPPC v3, predictive activation",0,done,0,PM2,2026-12-19T20:44:41,2026-12-19T20:47:03,True,ok,
+AX1,10,N,A,X1,0,"HOCBF only (TPPC off, shadow v0 logged)",0,done,0,AX1,2026-12-19T20:47:22,2026-12-19T20:49:44,True,ok,
+RX1,11,N,R,X1,0,"TPPC v3, reactive activation",0,done,0,RX1,2026-12-19T20:50:03,2026-12-19T20:52:25,True,ok,
+PX1,12,N,P,X1,0,"TPPC v3, predictive activation",0,done,0,PX1,2026-12-19T20:52:44,2026-12-19T20:55:07,True,ok,
+RS1v,13,V,R,S1,0,"TPPC v3, reactive activation",0,done,0,RS1v,2026-12-19T21:02:05,2026-12-19T21:04:28,True,ok,recording rerun for the videos only (plan §11 change 4); the record is RS1
+RM1v,14,V,R,M1,0,"TPPC v3, reactive activation",0,done,0,RM1v,2026-12-19T21:04:46,2026-12-19T21:07:09,True,ok,recording rerun for the videos only (plan §11 change 4); the record is RM1
+AM2v,15,V,A,M2,0,"HOCBF only (TPPC off, shadow v0 logged)",0,done,0,AM2v,2026-12-19T21:07:28,2026-12-19T21:09:50,True,ok,recording rerun for the videos only (plan §11 change 4); the record is AM2
+RM2v,16,V,R,M2,0,"TPPC v3, reactive activation",0,done,0,RM2v,2026-12-19T21:10:09,2026-12-19T21:12:31,True,ok,recording rerun for the videos only (plan §11 change 4); the record is RM2
+PM2v,17,V,P,M2,0,"TPPC v3, predictive activation",0,done,0,PM2v,2026-12-19T21:12:50,2026-12-19T21:15:12,True,ok,recording rerun for the videos only (plan §11 change 4); the record is PM2
+AX1v,18,V,A,X1,0,"HOCBF only (TPPC off, shadow v0 logged)",0,done,0,AX1v,2026-12-19T21:15:31,2026-12-19T21:17:54,True,ok,recording rerun for the videos only (plan §11 change 4); the record is AX1
+RX1v,19,V,R,X1,0,"TPPC v3, reactive activation",0,done,0,RX1v,2026-12-19T21:18:12,2026-12-19T21:20:40,True,ok,recording rerun for the videos only (plan §11 change 4); the record is RX1
+PX1v,20,V,P,X1,0,"TPPC v3, predictive activation",0,done,0,PX1v,2026-12-19T21:20:59,2026-12-19T21:23:21,True,ok,recording rerun for the videos only (plan §11 change 4); the record is PX1

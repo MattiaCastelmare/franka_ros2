@@ -273,6 +273,9 @@ Labels: Runtime n = 3 paired seeds, plus Derived for the mechanism.
 
 ### 7.3 Videos (synchronised, 1x sim time, rendered after the headless runs)
 
+> **Video retention (2026-12-20, C-130).** Kept: `onpath_5arms`, `combined_5arms`. The other videos named here were deleted; reasons and
+> regeneration: [`TPPC_CLEANUP_SECOND_PASS.md`](../TPPC_CLEANUP_SECOND_PASS.md).
+
 `videos/{onpath,moving,multi,combined}_5arms_sync_1x.mp4`: 3×2 grid A | B | C / Dh | Ds | legend, seed 0,
 900 frames = 30.0 s from each run's episode start.
 - Anchors come from the (wall, sim) clock pairs. In the combined scenario, they agree with the moving ball's visual

@@ -1,0 +1,120 @@
+{
+ "cell": {
+  "scenario": "pentagon_on_path",
+  "condition": "full",
+  "seed": 0,
+  "perception": "true"
+ },
+ "scenario_key": "S1",
+ "config": "E3",
+ "config_desc": {
+  "removed": [
+   "slew",
+   "link_speed_cap",
+   "velocity_envelope"
+  ],
+  "hocbf": "soft (REF slack weights)"
+ },
+ "extra_args": {
+  "phase_governor": "false",
+  "governor_feedforward": "original",
+  "zone_task_fade_enabled": "false",
+  "state_governor_diag": "false",
+  "stage5_set": "cbf_timing_diag=true;compute_opts=all;cbf_tangential_gain=0.0;tppc_enabled=true;publish_task_preview=true",
+  "episode_start": "legacy",
+  "state_governor": "false"
+ },
+ "sets": {
+  "lateral_evasion": "false",
+  "livelock_escape": "false",
+  "outrun_evasion": "false",
+  "enable_go_around": "false"
+ },
+ "filter_params": "hocbf_geometric_term=measured;retreat_cap_enabled=false;minimal_campaign_qp_slew=false;link_speed_rows_enabled=false;minimal_campaign_firmware_envelope=false;hard_campaign_diag_csv=/home/user/minimal_arch_20261218/cells/P07_S1_s0_E3/campaign_diag.csv",
+ "duration_s": 30.0,
+ "scene": "diag",
+ "wall_s": 128.13003182411194,
+ "timed_out": false,
+ "returncode": 0,
+ "rtf_control": [
+  {
+   "rtf_target": 0.3,
+   "set_after_wall_s": 1.6213750839233398
+  }
+ ],
+ "live_params": {
+  "nodes": {
+   "filter": [
+    "/cbf_safety_filter"
+   ]
+  },
+  "retreat_cap_enabled": "Boolean value is: False",
+  "link_speed_rows_enabled": "Boolean value is: False",
+  "state_governor_enabled": "Boolean value is: False",
+  "error": "TimeoutExpired(['ros2', 'param', 'get', '/cbf_safety_filter', 'tppc_enabled'], 30)"
+ },
+ "ok": true,
+ "error": null,
+ "closed_loop": {
+  "qp_rate_target_hz": 100.0,
+  "qp_rate_hz": 99.36687770743085,
+  "qp_rate_err": -0.006331222925691549,
+  "qp_rate_ok": true,
+  "rtf": 0.29792815364308384,
+  "rtf_p10": 0.29985980882019764,
+  "reflex_verdict": "PASS",
+  "reflex_trips": 0,
+  "rate_clips": 158,
+  "controller_active_at_start": true,
+  "reflex_trips_whole_run": 0,
+  "min_h": 0.017061643229776616,
+  "min_gap": 0.11706164322977662,
+  "neg_duration_s": 0.0,
+  "contact": false,
+  "min_h_cp": "fr3_link8#2",
+  "t_min_h": 6.163,
+  "rows_latency_ms_p50": 36.000000000001364,
+  "rows_latency_ms_p95": 53.000000000000824,
+  "rows_rate_hz": 56.71442852382538,
+  "jerk_p50": 10.346372993019358,
+  "jerk_p99": 175.73667534755742,
+  "jerk_max": 1557.1425154891108,
+  "qp_dt_s": 0.009000000000000341,
+  "slack_max_any": 16.673051485755373,
+  "fault_ticks": 0,
+  "status_ticks": 2982,
+  "n_rows_max": 32,
+  "fallback_levels": {
+   "full": 3000,
+   "box-only": 0,
+   "brake": 0
+  },
+  "slew_conflict": {
+   "ticks": 0,
+   "joint_ticks": 0
+  },
+  "livelock_escapes": 0,
+  "slack_max": {
+   "obs": 16.673,
+   "sc": 0.013,
+   "qlim": 0.022,
+   "sing": 0.036,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "n_lines": 525,
+   "ssb_rows_max": 0.0,
+   "ssb_gap_min": null
+  },
+  "capage_ms_p50": 36.0,
+  "capage_ms_p95": 53.0
+ },
+ "exp_id": "P07",
+ "cell_dir_host": "/home/mattia/franka_baseline_evidence/cbf_reactivity/minimal_arch_20261218/cells/P07_S1_s0_E3",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "c9490f48ab77d6b1",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "ef48efb04b2ea58d",
+  "fr3_control.yaml": "7fd2409855f19c2e"
+ }
+}

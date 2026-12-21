@@ -1,0 +1,31 @@
+{
+ "created": "2026-12-18T23:30:42",
+ "n_experiments": 14,
+ "counts": {
+  "pending": 0,
+  "running": 0,
+  "done": 14,
+  "failed": 0
+ },
+ "next_experiment": null,
+ "last_written": "2026-12-19T00:18:10",
+ "resume_command": "cd /home/mattia/Git/franka_ros2/docs/framework_study/campaigns/tppc_unified_20261218/scripts && nohup python3 -I campaign_runner.py run >> ../logs/runner.out 2>&1 &",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "6f60efc9fedc9017",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "564fbaa18b90c683",
+  "tppc.py": "8b8f63abb3d8c227",
+  "tppc_qp.py": "623e953f211a9475",
+  "fr3_control.yaml": "1784e2855e17c3e9"
+ },
+ "runner_pid": null,
+ "runner_started": "2026-12-19T00:15:17",
+ "current": null,
+ "last_completed": "V202",
+ "last_completed_at": "2026-12-19T00:18:10",
+ "gate_stop": "2026-12-19T00:14:58",
+ "status": "complete",
+ "completed_at": "2026-12-19",
+ "next": "wait for the user decision (report \u00a710)",
+ "checkpoint": "C-125"
+}

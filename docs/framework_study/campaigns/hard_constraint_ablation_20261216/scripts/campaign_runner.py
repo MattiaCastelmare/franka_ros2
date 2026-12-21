@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Hard-constraint ablation campaign runner (2026-12-16, SIMULATION ONLY). Runs on the HOST.
+
+Resumable: the state is EXPERIMENT_MATRIX.csv (one row per experiment, with its status) and CHECKPOINT.json. A
+'done' experiment is never re-simulated. An experiment left 'running' by an interrupted runner is re-run under an
+attempt suffix (its partial cell is kept, never reused).
+
+  python3 -I campaign_runner.py init              # create the matrix (phases A-D, 132 experiments) if absent
+  python3 -I campaign_runner.py run [--until P]   # run pending experiments in order (phase <= P), checkpoint each
+  python3 -I campaign_runner.py metrics [--all]   # (re)compute metrics of done experiments, rebuild RESULTS.csv
+  python3 -I campaign_runner.py add-validation CFG [CFG...]   # append phase E (seeds 1, 2, all scenarios)
+  python3 -I campaign_runner.py status
+
+Stop cleanly after the current experiment: create the file STOP in the campaign directory.
+Each cell: hc_cell.py in the container (unchanged R10 harness), then hc_metrics.py in the container, then the cell
+directory and its Gazebo state log are copied to the evidence directory on the host.
+"""
+import csv, datetime, hashlib, itertools, json, os, subprocess, sys, time
+
+DOC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EV = os.path.expanduser('~/franka_baseline_evidence/cbf_reactivity/hard_ablation_20261216')
+CR = '/home/user/hard_ablation_20261216'               # container root
+CT = 'franka_ros2'
+MATRIX = os.path.join(DOC, 'EXPERIMENT_MATRIX.csv')
+RESULTS = os.path.join(DOC, 'RESULTS.csv')
+CKPT = os.path.join(DOC, 'CHECKPOINT.json')
+LOG = os.path.join(DOC, 'logs', 'runner.log')
+SCEN = ['S1', 'M1', 'M2', 'M3']
+DIGIT_NAME = {'1': 'link_speed_cap', '2': 'accel_bounds', '3': 'velocity_envelope', '4': 'position_braking',
+              '5': 'slew_rate'}
+COLS = ['exp_id', 'order', 'phase', 'config', 'scenario', 'seed', 'removed', 'n_removed', 'status', 'attempts',
+        'cell', 'started', 'finished', 'sim_ok', 'metrics_status', 'note']
+PHASE_ORDER = 'ABCDE'
+ORPHAN = 'gz_cbf_stack|r5_wrap|ign gazebo|cbf_safety_filter|parameter_bridge'
+FINGERPRINT_FILES = [
+    '/ros2_ws/install/franka_experiments/lib/python3.10/site-packages/franka_experiments/nodes/cbf_safety_filter.py',
+    '/ros2_ws/install/franka_experiments/lib/python3.10/site-packages/franka_experiments/utils/cbf_hard_limits.py',
+    '/ros2_ws/install/franka_experiments/lib/python3.10/site-packages/franka_experiments/utils/cbf_state_rows.py',
+    '/ros2_ws/install/franka_experiments/share/franka_experiments/config/fr3_control.yaml']
+
+
+def now():
+    return datetime.datetime.now().isoformat(timespec='seconds')
+
+
+def log(msg):
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)
+    line = f'{now()} {msg}'
+    print(line, flush=True)
+    with open(LOG, 'a') as f:
+        f.write(line + '\n')
+
+
+def sh(cmd, timeout=None):
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+
+
+def dex(cmd, timeout=None):
+    return subprocess.run(['docker', 'exec', CT, 'bash', '-c', cmd], capture_output=True, text=True,
+                          timeout=timeout)
+
+
+def configs():
+    """Phase A-D configurations in the campaign order."""
+    out = [('A', 'A0'), ('B', 'H0')]
+    out += [('C', f'H{d}') for d in '12345']
+    for k in (2, 3, 4, 5):
+        out += [('D', 'H' + ''.join(c)) for c in itertools.combinations('12345', k)]
+    return out
+
+
+def read_matrix():
+    with open(MATRIX) as f:
+        return list(csv.DictReader(f))
+
+
+def write_matrix(rows):
+    tmp = MATRIX + '.tmp'
+    with open(tmp, 'w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=COLS)
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, MATRIX)
+
+
+def row(order, phase, cfg, sk, seed):
+    rem = [] if cfg in ('A0', 'H0') else [DIGIT_NAME[d] for d in cfg[1:]]
+    return dict(exp_id=f'E{order:03d}', order=order, phase=phase, config=cfg, scenario=sk, seed=seed,
+                removed='+'.join(rem) or '-', n_removed=len(rem), status='pending', attempts=0, cell='',
+                started='', finished='', sim_ok='', metrics_status='', note='')
+
+
+def cmd_init():
+    if os.path.exists(MATRIX):
+        log('init: matrix exists, unchanged')
+        return
+    rows, k = [], 1
+    for ph, cfg in configs():
+        for sk in SCEN:
+            rows.append(row(k, ph, cfg, sk, 0))
+            k += 1
+    write_matrix(rows)
+    save_ckpt(dict(created=now(), n_experiments=len(rows)))
+    log(f'init: {len(rows)} experiments')
+
+
+def load_ckpt():
+    return json.load(open(CKPT)) if os.path.exists(CKPT) else {}
+
+
+def save_ckpt(upd):
+    c = load_ckpt()
+    c.update(upd)
+    rows = read_matrix() if os.path.exists(MATRIX) else []
+    c['counts'] = {s: sum(r['status'] == s for r in rows) for s in ('pending', 'running', 'done', 'failed')}
+    nxt = next((r for r in rows if r['status'] in ('pending', 'running')), None)
+    c['next_experiment'] = (None if nxt is None else
+                            {k: nxt[k] for k in ('exp_id', 'phase', 'config', 'scenario', 'seed')})
+    c['last_written'] = now()
+    c['resume_command'] = ('cd ' + os.path.dirname(os.path.abspath(__file__)) +
+                           ' && nohup python3 -I campaign_runner.py run >> ../logs/runner.out 2>&1 &')
+    tmp = CKPT + '.tmp'
+    json.dump(c, open(tmp, 'w'), indent=1)
+    os.replace(tmp, CKPT)
+
+
+def fingerprint():
+    r = dex('sha256sum ' + ' '.join(FINGERPRINT_FILES))
+    return {l.split()[1].split('/')[-1]: l.split()[0][:16] for l in r.stdout.strip().splitlines()}
+
+
+def push_scripts():
+    here = os.path.dirname(os.path.abspath(__file__))
+    dex(f'mkdir -p {CR}/scripts {CR}/cells {CR}/rec')
+    sh(f'docker cp -q {here}/. {CT}:{CR}/scripts/')
+
+
+def run_one(r):
+    aid = r['exp_id'] if int(r['attempts']) == 0 else f"{r['exp_id']}r{r['attempts']}"
+    if dex(f'pgrep -f "{ORPHAN}"').stdout.strip():
+        log(f'{aid}: other Gazebo/stack processes running in the container: runner stops, nothing killed')
+        return 'blocked', aid, None
+    rec = f'{CR}/rec/{aid}'
+    cmd = (f'cd /tmp; source /ros2_ws/install/setup.bash; export PATH={CR}/scripts/bin:$PATH; '
+           f'python3 -B {CR}/scripts/hc_cell.py {CR}/cells {aid} {r["scenario"]} {r["seed"]} {r["config"]} '
+           f'> {CR}/out_{aid}.txt 2>&1')
+    subprocess.run(['docker', 'exec', '-d', '-e', f'VIZ_REC_DIR={rec}', CT, 'bash', '-c', cmd])
+    t0 = time.time(); started = False
+    time.sleep(15)
+    while dex(f'pgrep -f "hc_cell.py {CR}/cells {aid} "').stdout.strip():
+        if not started:
+            started = dex(f"grep -q 'SIM episode START at' {CR}/cells/{aid}_*/launch.log 2>/dev/null").returncode == 0
+            if not started and time.time() - t0 > 330:
+                log(f'{aid}: watchdog, no START after 330 s, SIGINT')
+                dex(f'pkill -INT -f "launch.py.*run_dir:={CR}/cells/{aid}_"')
+        if time.time() - t0 > 1500:
+            log(f'{aid}: hard wall limit 1500 s, SIGINT')
+            dex(f'pkill -INT -f "launch.py.*run_dir:={CR}/cells/{aid}_"')
+        time.sleep(5)
+    res = dex(f'tail -1 {CR}/out_{aid}.txt').stdout.strip()
+    try:
+        res = json.loads(res)
+    except Exception:                                   # noqa: BLE001
+        res = {'raw': res[-300:]}
+    log(f'{aid}: {r["config"]} {r["scenario"]} s{r["seed"]} started={started} wall={time.time() - t0:.0f} {res}')
+    return ('started' if started else 'nostart'), aid, res
+
+
+def cell_dir(aid):
+    return dex(f'ls -d {CR}/cells/{aid}_* 2>/dev/null | tail -1').stdout.strip()
+
+
+def metrics_for(r):
+    d = cell_dir(r['cell'])
+    if not d:
+        return 'nocell'
+    m = dex(f'cd /tmp; source /ros2_ws/install/setup.bash; python3 -B {CR}/scripts/hc_metrics.py {d}', timeout=900)
+    try:
+        js = json.loads(m.stdout.strip().splitlines()[-1])
+    except Exception:                                   # noqa: BLE001
+        os.makedirs(os.path.join(DOC, 'metrics'), exist_ok=True)
+        open(os.path.join(DOC, 'metrics', f"{r['exp_id']}.err"), 'w').write(m.stdout[-4000:] + m.stderr[-8000:])
+        return 'error'
+    js.update(exp_id=r['exp_id'], config=r['config'], scenario=r['scenario'], seed=int(r['seed']),
+              phase=r['phase'], removed=r['removed'], n_removed=int(r['n_removed']))
+    os.makedirs(os.path.join(DOC, 'metrics'), exist_ok=True)
+    json.dump(js, open(os.path.join(DOC, 'metrics', f"{r['exp_id']}.json"), 'w'), indent=1)
+    err = os.path.join(DOC, 'metrics', f"{r['exp_id']}.err")
+    if os.path.exists(err):
+        os.remove(err)
+    return 'ok'
+
+
+def pull(r):
+    d = cell_dir(r['cell'])
+    if not d:
+        return
+    os.makedirs(f'{EV}/cells', exist_ok=True); os.makedirs(f'{EV}/rec', exist_ok=True)
+    sh(f'docker cp -q {CT}:{d} {EV}/cells/')
+    sh(f'docker cp -q {CT}:{CR}/rec/{r["cell"]} {EV}/rec/')
+    # manifest: the effective configuration and the run's own record, small
+    try:
+        c = json.load(open(f'{EV}/cells/{os.path.basename(d)}/cell_result.json'))
+        man = {k: c.get(k) for k in ('cell', 'scenario_key', 'config', 'config_desc', 'extra_args', 'sets',
+                                     'filter_params', 'duration_s', 'scene', 'wall_s', 'timed_out', 'returncode',
+                                     'rtf_control', 'live_params', 'ok', 'error')}
+        man['closed_loop'] = {k: v for k, v in (c.get('closed_loop') or {}).items() if k != 'pentagon'}
+        man['exp_id'], man['cell_dir_host'] = r['exp_id'], f'{EV}/cells/{os.path.basename(d)}'
+        man['build_fingerprint'] = load_ckpt().get('build_fingerprint')
+        os.makedirs(os.path.join(DOC, 'manifests'), exist_ok=True)
+        json.dump(man, open(os.path.join(DOC, 'manifests', f"{r['exp_id']}.json"), 'w'), indent=1)
+    except Exception as e:                              # noqa: BLE001
+        log(f"{r['exp_id']}: manifest failed {e!r}")
+
+
+def flat(d, pre=''):
+    out = {}
+    for k, v in d.items():
+        if isinstance(v, dict):
+            out.update(flat(v, f'{pre}{k}.'))
+        elif isinstance(v, list):
+            continue                                    # per-encounter lists stay in metrics/<id>.json
+        else:
+            out[pre + k] = v
+    return out
+
+
+def rebuild_results():
+    rows = []
+    for r in read_matrix():
+        p = os.path.join(DOC, 'metrics', f"{r['exp_id']}.json")
+        if r['status'] == 'done' and os.path.exists(p):
+            rows.append(flat(json.load(open(p))))
+    if not rows:
+        return
+    first = ['exp_id', 'phase', 'config', 'scenario', 'seed', 'removed', 'n_removed']
+    keys = first + sorted({k for x in rows for k in x} - set(first))
+    with open(RESULTS + '.tmp', 'w', newline='') as f:
+        w = csv.DictWriter(f, fieldnames=keys)
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(RESULTS + '.tmp', RESULTS)
+
+
+def cmd_run(until='D'):
+    fp = fingerprint()
+    ck = load_ckpt()
+    if ck.get('build_fingerprint') and ck['build_fingerprint'] != fp:
+        log(f'build fingerprint changed {ck["build_fingerprint"]} -> {fp}: refusing to mix builds')
+        sys.exit(2)
+    save_ckpt(dict(build_fingerprint=fp, runner_pid=os.getpid(), runner_started=now()))
+    push_scripts()
+    log(f'run: until phase {until}, fingerprint {fp}')
+    while True:
+        if os.path.exists(os.path.join(DOC, 'STOP')):
+            log('STOP file present: runner exits cleanly')
+            break
+        rows = read_matrix()
+        todo = [r for r in rows if r['status'] in ('pending', 'running')
+                and PHASE_ORDER.index(r['phase']) <= PHASE_ORDER.index(until)]
+        if not todo:
+            log('run: nothing left to run')
+            break
+        r = todo[0]
+        if r['status'] == 'running':                    # interrupted earlier: rerun under a new attempt suffix
+            r['attempts'] = str(int(r['attempts']) + 1)
+            r['note'] = (r['note'] + ' resumed-after-interrupt').strip()
+        r['status'], r['started'] = 'running', now()
+        write_matrix(rows); save_ckpt(dict(current=r['exp_id']))
+        for _ in range(3):
+            state, aid, res = run_one(r)
+            if state == 'blocked':
+                r['status'] = 'pending'; write_matrix(rows); save_ckpt(dict(current=None, blocked=now()))
+                sys.exit(3)
+            r['cell'] = aid
+            if state == 'started':
+                break
+            r['attempts'] = str(int(r['attempts']) + 1)
+            r['note'] = (r['note'] + f' {aid}:nostart').strip()
+        r['finished'] = now()
+        r['sim_ok'] = str(bool(res and res.get('ok')))
+        r['status'] = 'done' if state == 'started' else 'failed'
+        write_matrix(rows)
+        pull(r)
+        if r['status'] == 'done':
+            r['metrics_status'] = metrics_for(r)
+        write_matrix(rows)
+        rebuild_results()
+        save_ckpt(dict(current=None, last_completed=r['exp_id'], last_completed_at=now()))
+    save_ckpt(dict(current=None, runner_pid=None))
+
+
+def cmd_metrics(all_=False):
+    rows = read_matrix()
+    for r in rows:
+        if r['status'] == 'done' and (all_ or r['metrics_status'] != 'ok'):
+            r['metrics_status'] = metrics_for(r)
+            print(r['exp_id'], r['metrics_status'], flush=True)
+            write_matrix(rows)
+    rebuild_results()
+
+
+def cmd_add_validation(cfgs):
+    rows = read_matrix()
+    k = max(int(r['order']) for r in rows) + 1
+    have = {(r['config'], r['scenario'], r['seed']) for r in rows}
+    for cfg in cfgs:
+        for seed in (1, 2):
+            for sk in SCEN:
+                if (cfg, sk, str(seed)) not in have:
+                    rows.append(row(k, 'E', cfg, sk, seed)); k += 1
+    write_matrix(rows); save_ckpt({})
+    log(f'add-validation {cfgs}: matrix now {len(rows)} rows')
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    if not a or a[0] == 'status':
+        c = load_ckpt(); print(json.dumps({k: c.get(k) for k in ('counts', 'next_experiment', 'last_completed',
+                                                                 'last_completed_at', 'runner_pid')}, indent=1))
+    elif a[0] == 'init':
+        cmd_init()
+    elif a[0] == 'run':
+        cmd_run(a[a.index('--until') + 1] if '--until' in a else 'D')
+    elif a[0] == 'metrics':
+        cmd_metrics('--all' in a)
+    elif a[0] == 'add-validation':
+        cmd_add_validation(a[1:])
+    else:
+        sys.exit(__doc__)

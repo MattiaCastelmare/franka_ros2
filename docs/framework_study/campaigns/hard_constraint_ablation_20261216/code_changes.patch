@@ -1,0 +1,459 @@
+--- a/franka_experiments/franka_experiments/utils/cbf_hard_limits.py
++++ b/franka_experiments/franka_experiments/utils/cbf_hard_limits.py
+@@ -384,6 +384,88 @@
+     return lo, hi
+ 
+ 
++#: Box components the hard-constraint ablation campaign can switch (2026-12-16, simulation only).
++CAMPAIGN_BOX_TERMS = ('accel', 'velocity', 'position', 'slew')
++
++
++def declared_hard_box(
++    q: np.ndarray,
++    qdot: np.ndarray,
++    *,
++    acc_lb: np.ndarray,
++    acc_ub: np.ndarray,
++    qdot_max: np.ndarray,
++    v_margin: float,
++    q_min: np.ndarray,
++    q_max: np.ndarray,
++    q_margin: float,
++    brake_eta: float,
++    brake_acc: np.ndarray,
++    dt: float,
++    relax_dt: float | None,
++    use_accel: bool = True,
++    use_velocity: bool = True,
++    use_position: bool = True,
++) -> tuple[np.ndarray, np.ndarray]:
++    """The state box of :func:`hard_accel_box`, term by term and WITHOUT any repair.
++
++    EXPERIMENTAL (hard-constraint ablation campaign, 2026-12-16, simulation only). Called only when
++    ``hard_campaign_enabled`` or ``hard_campaign_diag_csv`` is set; the shipped path never reaches it.
++
++    Same arithmetic as :func:`hard_accel_box` with ``firmware_envelope=True``, ``velocity_box_mode=nominal``
++    (no ``cap_lookahead_s`` / ``qdot_offset``), decomposed into three independently switchable terms:
++
++    * ``use_accel``    — the static box ``acc_lb <= q̈ <= acc_ub`` (Acceleration Bounds);
++    * ``use_velocity`` — the flat cap ``v_margin·q̇_max`` AND the FR3 firmware envelope ``v_margin·env(q)``
++      (Velocity Envelope);
++    * ``use_position`` — the braking curve ``√(2·η·a_b·h)`` toward ``q_max − q_margin`` (Position Braking
++      Bounds). Its authority ``a_b = brake_acc`` is passed in and does NOT depend on ``use_accel``.
++
++    The velocity bound is ``v_ub = min`` over the enabled velocity-type terms (``+inf`` if none), and the
++    one-step / approach-horizon rule is :func:`hard_accel_box`'s. Differences from it, on purpose:
++
++    * no feasibility guard (``ub ← max(ub, lb)``) and no ``clip_to_limits``: an empty box (``lb > ub``) is
++      returned as such, so the caller can report mathematical infeasibility instead of hiding it;
++    * a disabled term contributes ``±inf``.
++
++    With all three terms on, wherever ``hard_accel_box`` applied no repair the two boxes are identical
++    (pinned by ``test/test_hard_campaign_box.py``).
++    """
++    n = np.asarray(qdot).shape[0]
++    inf = np.full(n, np.inf)
++    v_ub, v_lb = inf.copy(), -inf
++    if use_velocity:
++        v_cap = v_margin * qdot_max
++        env_up, env_lo = fr3_velocity_envelope(q, margin=v_margin)
++        v_ub = np.minimum(v_ub, np.minimum(v_cap, env_up))
++        v_lb = np.maximum(v_lb, np.maximum(-v_cap, env_lo))
++    if use_position:
++        h_up = np.maximum(q_max - q_margin - q, 0.0)
++        h_lo = np.maximum(q - q_margin - q_min, 0.0)
++        a_auth = brake_eta * np.asarray(brake_acc, dtype=float)
++        v_ub = np.minimum(v_ub, np.sqrt(2.0 * a_auth * h_up))
++        v_lb = np.maximum(v_lb, -np.sqrt(2.0 * a_auth * h_lo))
++    rdt = dt if relax_dt is None else float(relax_dt)
++    dt_ub = np.where(v_ub >= qdot, rdt, dt)
++    dt_lb = np.where(v_lb <= qdot, rdt, dt)
++    with np.errstate(invalid='ignore'):
++        ub = (v_ub - qdot) / dt_ub        # +inf where no velocity-type term
++        lb = (v_lb - qdot) / dt_lb        # -inf where no velocity-type term
++    if use_accel:
++        ub = np.minimum(acc_ub, ub)
++        lb = np.maximum(acc_lb, lb)
++    return lb, ub
++
++
++def strict_slew_intersection(lb, ub, qddot_prev, delta):
++    """``[lb, ub] ∩ [q̈_prev − δ, q̈_prev + δ]`` with NO yield: a disjoint pair stays empty (lo > hi).
++
++    EXPERIMENTAL (hard-constraint ablation campaign). Contrast :func:`apply_slew_limit`, whose
++    ``yield_to_state_box`` returns the state box verbatim where the two are disjoint.
++    """
++    return np.maximum(lb, qddot_prev - delta), np.minimum(ub, qddot_prev + delta)
++
++
+ # TODO[LEGACY]: used only by test/test_cbf_hard_constraints.py; workspace rows reverted in 4d4d450 | confidence: medium | superseded-by: none | flagged: 2026-09-01
+ def workspace_face_rows(
+     p: np.ndarray,        # (3,) constrained point, world/base frame
+--- a/franka_experiments/franka_experiments/nodes/cbf_safety_filter.py
++++ b/franka_experiments/franka_experiments/nodes/cbf_safety_filter.py
+@@ -59,8 +59,11 @@
+ from franka_experiments.utils.cbf_hard_limits import (
+     FR3_VEL_Q_REF_LOWER,
+     FR3_VEL_Q_REF_UPPER,
++    CAMPAIGN_BOX_TERMS,
+     apply_slew_limit,
++    declared_hard_box,
+     position_velocity_accel_box,
++    strict_slew_intersection,
+ )
+ from franka_experiments.utils.cbf_diagnostics import (
+     FAMILIES,
+@@ -705,6 +708,7 @@
+             self.get_logger().warn(
+                 f'EXPERIMENT tppc v1: soft circulation row, rho={P.tppc_row_rho:g}, '
+                 f'slack_tol={P.tppc_row_slack_tol:g}, normal guard on')
++        self._hard_campaign_init(P)
+         self._status_msg = Float64MultiArray()
+         # The eleven historical fields, then the rest of the schema at "not
+         # measured". _publish_status builds the row POSITIONALLY, and this is
+@@ -1878,6 +1882,11 @@
+                 yield_to_state_box=P.slew_yields_to_state_box)
+         else:
+             self._diag_slew_conflict[:] = False
++        # Hard-constraint ablation campaign (EXPERIMENTAL, default off): diagnostics, and with
++        # hard_campaign_enabled the QP box becomes the declared, unrepaired one. _state_lb/_state_ub (the
++        # fallback's box) were snapshotted above from the shipped box and are not touched.
++        if self._hc_on or self._hc_diag:
++            self._hard_campaign_box(js, qdot, delta_eff, relax)
+         if float(np.max(self._diag_vel_ratio)) > P.diag_vel_ratio_thr:
+             self.get_logger().info(
+                 f'VELHI t={now:.3f} n_c={n_c} '
+@@ -1949,6 +1958,107 @@
+                              qdot=qdot, con=con)
+         self._report(now, con, h_qp, n_c, n_active, qdot, qddot_safe,
+                      qddot_nom, slack, solve_ms, res)
++        if self._hc_diag:
++            self._hard_campaign_row(now, level, n_c, con, qddot_nom, qddot_safe)
++
++    # ── Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16) ──
++    # docs/framework_study/campaigns/hard_constraint_ablation_20261216/CAMPAIGN_PLAN.md. Every default is
++    # the shipped behaviour: with hard_campaign_enabled false and hard_campaign_diag_csv '' none of the
++    # three methods below changes a number the node computes.
++
++    #: Family token -> decision-vector slack column (cbf_state_rows.G_*).
++    HC_FAMILIES = {'obs': G_OBS, 'sc': G_SC, 'qlim': G_QLIM, 'sing': G_SING, 'spd': G_SPD}
++    #: Per-tick CSV columns (hard_campaign_diag_csv). status: OSQP status_val; -100 = declared box empty
++    #: (mathematical infeasibility detected before the solve, solver not called); -200 = solver exception.
++    HC_CSV_FIELDS = (
++        ('t', 'level', 'status', 'iters', 'n_c')
++        + tuple(f'n_{f}' for f in HC_FAMILIES)
++        + ('state_empty', 'slew_empty', 'ref_box_conflict', 'ref_slew_conflict', 'solve_ms')
++        + tuple(f'slack_{f}' for f in HC_FAMILIES)
++        + tuple(f'viol_{f}' for f in HC_FAMILIES)
++        + ('dq_ref_norm', 'qdd_safe_norm', 'box_lb_bind', 'box_ub_bind'))
++
++    def _hard_campaign_init(self, P) -> None:
++        def toks(s, allowed, what):
++            out = {t.strip() for t in str(s or '').split(',') if t.strip()} - {'none'}
++            bad = out - set(allowed)
++            if bad:
++                raise ValueError(f'{what}: unknown token(s) {sorted(bad)}; allowed {sorted(allowed)}')
++            return out
++        self._hc_on = bool(getattr(P, 'hard_campaign_enabled', False))
++        self._hc_hard = toks(getattr(P, 'hard_campaign_hard_families', ''), self.HC_FAMILIES,
++                             'hard_campaign_hard_families')
++        self._hc_terms = toks(getattr(P, 'hard_campaign_box_terms', ','.join(CAMPAIGN_BOX_TERMS)),
++                              CAMPAIGN_BOX_TERMS, 'hard_campaign_box_terms')
++        path = str(getattr(P, 'hard_campaign_diag_csv', 'off') or 'off')
++        self._hc_diag = path not in ('off', 'none')
++        self._hc_status, self._hc_iters = 1, 0
++        self._hc_state_empty = self._hc_slew_empty = 0
++        self._hc_ref_box_conflict = 0
++        self._hc_buf, self._hc_fh = [], None
++        if self._hc_on:
++            if (P.velocity_box_mode != 'nominal' or self._wei_mode or self._tppc_row
++                    or self._qp2 is not None or self._n_slot or P.cbf_row_normalize):
++                raise ValueError('hard_campaign_enabled needs velocity_box_mode nominal, no Wei / TPPC row, '
++                                 'cbf_slack_mode family, obstacle_slack_mode family, no row normalisation')
++            for f in self._hc_hard:          # hard = the family's slack fixed at exactly 0 (bound [0, 0])
++                self._box_ub[NV + self.HC_FAMILIES[f]] = 0.0
++            self.get_logger().warn(
++                f'EXPERIMENT hard_campaign: hard families {sorted(self._hc_hard)} (slack ub = 0), '
++                f'declared box terms {sorted(self._hc_terms)}, no box repair, no slew yield; '
++                f'fallback unchanged (brake into the shipped repaired box). slack ub = '
++                f'{[float(v) for v in self._box_ub[NV:]]}')
++        if self._hc_diag:
++            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
++            self._hc_fh = open(path, 'w', buffering=1 << 16)
++            self._hc_fh.write(','.join(self.HC_CSV_FIELDS) + '\n')
++            self.get_logger().info(f'hard_campaign diag csv: {path}')
++
++    def _hard_campaign_box(self, js, qdot, delta_eff, relax) -> None:
++        """STEP 4 addendum. Diagnostics always (when on); the QP box only with hard_campaign_enabled."""
++        P = self.P
++        kw = dict(acc_lb=self._lb, acc_ub=self._ub, qdot_max=self._qdot_max,
++                  v_margin=P.velocity_box_margin, q_min=self._q_min, q_max=self._q_max,
++                  q_margin=P.position_margin_rad, brake_eta=P.position_brake_eta,
++                  brake_acc=self._brake_acc, dt=self._dt_qp, relax_dt=relax)
++        # The shipped box's own conflicts (all terms, before its guard / clip): what REF silently repairs.
++        lb_all, ub_all = declared_hard_box(js.q, qdot, **kw)
++        self._hc_ref_box_conflict = int(np.count_nonzero(lb_all > ub_all + 1e-9))
++        if not self._hc_on:
++            return
++        t = self._hc_terms
++        lb, ub = declared_hard_box(js.q, qdot, use_accel='accel' in t, use_velocity='velocity' in t,
++                                   use_position='position' in t, **kw)
++        snap = lambda lo, hi: np.where((lo > hi) & (lo <= hi + 1e-9), lo, hi)   # round-off only  # noqa: E731
++        ub = snap(lb, ub)
++        self._hc_state_empty = int(np.count_nonzero(lb > ub))
++        if 'slew' in t:
++            lb, ub = strict_slew_intersection(lb, ub, self._qddot_prev, delta_eff)
++            ub = snap(lb, ub)
++        self._hc_slew_empty = int(np.count_nonzero(lb > ub)) - self._hc_state_empty
++        self._box_lb[:NV] = lb
++        self._box_ub[:NV] = ub
++
++    def _hard_campaign_row(self, now, level, n_c, con, qddot_nom, qddot_safe) -> None:
++        if self._hc_fh is None:
++            return
++        slack = getattr(self, '_diag_slack', None)
++        groups = con.group[:n_c] if (con is not None and n_c) else np.zeros(0, dtype=int)
++        lb, ub = self._box_lb[:NV], self._box_ub[:NV]
++        row = [now, level, self._hc_status, self._hc_iters, n_c]
++        row += [int(np.count_nonzero(groups == g)) for g in self.HC_FAMILIES.values()]
++        row += [self._hc_state_empty, self._hc_slew_empty, self._hc_ref_box_conflict,
++                int(np.count_nonzero(self._diag_slew_conflict)), self._diag_solve_ms]
++        row += [float(slack[g]) if slack is not None else float('nan') for g in self.HC_FAMILIES.values()]
++        row += [float(self._diag_viol_raw[g]) for g in self.HC_FAMILIES.values()]
++        row += [float(np.linalg.norm(qddot_safe - qddot_nom)), float(np.linalg.norm(qddot_safe)),
++                int(np.count_nonzero(np.isfinite(lb) & (qddot_safe <= lb + 1e-6))),
++                int(np.count_nonzero(np.isfinite(ub) & (qddot_safe >= ub - 1e-6)))]
++        self._hc_buf.append(','.join(f'{v:.6g}' if isinstance(v, float) else str(v) for v in row))
++        if len(self._hc_buf) >= 50:
++            self._hc_fh.write('\n'.join(self._hc_buf) + '\n')
++            self._hc_fh.flush()
++            self._hc_buf.clear()
+ 
+     # ── QP tick helpers ──────────────────────────────────────────────────
+ 
+@@ -2205,7 +2315,13 @@
+         self._diag_slack[:] = 0.0
+         res, x, why = None, None, ''
+         t0 = time.perf_counter()
++        hc_solved = False
+         try:
++            # Hard-constraint campaign (EXPERIMENTAL): an empty declared box is a mathematical infeasibility,
++            # reported as such (status -100) without calling the solver; the fallback below answers it.
++            if getattr(self, '_hc_on', False) and np.any(self._box_lb[:NV] > self._box_ub[:NV]):
++                self._hc_status, self._hc_iters = -100, 0
++                raise _HardBoxEmpty('declared hard box empty (mathematical infeasibility)')
+             if n_rows != self._prev_nc or self._osqp_prob is None:
+                 self._prev_nc = n_rows
+                 self._osqp_prob = osqp.OSQP()
+@@ -2226,6 +2342,8 @@
+                 self._osqp_prob.update(q=self._qvec, l=l, u=u)
+ 
+             res = self._osqp_prob.solve()
++            self._hc_status, self._hc_iters = int(res.info.status_val), int(res.info.iter)
++            hc_solved = True      # (accept_iterate raises TypeError on an infeasible x of None: keep the status)
+             x = accept_iterate(
+                 res.x, res.info.status_val, self._box_lb, self._box_ub, NV,
+                 solved=osqp.constant('OSQP_SOLVED'),
+@@ -2235,6 +2353,8 @@
+                 why = str(res.info.status)
+         except Exception as exc:                       # noqa: BLE001 — see docstring
+             why = f'{type(exc).__name__}: {exc}'
++            if not isinstance(exc, _HardBoxEmpty) and not hc_solved:
++                self._hc_status, self._hc_iters = -200, 0
+         solve_ms = (time.perf_counter() - t0) * 1e3
+ 
+         # ── On failure: BRAKE. Never the nominal (see the docstring) ────
+@@ -3043,6 +3163,10 @@
+                      f'{list(EXECUTOR_MODES)}')
+ 
+ 
++class _HardBoxEmpty(Exception):
++    """Hard-constraint campaign: the declared box is empty, so the QP is infeasible before any row."""
++
++
+ def main(args=None):
+     rclpy.init(args=args)
+     node = CBFSafetyFilter()
+--- a/franka_experiments/franka_experiments/utils/config.py
++++ b/franka_experiments/franka_experiments/utils/config.py
+@@ -817,6 +817,12 @@
+     'slew_dt_ratio_max': ('float', dict(minimum=1.0, maximum=100.0)),
+     'diag_vel_ratio_thr': ('float', dict(minimum=0.0)),
+     'osqp_max_iter': ('int', dict(positive=True)),
++    # Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16; defaults = shipped).
++    # Parsed and validated by cbf_safety_filter (tokens: obs/sc/qlim/sing/spd; accel/velocity/position/slew).
++    'hard_campaign_enabled': ('bool', dict()),
++    'hard_campaign_hard_families': ('str', dict()),
++    'hard_campaign_box_terms': ('str', dict()),
++    'hard_campaign_diag_csv': ('str', dict()),
+     'qp_row_block': ('int', dict(minimum=1, maximum=256)),
+     'qp_thread_fifo_prio': ('int', dict(minimum=0, maximum=99)),
+     # R1: which rclpy executor cbf_safety_filter.main() spins the node with.
+--- a/franka_experiments/config/fr3_control.yaml
++++ b/franka_experiments/config/fr3_control.yaml
+@@ -2759,6 +2759,22 @@
+   # this problem size 20k iterations still complete in < 1.5 ms.
+   osqp_max_iter: 20000
+ 
++  # ── Hard-constraint ablation campaign (EXPERIMENTAL, simulation only, 2026-12-16; all off) ──
++  # docs/framework_study/campaigns/hard_constraint_ablation_20261216/CAMPAIGN_PLAN.md. With the defaults
++  # below nothing changes. hard_campaign_enabled: true makes STEP 4/5 use the DECLARED box
++  # (utils/cbf_hard_limits.declared_hard_box: only the terms listed in hard_campaign_box_terms, no
++  # feasibility guard, no clip_to_limits, no slew yield) and fixes the slack of every family in
++  # hard_campaign_hard_families to exactly 0 (upper bound 0). An empty declared box is reported as
++  # mathematical infeasibility and answered by the UNCHANGED fallback (brake into the shipped repaired box).
++  #   hard_campaign_hard_families: comma list of obs, sc, qlim, sing, spd ('none' = all soft)
++  #   hard_campaign_box_terms: comma list of accel, velocity, position, slew ('none' = no box at all)
++  #   hard_campaign_diag_csv: path of a per-QP-tick diagnostic CSV ('off' = off); diagnostics only, works
++  #     with hard_campaign_enabled false too (then it also counts the shipped box's silent repairs).
++  hard_campaign_enabled: false
++  hard_campaign_hard_families: 'none'
++  hard_campaign_box_terms: 'accel,velocity,position,slew'
++  hard_campaign_diag_csv: 'off'
++
+   # [rows] quantisation of the QP's row count. OSQP's sparsity pattern depends
+   # on n_c, so every change forces a fresh osqp.OSQP() + factorization — and
+   # n_c changes almost every rebuild as control points and rows engage
+--- a/franka_experiments/test/test_hard_campaign_box.py
++++ b/franka_experiments/test/test_hard_campaign_box.py
+@@ -0,0 +1,140 @@
++"""Hard-constraint ablation campaign (EXPERIMENTAL, 2026-12-16): the declared box and the hard-slack solve.
++
++Pins that
++* with every term on, the declared (unrepaired) box equals the shipped hard_accel_box wherever the shipped
++  box applied no repair;
++* each term is removed in isolation (velocity envelope / position braking / acceleration box), and removing
++  the acceleration box does not change the braking authority of the position curve;
++* an empty box is reported, not repaired; the strict slew intersection does not yield;
++* the production _solve: an empty declared box -> status -100 and the UNCHANGED brake fallback; a hard
++  family slack (bound [0, 0]) turns a slack-feasible QP into a primal-infeasible one, reported by OSQP.
++"""
++from types import SimpleNamespace as NS
++
++import numpy as np
++import osqp
++import pytest
++
++from franka_experiments.nodes.cbf_safety_filter import CBFSafetyFilter
++from franka_experiments.utils.cbf_hard_limits import (
++    declared_hard_box, fr3_velocity_envelope, hard_accel_box, strict_slew_intersection)
++from franka_experiments.utils.cbf_qp_assembly import build_qp_objective
++from franka_experiments.utils.cbf_state_rows import G_OBS, N_SLACK, NV, NX
++
++ACC = np.array([6.0, 2.585, 3.5, 4.0, 6.0, 5.5, 6.0])
++BRAKE = np.minimum(np.array([15., 7.5, 10., 12.5, 15., 20., 20.]), 10.0)   # deceleration_limit capped at 10
++BRAKE = np.minimum(BRAKE, ACC)                                             # as the node does
++QMIN = np.array([-2.7437, -1.7837, -2.9007, -3.0421, -2.8065, 0.5445, -3.0159])
++QMAX = np.array([2.7437, 1.7837, 2.9007, -0.1518, 2.8065, 4.5169, 3.0159])
++QDMAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])
++KW = dict(acc_lb=-ACC, acc_ub=ACC, qdot_max=QDMAX, v_margin=0.7, q_min=QMIN, q_max=QMAX, q_margin=0.05,
++          brake_eta=0.6, brake_acc=BRAKE, dt=0.01, relax_dt=0.10)
++
++
++def _shipped(q, v):
++    return hard_accel_box(q, v, clip_to_limits=True, firmware_envelope=True, **KW)
++
++
++def test_declared_box_equals_shipped_where_no_repair():
++    rng = np.random.default_rng(1216)
++    n_cmp = n_conf = 0
++    for _ in range(4000):
++        q = rng.uniform(QMIN, QMAX)
++        v = rng.uniform(-1, 1, 7) * QDMAX * rng.choice([0.2, 0.7, 1.0])
++        lb_s, ub_s = _shipped(q, v)
++        lb_d, ub_d = declared_hard_box(q, v, **KW)
++        ok = lb_d <= ub_d
++        n_cmp += ok.sum()
++        n_conf += (~ok).sum()
++        np.testing.assert_array_equal(lb_d[ok], lb_s[ok])
++        np.testing.assert_array_equal(ub_d[ok], ub_s[ok])
++        # where the declared box is empty, the shipped one silently repaired it to a point
++        assert np.all(lb_s[~ok] == ub_s[~ok])
++    assert n_cmp > 10000 and n_conf > 0
++
++
++def test_terms_are_removed_in_isolation():
++    q = np.array([0.0, -0.7, 0.0, -0.30, 0.0, 1.57, 0.7])          # joint 4 near its upper limit
++    v = np.array([0.3, 0.2, -0.1, 0.6, 0.0, 0.1, 0.0])
++    h_up = np.maximum(QMAX - 0.05 - q, 0.0)
++    v_pos = np.sqrt(2 * 0.6 * BRAKE * h_up)
++    env_up, _ = fr3_velocity_envelope(q, margin=0.7)
++    v_vel = np.minimum(0.7 * QDMAX, env_up)
++    for use_v, use_p, v_ub in ((True, False, v_vel), (False, True, v_pos),
++                               (True, True, np.minimum(v_vel, v_pos)), (False, False, None)):
++        for use_a in (True, False):
++            _, ub = declared_hard_box(q, v, use_accel=use_a, use_velocity=use_v, use_position=use_p, **KW)
++            if v_ub is None:
++                exp = np.full(7, np.inf)
++            else:
++                exp = (v_ub - v) / np.where(v_ub >= v, 0.10, 0.01)
++            if use_a:
++                exp = np.minimum(ACC, exp)
++            np.testing.assert_allclose(ub, exp)
++    # Removing the acceleration box does not change the braking authority: the position curve is the same
++    # with brake_acc fixed whatever acc_lb / acc_ub are.
++    kw2 = dict(KW, acc_lb=-100 * ACC, acc_ub=100 * ACC)
++    _, ub1 = declared_hard_box(q, v, use_accel=False, use_velocity=False, **KW)
++    _, ub2 = declared_hard_box(q, v, use_accel=False, use_velocity=False, **kw2)
++    np.testing.assert_array_equal(ub1, ub2)
++
++
++def test_empty_box_is_reported_not_repaired():
++    q = np.array([0.0, -0.7, 0.0, -2.35, 0.0, 1.57, 0.7])
++    v = np.zeros(7); v[1] = 0.7 * 2.62 + 0.2                          # 0.2 rad/s over the cap
++    lb, ub = declared_hard_box(q, v, **KW)
++    assert lb[1] == -ACC[1] and ub[1] == pytest.approx(-0.2 / 0.01) and lb[1] > ub[1]
++    lb_s, ub_s = _shipped(q, v)
++    assert lb_s[1] == ub_s[1] == -ACC[1]                             # the shipped guard pins it instead
++    # no velocity / position term: no empty box from that conflict
++    lb, ub = declared_hard_box(q, v, use_velocity=False, use_position=False, **KW)
++    assert np.all(lb <= ub)
++
++
++def test_strict_slew_does_not_yield():
++    lo, hi = strict_slew_intersection(np.full(7, 3.0), np.full(7, 4.0), np.zeros(7), 0.5)
++    assert np.all(lo > hi)
++    lo, hi = strict_slew_intersection(np.full(7, -1.0), np.full(7, 4.0), np.zeros(7), 0.5)
++    np.testing.assert_array_equal(lo, -0.5); np.testing.assert_array_equal(hi, 0.5)
++
++
++def _node(box_lb, box_ub, slack_ub, hc_on=True):
++    Pm, q = build_qp_objective(NV, N_SLACK, {g: 1e3 for g in range(N_SLACK)})
++    return NS(P=NS(qp_row_block=1, osqp_max_iter=20000, accept_inaccurate_qp=True, k_brake=3.),
++              _P_csc=Pm, _qvec=q.copy(),
++              _box_lb=np.r_[box_lb, np.zeros(N_SLACK)], _box_ub=np.r_[box_ub, slack_ub],
++              _state_lb=-ACC.copy(), _state_ub=ACC.copy(),
++              _prev_nc=-1, _osqp_prob=None, _diag_slack=np.zeros(N_SLACK),
++              _qp_fail_count=0, _fallback_count=[0, 0, 0], _hc_on=hc_on, _hc_status=1, _hc_iters=0,
++              get_logger=lambda: NS(error=lambda *a, **k: None))
++
++
++def test_solve_empty_declared_box_brakes_with_status():
++    lb, ub = -ACC.copy(), ACC.copy(); lb[1], ub[1] = 1.0, -1.0
++    node = _node(lb, ub, np.full(N_SLACK, 1e6))
++    v = np.array([1., -1., .5, -.5, .2, -.2, .1])
++    cmd, _, _, _, level = CBFSafetyFilter._solve(node, None, None, 0, v)
++    assert node._hc_status == -100 and level == 2
++    np.testing.assert_allclose(cmd, np.clip(-3. * v, -ACC, ACC))     # the unchanged fallback, shipped box
++    # without the campaign flag the same box goes to OSQP (which refuses it): not -100
++    node = _node(lb, ub, np.full(N_SLACK, 1e6), hc_on=False)
++    CBFSafetyFilter._solve(node, None, None, 0, v)
++    assert node._hc_status == -200
++
++
++def test_hard_family_slack_makes_conflict_primal_infeasible():
++    G = np.zeros((1, NX)); G[0, 0] = -1.0; G[0, NV + G_OBS] = -1.0
++    h = np.array([-5.0])                                             # q̈_0 + s_obs >= 5, box q̈_0 <= 6
++    box_ub = ACC.copy(); box_ub[0] = 4.0
++    soft = _node(-ACC, box_ub, np.full(N_SLACK, 1e6))
++    cmd, slack, _, _, level = CBFSafetyFilter._solve(soft, G, h, 1, np.zeros(7))
++    assert level == 0 and soft._hc_status == osqp.constant('OSQP_SOLVED') and slack == pytest.approx(1.0, abs=5e-2)
++    s_ub = np.full(N_SLACK, 1e6); s_ub[G_OBS] = 0.0
++    hard = _node(-ACC, box_ub, s_ub)
++    cmd, slack, _, _, level = CBFSafetyFilter._solve(hard, G, h, 1, np.zeros(7))
++    assert level == 2 and hard._hc_status == osqp.constant('OSQP_PRIMAL_INFEASIBLE')
++    # feasible hard case: the row is satisfied exactly with zero slack
++    box_ub[0] = 6.0
++    hard = _node(-ACC, box_ub, s_ub)
++    cmd, slack, _, _, level = CBFSafetyFilter._solve(hard, G, h, 1, np.zeros(7))
++    assert level == 0 and cmd[0] >= 5.0 - 2e-3 and slack <= 1e-3

@@ -1,0 +1,62 @@
+| # | container path `/home/user/…` | size GB | files | byte-identical on host | unique → copy to host first | host equivalent (largest share) | action |
+|---|---|---|---|---|---|---|---|
+| C01 | `sg_20261124` | 15.13 | 14313 | 15.13 GB (14313/14313) | 0.000 GB (0 files) | container_preserve 15.01G | DELETE after residual copy |
+| C02 | `hard_ablation_20261216` | 15.04 | 11463 | 13.96 GB (11033/11463) | 1.081 GB (430 files) | cbf_reactivity/hard_ablation_20261216 13.96G | DELETE after residual copy |
+| C03 | `wei_20261201` | 6.74 | 3463 | 6.74 GB (3463/3463) | 0.000 GB (0 files) | cbf_reactivity/wei_circulation_20261201 6.74G | DELETE after residual copy |
+| C04 | `r9_deformed_20261214` | 5.86 | 5101 | 5.62 GB (4483/5101) | 0.247 GB (618 files) | cbf_reactivity/r9_deformed_path_20261214 5.61G | DELETE after residual copy |
+| C05 | `zf_20261124` | 4.45 | 2643 | 4.45 GB (2643/2643) | 0.000 GB (0 files) | container_preserve 4.45G | DELETE after residual copy |
+| C06 | `o1_20261201` | 3.56 | 1459 | 3.45 GB (1414/1459) | 0.117 GB (45 files) | cbf_reactivity/o1_executor_20261201 3.45G | DELETE after residual copy |
+| C07 | `s5_20261125` | 3.10 | 3457 | 3.10 GB (3457/3457) | 0.000 GB (0 files) | cbf_reactivity/sg_stage5_20261125 3.09G | DELETE after residual copy |
+| C08 | `abc_20261123` | 2.78 | 1753 | 2.78 GB (1753/1753) | 0.000 GB (0 files) | container_preserve 2.78G | DELETE after residual copy |
+| C09 | `tppc_final_20261219` | 2.19 | 1728 | 2.17 GB (1465/1728) | 0.021 GB (263 files) | cbf_reactivity/tppc_final_20261219 1.73G | KEEP (final campaign workspace) |
+| C10 | `s5x_20261126` | 2.10 | 5240 | 2.10 GB (5240/5240) | 0.000 GB (0 files) | cbf_reactivity/sg_stage5x_20261126 2.09G | DELETE after residual copy |
+| C11 | `r5_20261202` | 1.75 | 1011 | 1.73 GB (979/1011) | 0.015 GB (32 files) | cbf_reactivity/r5_e123_20261202 1.73G | DELETE after residual copy |
+| C12 | `tppc_unified_20261218` | 1.75 | 1596 | 1.74 GB (1449/1596) | 0.013 GB (147 files) | cbf_reactivity/tppc_unified_20261218 1.52G | KEEP (final campaign reuses its 4 cells: B01, B02, V301, V302r1) |
+| C13 | `opt_diag_20261201` | 1.64 | 701 | 1.64 GB (701/701) | 0.000 GB (0 files) | cbf_reactivity/opt_diag_20261201 1.64G | DELETE after residual copy |
+| C14 | `e3_20261116` | 1.58 | 983 | 1.58 GB (983/983) | 0.000 GB (0 files) | refactor_r1_e3/runs 1.58G | DELETE after residual copy |
+| C15 | `r10_hocbf_20261215` | 1.34 | 1214 | 1.20 GB (1047/1214) | 0.138 GB (167 files) | cbf_reactivity/r10_hocbf_terms_20261215 1.11G | DELETE after residual copy |
+| C16 | `viz_abc_20261123` | 1.31 | 465 | 1.31 GB (465/465) | 0.000 GB (0 files) | container_preserve 1.31G | DELETE after residual copy |
+| C17 | `minimal_arch_20261218` | 1.26 | 1161 | 1.26 GB (1126/1161) | 0.005 GB (35 files) | cbf_reactivity/minimal_arch_20261218 1.08G | DELETE after residual copy |
+| C18 | `viz_20261123` | 1.07 | 165 | 1.07 GB (165/165) | 0.000 GB (0 files) | container_preserve 1.07G | DELETE after residual copy |
+| C19 | `tppc_on_off_20261218` | 1.03 | 813 | 1.02 GB (774/813) | 0.001 GB (39 files) | cbf_reactivity/tppc_on_off_20261218 0.85G | DELETE after residual copy |
+| C20 | `viz_sg_20261124` | 0.87 | 455 | 0.87 GB (455/455) | 0.000 GB (0 files) | container_preserve 0.87G | DELETE after residual copy |
+| C21 | `e0_20261202` | 0.83 | 313 | 0.83 GB (313/313) | 0.000 GB (0 files) | cbf_reactivity/r5_e0_decomposition_20261202 0.83G | DELETE after residual copy |
+| C22 | `viz_abc_20261123_v1_farcam` | 0.79 | 252 | 0.79 GB (252/252) | 0.000 GB (0 files) | container_preserve 0.79G | DELETE after residual copy |
+| C23 | `r2gz_20261120` | 0.79 | 467 | 0.79 GB (467/467) | 0.000 GB (0 files) | refactor_r2/05_gz_static 0.75G | DELETE after residual copy |
+| C24 | `viz_abc_20261123_v3_unequal_windows` | 0.79 | 268 | 0.79 GB (268/268) | 0.000 GB (0 files) | container_preserve 0.79G | DELETE after residual copy |
+| C25 | `viz_zf_20261124` | 0.75 | 303 | 0.75 GB (303/303) | 0.000 GB (0 files) | container_preserve 0.75G | DELETE after residual copy |
+| C26 | `viz_p24piece_20261201` | 0.73 | 241 | 0.73 GB (241/241) | 0.000 GB (0 files) | cbf_reactivity/viz_p24piece_20261201 0.73G | DELETE after residual copy |
+| C27 | `cmd3_20261123` | 0.66 | 346 | 0.66 GB (346/346) | 0.000 GB (0 files) | cbf_reactivity/cmd3_governor_20261123 0.66G | DELETE after residual copy |
+| C28 | `viz_sgonoff_20261125` | 0.66 | 211 | 0.66 GB (211/211) | 0.000 GB (0 files) | container_preserve 0.66G | DELETE after residual copy |
+| C29 | `r7_ref_20261214` | 0.53 | 465 | 0.51 GB (414/465) | 0.022 GB (51 files) | cbf_reactivity/r7_reference_20261214 0.50G | DELETE after residual copy |
+| C30 | `copts_20261201` | 0.40 | 471 | 0.40 GB (470/471) | 0.000 GB (1 files) | cbf_reactivity/compute_opts_20261201 0.40G | DELETE after residual copy |
+| C31 | `link_speed_20261218` | 0.40 | 352 | 0.40 GB (328/352) | 0.000 GB (24 files) | cbf_reactivity/link_speed_20261218 0.22G | DELETE after residual copy |
+| C32 | `viz_opt_ab_20261201` | 0.29 | 163 | 0.29 GB (161/163) | 0.000 GB (2 files) | cbf_reactivity/viz_opt_ab_20261201 0.29G | DELETE after residual copy |
+| C33 | `r8_memory_20261214` | 0.27 | 270 | 0.26 GB (240/270) | 0.011 GB (30 files) | cbf_reactivity/r8_memory_20261214 0.26G | DELETE after residual copy |
+| C34 | `tppc_20261214` | 0.27 | 227 | 0.26 GB (203/227) | 0.011 GB (24 files) | cbf_reactivity/tppc_v0_3scen_20261214 0.26G | DELETE after residual copy |
+| C35 | `smoke_default_off_20261124` | 0.24 | 150 | 0.24 GB (150/150) | 0.000 GB (0 files) | container_preserve 0.24G | DELETE after residual copy |
+| C36 | `sg_pilot_20261124` | 0.21 | 401 | 0.21 GB (401/401) | 0.000 GB (0 files) | container_preserve 0.21G | DELETE after residual copy |
+| C37 | `zf_default_off_20261124` | 0.16 | 134 | 0.16 GB (134/134) | 0.000 GB (0 files) | container_preserve 0.16G | DELETE after residual copy |
+| C38 | `s6b_20261112` | 0.08 | 56 | 0.08 GB (56/56) | 0.000 GB (0 files) | baseline_f708991/06_static_obstacle 0.08G | DELETE after residual copy |
+| C39 | `viz_abc_20261123_v2_midcam` | 0.08 | 25 | 0.08 GB (25/25) | 0.000 GB (0 files) | container_preserve 0.08G | DELETE after residual copy |
+| C40 | `sgrc_20261125` | 0.06 | 55 | 0.06 GB (55/55) | 0.000 GB (0 files) | cbf_reactivity/sg_stage5_20261125 0.05G | DELETE after residual copy |
+| C41 | `m3_20261118` | 0.04 | 81 | 0.04 GB (81/81) | 0.000 GB (0 files) | refactor_r1_m3/attempt1 0.04G | DELETE after residual copy |
+| C42 | `prof_20261201` | 0.04 | 266 | 0.04 GB (266/266) | 0.000 GB (0 files) | cbf_reactivity/profiling_p24piece_20261201 0.04G | DELETE after residual copy |
+| C43 | `r2_20261120` | 0.04 | 118 | 0.04 GB (118/118) | 0.000 GB (0 files) | refactor_r2/04_perf 0.03G | DELETE after residual copy |
+| C44 | `r1_20261112` | 0.04 | 55 | 0.04 GB (55/55) | 0.000 GB (0 files) | refactor_r1_executor/03_replay 0.03G | DELETE after residual copy |
+| C45 | `(files)` | 0.03 | 28 | 0.03 GB (24/28) | 0.000 GB (4 files) | container_preserve 0.02G | DELETE after residual copy |
+| C46 | `m1_20261118` | 0.03 | 48 | 0.03 GB (48/48) | 0.000 GB (0 files) | refactor_r1_m1/runs 0.02G | DELETE after residual copy |
+| C47 | `r7_20261214` | 0.03 | 4 | 0.00 GB (0/4) | 0.025 GB (4 files) | — | DELETE after residual copy |
+| C48 | `s6a_20261112` | 0.02 | 62 | 0.02 GB (62/62) | 0.000 GB (0 files) | baseline_f708991/04_gazebo_smoke 0.02G | DELETE after residual copy |
+| C49 | `m3b_20261120` | 0.01 | 33 | 0.01 GB (33/33) | 0.000 GB (0 files) | refactor_r1_m3b/data 0.01G | DELETE after residual copy |
+| C50 | `s6b1_20261112` | 0.01 | 2 | 0.01 GB (2/2) | 0.000 GB (0 files) | baseline_f708991/07_clearance_audit 0.01G | DELETE after residual copy |
+| C51 | `qpperf_20261112` | 0.01 | 27 | 0.01 GB (27/27) | 0.000 GB (0 files) | baseline_f708991/08_qp_performance 0.01G | DELETE after residual copy |
+| C52 | `head_check_abc` | 0.01 | 280 | 0.01 GB (280/280) | 0.000 GB (0 files) | cbf_reactivity/governor_abc_20261123 0.01G | DELETE after residual copy |
+| C53 | `s6b_20261112_analysis` | 0.00 | 2 | 0.00 GB (2/2) | 0.000 GB (0 files) | baseline_f708991/06_static_obstacle 0.00G | DELETE after residual copy |
+| C54 | `s6a_20261112_analysis` | 0.00 | 4 | 0.00 GB (4/4) | 0.000 GB (0 files) | baseline_f708991/04_gazebo_smoke 0.00G | DELETE after residual copy |
+| C55 | `h2fix_20261118` | 0.00 | 3 | 0.00 GB (3/3) | 0.000 GB (0 files) | refactor_r1_e3/06_h2_fix_unit_tests 0.00G | DELETE after residual copy |
+| C56 | `h2_20261118` | 0.00 | 3 | 0.00 GB (3/3) | 0.000 GB (0 files) | refactor_r1_e3/05_h2_unit_tests 0.00G | DELETE after residual copy |
+| C57 | `s6a1_20261112_analysis` | 0.00 | 4 | 0.00 GB (4/4) | 0.000 GB (0 files) | baseline_f708991/05_offline_timing 0.00G | DELETE after residual copy |
+| C58 | `s5src` | 0.00 | 1 | 0.00 GB (1/1) | 0.000 GB (0 files) | cbf_reactivity/sg_stage5_20261125 0.00G | DELETE after residual copy |
+| C59 | `h1_20261116` | 0.00 | 1 | 0.00 GB (1/1) | 0.000 GB (0 files) | refactor_r1_e3/00_h1_build 0.00G | DELETE after residual copy |
+| | **total to delete** | **79.91** | | **78.24** | **1.67** | | |

@@ -1,0 +1,92 @@
+{
+ "cell": "AX1_X1_s0_A",
+ "episode": {
+  "w_gt_005_frac": 0.845,
+  "w_ge_05_frac": 0.765,
+  "engaged_with_gap_ge_2he_frac": 0.163,
+  "engaged_with_hnow_gt_he_frac": 0.323,
+  "h_pred_lt_hnow_frac": 0.987
+ },
+ "encounters": [
+  {
+   "t0": 3.22,
+   "t1": 7.05,
+   "t_min": 5.67,
+   "truth_min_gap": 0.1184,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": 2.46,
+   "lead_s": 3.21,
+   "w_at_t0": 1.0,
+   "w_at_min": 1.0,
+   "w_mean": 0.92,
+   "tail_s": 0.01,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 9.28,
+   "t1": 13.05,
+   "t_min": 11.67,
+   "truth_min_gap": 0.1177,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": 8.02,
+   "lead_s": 3.64,
+   "w_at_t0": 1.0,
+   "w_at_min": 1.0,
+   "w_mean": 0.92,
+   "tail_s": 0.01,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 15.23,
+   "t1": 19.06,
+   "t_min": 17.7,
+   "truth_min_gap": 0.1179,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": 14.0,
+   "lead_s": 3.7,
+   "w_at_t0": 1.0,
+   "w_at_min": 1.0,
+   "w_mean": 0.93,
+   "tail_s": 0.0,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 21.23,
+   "t1": 25.05,
+   "t_min": 23.67,
+   "truth_min_gap": 0.1187,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": 20.0,
+   "lead_s": 3.67,
+   "w_at_t0": 1.0,
+   "w_at_min": 1.0,
+   "w_mean": 0.92,
+   "tail_s": 0.01,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 27.23,
+   "t1": 29.96,
+   "t_min": 29.67,
+   "truth_min_gap": 0.1186,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": 26.02,
+   "lead_s": 3.65,
+   "w_at_t0": 1.0,
+   "w_at_min": 1.0,
+   "w_mean": 1.0,
+   "tail_s": 0.12,
+   "tail_censored": true,
+   "stopped_s": 0.05
+  }
+ ]
+}

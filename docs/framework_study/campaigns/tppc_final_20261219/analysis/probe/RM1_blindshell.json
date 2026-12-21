@@ -1,0 +1,150 @@
+{
+ "cell": "RM1_M1_s0_R",
+ "shell": 0.16,
+ "dil": 0.02,
+ "rows": [
+  {
+   "t": 25.4,
+   "truth_min_gap": 0.093,
+   "in_shell": false,
+   "hits": []
+  },
+  {
+   "t": 25.6,
+   "truth_min_gap": 0.0777,
+   "in_shell": false,
+   "hits": []
+  },
+  {
+   "t": 25.8,
+   "truth_min_gap": 0.0721,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.101,
+     "front": 0.158
+    }
+   ]
+  },
+  {
+   "t": 25.9,
+   "truth_min_gap": 0.0703,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.108,
+     "front": 0.151
+    }
+   ]
+  },
+  {
+   "t": 26.0,
+   "truth_min_gap": 0.0648,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.109,
+     "front": 0.143
+    }
+   ]
+  },
+  {
+   "t": 26.1,
+   "truth_min_gap": 0.0503,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.1,
+     "front": 0.132
+    }
+   ]
+  },
+  {
+   "t": 26.2,
+   "truth_min_gap": 0.0274,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.077,
+     "front": 0.122
+    }
+   ]
+  },
+  {
+   "t": 26.3,
+   "truth_min_gap": 0.0044,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.041,
+     "front": 0.116
+    },
+    {
+     "cp": "fr3_link6#0",
+     "lateral": 0.124,
+     "front": 0.021
+    },
+    {
+     "cp": "fr3_link6#1",
+     "lateral": 0.124,
+     "front": 0.021
+    }
+   ]
+  },
+  {
+   "t": 26.4,
+   "truth_min_gap": -0.027,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.017,
+     "front": 0.115
+    },
+    {
+     "cp": "fr3_link6#0",
+     "lateral": 0.083,
+     "front": 0.007
+    },
+    {
+     "cp": "fr3_link6#1",
+     "lateral": 0.083,
+     "front": 0.007
+    },
+    {
+     "cp": "fr3_link7#0",
+     "lateral": 0.109,
+     "front": 0.005
+    }
+   ]
+  },
+  {
+   "t": 26.47,
+   "truth_min_gap": -0.0385,
+   "in_shell": true,
+   "hits": [
+    {
+     "cp": "fr3_link5#1",
+     "lateral": 0.041,
+     "front": 0.115
+    },
+    {
+     "cp": "fr3_link6#0",
+     "lateral": 0.071,
+     "front": 0.001
+    },
+    {
+     "cp": "fr3_link6#1",
+     "lateral": 0.071,
+     "front": 0.001
+    }
+   ]
+  }
+ ]
+}

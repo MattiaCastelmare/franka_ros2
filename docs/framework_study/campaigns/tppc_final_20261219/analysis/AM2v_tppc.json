@@ -1,0 +1,125 @@
+{
+ "cell": "/home/user/tppc_final_20261219/cells/AM2v_M2_s0_A",
+ "tppc_enabled": false,
+ "shadow": true,
+ "isolation": {
+  "ticks": 3005,
+  "qp_target_max_abs_err": 0.0,
+  "applied_bias_max": 0.0,
+  "shadow_bias_max": 5.507727882124024,
+  "kkt_res_p99": 0.3564400445078348,
+  "kkt_res_max": 4.026241069908568,
+  "P_qq": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "levels": {
+   "0": 3005
+  }
+ },
+ "decomposition": {
+  "valid_ticks": 572,
+  "w_ge_05_ticks": 914,
+  "c_ratio": {
+   "n": 572,
+   "mean": 0.06113606039413174,
+   "median": 1.0980591284025367e-09,
+   "p10": -1.869589511519053,
+   "p90": 2.2148382558019564
+  },
+  "classes": {
+   "survives": 395,
+   "attenuated": 40,
+   "cancelled": 47,
+   "reversed": 90
+  },
+  "mean_on_valid": {
+   "mt_nom": -0.31602306097281313,
+   "mt_b": 0.7977771396311492,
+   "mt_ref": -0.31602306097281313,
+   "mt_dq": 0.08927265229283085,
+   "mt_safe": -0.22675040867998236,
+   "mn_nom": -1.6075603159324314,
+   "mn_b": 0.2940174739015859,
+   "mn_ref": -1.6075603159324314,
+   "mn_dq": 1.9608722246492376,
+   "mn_safe": 0.35331190871680623,
+   "ct_jd": -0.13709473206859818,
+   "cn_jd": -0.8205951863491358
+  },
+  "family_mt_on_valid": {
+   "obs": 16.666284749486174,
+   "sc": -14.705928671714087,
+   "qlim": -0.03416709502092366,
+   "sing": 4.221402492674354,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "state": -2.176870143879628,
+   "slew": -3.884498104264788
+  },
+  "family_mn_on_valid": {
+   "obs": 31.448561240363322,
+   "sc": 12.292761692578337,
+   "qlim": -0.01087035381223854,
+   "sing": -0.45618960390735663,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "state": -39.9963894765485,
+   "slew": -1.318502071336863
+  },
+  "family_vs_bias_sign": {
+   "obs": {
+    "mean_signed": 16.666284749486174,
+    "share_opposing": 0.18181818181818182
+   },
+   "sc": {
+    "mean_signed": -14.705928671714087,
+    "share_opposing": 0.06643356643356643
+   },
+   "qlim": {
+    "mean_signed": -0.03416709502092366,
+    "share_opposing": 0.03671328671328671
+   },
+   "sing": {
+    "mean_signed": 4.221402492674354,
+    "share_opposing": 0.07692307692307693
+   },
+   "cap": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "spd": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "ssb": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "state": {
+    "mean_signed": -2.176870143879628,
+    "share_opposing": 0.17307692307692307
+   },
+   "slew": {
+    "mean_signed": -3.884498104264788,
+    "share_opposing": 0.21503496503496503
+   }
+  }
+ },
+ "encounters": [],
+ "paired": [],
+ "src_share_w": {
+  "goal": 1.0,
+  "obstacle": 0.0,
+  "fast": 0.0
+ },
+ "w_active_frac": 0.468,
+ "flips_total": 0
+}

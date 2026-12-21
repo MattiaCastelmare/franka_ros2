@@ -1,0 +1,127 @@
+{
+ "cell": {
+  "scenario": "pentagon_on_path",
+  "condition": "full",
+  "seed": 0,
+  "perception": "true"
+ },
+ "scenario_key": "S1",
+ "config": "E4",
+ "config_desc": {
+  "removed": [
+   "slew",
+   "link_speed_cap",
+   "velocity_envelope",
+   "joint_limits_hocbf"
+  ],
+  "hocbf": "soft (REF slack weights)"
+ },
+ "extra_args": {
+  "phase_governor": "false",
+  "governor_feedforward": "original",
+  "zone_task_fade_enabled": "false",
+  "state_governor_diag": "false",
+  "stage5_set": "cbf_timing_diag=true;compute_opts=all;cbf_tangential_gain=0.0;tppc_enabled=true;publish_task_preview=true",
+  "episode_start": "legacy",
+  "state_governor": "false"
+ },
+ "sets": {
+  "lateral_evasion": "false",
+  "livelock_escape": "false",
+  "outrun_evasion": "false",
+  "enable_go_around": "false"
+ },
+ "filter_params": "hocbf_geometric_term=measured;retreat_cap_enabled=false;minimal_campaign_qp_slew=false;link_speed_rows_enabled=false;minimal_campaign_firmware_envelope=false;joint_limit_rows_enabled=false;hard_campaign_diag_csv=/home/user/minimal_arch_20261218/cells/P09_S1_s0_E4/campaign_diag.csv",
+ "duration_s": 30.0,
+ "scene": "diag",
+ "wall_s": 128.1337447166443,
+ "timed_out": false,
+ "returncode": 0,
+ "rtf_control": [
+  {
+   "rtf_target": 0.3,
+   "set_after_wall_s": 1.7334070205688477
+  }
+ ],
+ "live_params": {
+  "nodes": {
+   "filter": [
+    "/cbf_safety_filter"
+   ]
+  },
+  "retreat_cap_enabled": "Boolean value is: False",
+  "link_speed_rows_enabled": "Boolean value is: False",
+  "state_governor_enabled": "Boolean value is: False",
+  "tppc_enabled": "Boolean value is: True",
+  "tppc_qp_row": "String value is: off",
+  "tppc_policy": "String value is: geometric",
+  "hocbf_geometric_term": "String value is: measured",
+  "hocbf_obstacle_accel": "String value is: off",
+  "self_collision_pieces": "String value is: off",
+  "error": "TimeoutExpired(['ros2', 'param', 'get', '/cbf_safety_filter', 'd_safe'], 30)"
+ },
+ "ok": true,
+ "error": null,
+ "closed_loop": {
+  "qp_rate_target_hz": 100.0,
+  "qp_rate_hz": 98.7670776407864,
+  "qp_rate_err": -0.012329223592136063,
+  "qp_rate_ok": true,
+  "rtf": 0.2997269634092571,
+  "rtf_p10": 0.29953803282146474,
+  "reflex_verdict": "PASS",
+  "reflex_trips": 0,
+  "rate_clips": 131,
+  "controller_active_at_start": true,
+  "reflex_trips_whole_run": 0,
+  "min_h": -0.14739563790807958,
+  "min_gap": -0.04739563790807956,
+  "neg_duration_s": 1.2930000000004318,
+  "contact": true,
+  "min_h_cp": "fr3_link7#1",
+  "t_min_h": 11.815999999999999,
+  "rows_latency_ms_p50": 39.00000000000148,
+  "rows_latency_ms_p95": 56.00000000000094,
+  "rows_rate_hz": 54.78173942019327,
+  "jerk_p50": 9.483481561110578,
+  "jerk_p99": 247.9487627763578,
+  "jerk_max": 1207.8190667191775,
+  "qp_dt_s": 0.009000000000000341,
+  "slack_max_any": 4.567751304589293,
+  "fault_ticks": 0,
+  "status_ticks": 2964,
+  "n_rows_max": 30,
+  "fallback_levels": {
+   "full": 3034,
+   "box-only": 0,
+   "brake": 0
+  },
+  "slew_conflict": {
+   "ticks": 0,
+   "joint_ticks": 0
+  },
+  "livelock_escapes": 0,
+  "slack_max": {
+   "obs": 4.121,
+   "sc": 0.598,
+   "qlim": 0.0,
+   "sing": 0.092,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "n_lines": 525,
+   "ssb_rows_max": 0.0,
+   "ssb_gap_min": null
+  },
+  "capage_ms_p50": 39.0,
+  "capage_ms_p95": 57.0
+ },
+ "exp_id": "P09",
+ "cell_dir_host": "/home/mattia/franka_baseline_evidence/cbf_reactivity/minimal_arch_20261218/cells/P09_S1_s0_E4",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "c9490f48ab77d6b1",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "ef48efb04b2ea58d",
+  "fr3_control.yaml": "7fd2409855f19c2e"
+ }
+}

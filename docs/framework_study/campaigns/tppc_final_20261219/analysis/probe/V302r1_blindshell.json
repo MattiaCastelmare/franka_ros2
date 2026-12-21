@@ -1,0 +1,25 @@
+{
+ "cell": "V302r1_M1_s0_V3",
+ "shell": 0.16,
+ "dil": 0.02,
+ "rows": [
+  {
+   "t": 25.2,
+   "truth_min_gap": 0.1044,
+   "in_shell": false,
+   "hits": []
+  },
+  {
+   "t": 25.5,
+   "truth_min_gap": 0.0851,
+   "in_shell": false,
+   "hits": []
+  },
+  {
+   "t": 25.72,
+   "truth_min_gap": 0.0771,
+   "in_shell": false,
+   "hits": []
+  }
+ ]
+}

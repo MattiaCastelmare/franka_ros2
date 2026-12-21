@@ -1,0 +1,60 @@
+{
+ "cell": "RM1_M1_s0_R",
+ "episode": {
+  "w_gt_005_frac": 0.28,
+  "w_ge_05_frac": 0.157,
+  "engaged_with_gap_ge_2he_frac": 0.0,
+  "engaged_with_hnow_gt_he_frac": 0.017,
+  "h_pred_lt_hnow_frac": 0.665
+ },
+ "encounters": [
+  {
+   "t0": 3.94,
+   "t1": 7.12,
+   "t_min": 6.56,
+   "truth_min_gap": 0.1107,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": null,
+   "lead_s": null,
+   "w_at_t0": 0.0,
+   "w_at_min": 0.09,
+   "w_mean": 0.18,
+   "tail_s": 0.37,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 14.11,
+   "t1": 17.65,
+   "t_min": 15.68,
+   "truth_min_gap": 0.1623,
+   "cls_metrics": "retreat",
+   "cls_passage": "passage_large_deviation",
+   "t_on": 15.24,
+   "lead_s": 0.44,
+   "w_at_t0": 0.0,
+   "w_at_min": 0.76,
+   "w_mean": 0.39,
+   "tail_s": 0.01,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 23.93,
+   "t1": 27.47,
+   "t_min": 26.47,
+   "truth_min_gap": -0.0385,
+   "cls_metrics": "unsafe",
+   "cls_passage": "unsafe",
+   "t_on": 24.13,
+   "lead_s": 2.34,
+   "w_at_t0": 0.18,
+   "w_at_min": 0.0,
+   "w_mean": 0.6,
+   "tail_s": 0.03,
+   "tail_censored": false,
+   "stopped_s": 0.09
+  }
+ ]
+}

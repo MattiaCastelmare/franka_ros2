@@ -3313,3 +3313,607 @@ primitives, DiffOpt-based HOCBF), §VII-B circulation inequality: recorded in th
 - **State.** R4/R5/R6 work committed on `experiment/cbf-reactivity` with this entry, not pushed.
 - **Exact next action.** R7 (obstacle-aware reference), approved by the user on 2026-12-14, on its own branch
   `experiment/obstacle-aware-reference`.
+
+## C-104 — 2026-12-14 — R7 obstacle-aware reference implemented; static run: path time up, d_safe VIOLATED; STOP
+
+- **Done.** `ObstacleAwarePhase`, `obstacle_aware_commander`, `pentagon_reference:=` (default `time`), tests; built in the
+  container. Record: `refactoring/R7_OBSTACLE_AWARE_REFERENCE.md`.
+- **Runs.** R01 invalid (QoS, F-8-167, fixed). R02 (static, TPPC v0, seed 0): arc travelled on the path 1.68 laps
+  (S01: 0.67), coverage 56 % (31 %), 4 stops / 4 skips as designed; truth min 0.025 m, 1.43 s below d_safe while the
+  perception had lost the ball for 1.45 s (F-8-168).
+- **Not done.** Moving and combined cells and their videos: the plan stops on a d_safe violation.
+- **State.** Source uncommitted on `experiment/obstacle-aware-reference`; evidence copied to the host; no Gazebo left.
+- **Exact next action.** Wait for the user: how to handle an obstacle the perception loses near the arm.
+
+## C-105 — 2026-12-14 — R7 with the filter's obstacle memory held 2 s: static and combined safe, moving violates d_safe; STOP
+
+- **Approved by the user.** Memory at 2 s in simulation only, static cell first, then the other two, videos.
+- **Done.** R03 (static) passed; fix of the unreached-target rule (jumped a lap); rebuilt; R04, R05, R06 with that build,
+  launched as one batch, so R06 ran although R05 had failed the criterion. Videos of S0x vs R04/R05/R06.
+- **Result (Runtime, n = 1 each).** Truth min 0.144 / 0.094 / 0.158 m; below d_safe 0 / 0.42 / 0 s; no contact. Arc on
+  the path 1.61 / 1.61 / 1.14 laps (S01–S03: 0.67 / 1.54 / 1.01). F-8-169: the memory covers one control point per track.
+- **State.** R7 source uncommitted on `experiment/obstacle-aware-reference`; shipped defaults unchanged (memory off,
+  `pentagon_reference: time`); evidence on the host; no Gazebo left.
+- **Exact next action.** Wait for the user: extend the memory to all control points (filter change, needs approval)?
+
+## C-106 — 2026-12-14 — R8 memory on all control points; user rejects the jumping target; STOP
+
+- **Done.** `memory_all_control_points`, `memory_hdot_terms` (default off), 9 tests, built. Cells A01–A03 and three videos.
+- **Result (Runtime, n = 1).** Truth min 0.127 / 0.117 / 0.162 m, 0 s below d_safe. Not evidence for R8: no ball was ever
+  lost; the memory held mostly table points (F-8-170). Path time lower than with the single-row memory. F-8-169
+  corrected; F-8-171: perception is optimistic only with the arm behind the ball.
+- **User verdict.** Stuck, oscillating or deviating too much; the arm must keep trying to follow the trajectory.
+- **State.** R7 + R8 source uncommitted on `experiment/obstacle-aware-reference`, all defaults as shipped; no Gazebo left.
+- **Exact next action.** Wait for the user's approval of a deformed-path reference (R8 record §4).
+
+## C-107 — 2026-12-14 — R9 deformed reference path, variants compared, final rule automatic; STOP
+
+- **Approved by the user.** R9 (desk check, code, runs, videos); then "many trials, choose the best" for still / moving /
+  both, with the suggestion to keep TPPC for the still obstacle and the moving path alone when both are present.
+- **Done.** `path_deform.py`, `path_deform_commander.py`, `pentagon_reference:=deformed` (default `time`), 22 tests. About
+  45 Gazebo cells (D, F–K). Suites: 2408 passed / the same 35 known failures; 214 passed. `check_state.py`: consistent,
+  REVIEW (known).
+- **Result (Runtime).** On path: static 61, 62 % (TPPC 13, 17); moving 32 % (32, 40); combined 34–39 % (24, 35). Min gap
+  0.150 / 0.196 / 0.135 m; no sample below d_safe in the final cells. The user's suggestion holds for the combined case
+  and not for the still one. Findings F-8-172…F-8-177. Record: `refactoring/R9_DEFORMED_PATH.md`.
+- **Videos.** `~/franka_baseline_evidence/cbf_reactivity/r9_deformed_path_20261214/videos/finali/` (TPPC vs R9).
+- **State.** R7, R8, R9 source uncommitted on `experiment/obstacle-aware-reference`; shipped defaults unchanged; no Gazebo
+  process left.
+- **Exact next action.** Wait for the user's verdict on the videos.
+
+## C-108 — 2026-12-15 — user verdict on R9; TPPC v0 | v1 | v2 videos; STOP
+
+- **User verdict on R9.** Solo TPPC looks better: it goes around the obstacle, R9 jumps and the circle no longer looks
+  like a circle. Recorded in `refactoring/R9_DEFORMED_PATH.md` §6. On-path % alone is not an acceptance metric.
+- **Request.** Videos comparing TPPC v0, v1, v2. Approved implicitly by the request: six Gazebo cells V01–V06
+  (v1 = arm T1, v2 = arm T2; onpath / moving / combined; seed 0; 30 s; 97–100 Hz), v0 = S01–S03 of 2026-12-14.
+- **Results (truth).** Within 5 cm of the circle v0/v1/v2: static 13/20/16 %, moving 32/31/11 %, combined 24/25/8 %.
+  Min gap: static 0.130/0.132/**0.017** m, moving 0.143/0.153/0.159 m, combined 0.125/**0.089**/0.149 m. No contact.
+  F-8-178 (v2 static, perception blind), F-8-179 (v1 combined, moving ball), F-8-180 (R9 renders zoomed: missing
+  `xresize.py`; fixed for these videos).
+- **Videos.** `~/franka_baseline_evidence/cbf_reactivity/r9_deformed_path_20261214/videos/tppc_v0_v1_v2/`
+  (`1_statico.mp4`, `2_dinamico.mp4`, `3_misto.mp4`). Zoomed first-pass renders kept in `videos/raw/zoomed_no_resize/`.
+- **State.** No source change; branch `experiment/obstacle-aware-reference`, all R7–R9 work uncommitted; container
+  running, no Gazebo process left.
+- **Exact next action.** Wait for the user's verdict on the videos.
+
+## C-109 — 2026-12-15 — R10: the omitted ḧ terms (geometric κ, obstacle acceleration) on TPPC v0; STOP
+
+- **Request (user, pasted brief).** Improve the obstacle HOCBF with the two missing terms of ḧ, TPPC v0 unchanged, one
+  run per configuration on `pentagon_lateral_osc`, d_safe 0.10, opt-in, defaults off, no commit. Treated as approval of
+  the R10 code change, the build, pytest and three Gazebo cells.
+- **Formulation.** ḧ = n̂ᵀJ_p q̈ + n̂ᵀJ̇_p q̇ + κ − n̂ᵀa_o. κ: no shape assumed; LSQ rate of the perceived normal over 0.30 s,
+  97.5 % Student-t lower bound with the tracker's P_vv, ≥ 0, capped at ‖v_⊥‖²/d_ctr (universal). a_o: robust −a_max
+  with a declared a_max (0.25 m/s², the scripted ball peaks at 0.237); `estimate` mode implemented but dominated
+  (σ_a 0.64 from the tracker model; P_aa not on the wire). Tracked rows only. Record
+  `refactoring/R10_HOCBF_SECOND_ORDER_TERMS.md`.
+- **Code (uncommitted).** New `utils/hocbf_terms.py`; `cbf_state_rows.py`, `logging_utils.py`, `config.py`,
+  `fr3_control.yaml`, `cbf_safety_filter.py`; tests `test_hocbf_terms.py` (26) + harness. Install rebuilt (pre-R10
+  install in `/ros2_ws/quarantine_r10pre_20261215/`, COLCON_IGNORE). Full suite 2434/35/9, failing set = C-094's.
+- **Offline (S02).** κ bound never above truth at W = 0.30 (62 % active, 31 % of κ recovered).
+- **Runs X01–X03** (seed 0, 30 s, 100 Hz, all valid): min truth gap A 0.0996 m (**0.053 s below d_safe, F-8-181**),
+  B 0.119, C 0.174; no contact. Differences attributed to run-to-run divergence (A vs S02: 4.3 cm). F-8-181…F-8-184.
+- **Videos.** `~/franka_baseline_evidence/cbf_reactivity/r10_hocbf_terms_20261215/videos/` (A, B, C, `ABC_comparison.mp4`).
+- **Recommendation.** κ bound: keep opt-in, not default (justified, small effect, n = 1). a_o bound: research switch
+  only (needs a declared a_max; prohibitive for humans). No default changed.
+- **State.** Branch `experiment/obstacle-aware-reference`, nothing committed; container running, no Gazebo process.
+- **Exact next action.** Wait for the user.
+
+## C-110 — 2026-12-15 — R10 option 1: A/B/C on two more matched seeds; STOP
+
+- **Request (user).** Option 1, limited: A, B, C on seeds 1 and 2 (six runs), same code and parameters, videos and
+  three-panel comparisons, does C circumvent better or only keep more clearance, brief HOCBF × TPPC interaction look;
+  no tuning, no code change; options 2 and 3 pending; record that clipping a negative κ to 0 is not a valid lower bound
+  on concave geometry.
+- **Runs Y01–Y06** (seeds 1, 2; the seed only shifts the start phase ≤ 11 ms), all valid, all ≥ d_safe.
+- **Result.** C > B > A clearance 3/3 seeds; C lowest progress, longest rejoin, higher jerk 3/3; over-passes 1/1/1;
+  B least unnecessary withdrawal 3/3; new terms raise QP-tick p99 by 7–14 ms (6/6). Same-config A/A diverges 10 cm at
+  6.5 s; seeds 1–2 split at the second encounter into "over the ball" vs "wait upright" (C both times waits).
+  F-8-185 (concave κ correction), F-8-186, F-8-187. Record `refactoring/R10_HOCBF_SECOND_ORDER_TERMS.md` §6.
+- **Videos.** `~/franka_baseline_evidence/cbf_reactivity/r10_hocbf_terms_20261215/videos/`: nine individual, and
+  `ABC_comparison_seed{0,1,2}.mp4` (seed 0 renamed from `ABC_comparison.mp4`).
+- **Recommendation.** Do not retain C for TPPC development; B opt-in pending option 3. No default changed, nothing
+  committed, branch unchanged; container idle.
+- **Exact next action.** Wait for the user.
+
+## C-111 — 2026-12-15 — R10 PIECE (B vs B + endpoint-piece sc rows); STOP
+
+- **Request (user).** One run of B + `self_collision_pieces: endpoints` (accel term off), reference X02 reused; videos
+  (individual, side-by-side, annotated encounters with clearance/slack overlays, slow motion), table, interpretation.
+- **Run Z01** valid; PIECE verified active at runtime. Wall timing confounded by my concurrent offline job (recorded).
+- **Result.** No material effect on circumvention; split at 14.2 s not caused by piece rows active then; sc minimum
+  39 vs 25 mm but no run near the 20 mm margin; better progress/jerk within B's seed spread except jerk. F-8-188, F-8-189.
+  Record `refactoring/R10_HOCBF_SECOND_ORDER_TERMS.md` §7.
+- **Recommendation.** Keep PIECE opt-in, not a TPPC lever. No default changed, nothing committed, branch unchanged.
+- **Exact next action.** Wait for the user.
+
+## C-112 — 2026-12-16 — R10 Retreat Cap ablation (B vs B_NO_CAP); STOP
+
+- **Request (user).** One run of B with `retreat_cap_enabled=false`, X02 reused; videos (individual, side-by-side,
+  annotated full and encounters with clearance / normal retreat speed / obstacle slack / cap slack and B's cap limit,
+  slow motion), table, cap-activity analysis without confusing slack with binding.
+- **Run N01** valid, cap off at runtime (live param; no cap rows on 600/600 CBFDIAG lines); no concurrent jobs.
+- **Result.** Safe (0.174 m), passes at encounter 2, rows −40 %, obstacle-slack ∫ halved, faster not deeper retreat;
+  task metrics mixed, within B's seed spread. Cap near-restrictive ≤ 5 % of lines; one material cap–HOCBF slack
+  conflict at 22.3–22.7 s. Binding not observable. F-8-190…F-8-192. Record R10 §8.
+- **Recommendation.** Candidate for removal from the TPPC configuration, pending a fast-approach scenario and more
+  seeds; no replacement needed on this evidence. No default changed, nothing committed, branch unchanged.
+- **Exact next action.** Wait for the user.
+
+## C-113 — 2026-12-16 — D-8-3: B_NO_CAP adopted as the TPPC reference configuration; STOP
+
+- **Request (user).** Adopt R10 B_NO_CAP as the reference for TPPC development (Retreat Cap off; implementation kept for
+  ablations); verify no cap rows and no cap-slack influence; update configuration and records; no new simulation, no
+  global/hardware default change, no replacement mechanism.
+- **Configuration.** Harness arm `REF` (= `TGN`, asserted) in the evidence `r5_cell.py`. The repository has no
+  per-experiment TPPC preset and `fr3_control.yaml` holds global defaults, so nothing in the repository config changed
+  (`retreat_cap_enabled: true`, `tppc_enabled: false` remain). `hocbf_geometric_term` and `retreat_cap_enabled` are
+  not `stage5_set` keys: plain `ros2 launch` without `r5_wrap` does not reproduce the reference.
+- **Checks (lightweight).** `scripts/ref_cap_off_check.py`: 0 cap rows when off, other rows bit-identical; cap slack
+  column zero in G; q̈* identical for ρ_cap 1 / 1e-3 / 1e4 and with the column removed, s_cap* = 0 — PASS. N01 runtime:
+  600/600 CBFDIAG lines without cap rows, slack_cap ≡ 0. REF resolves to N01's recorded arguments.
+- **Records.** New `refactoring/TPPC_REFERENCE_CONFIG.md`; `TPPC_CURRENT_STATUS_AND_FORMULATION.md` §1 pointer;
+  R10 §9; PROGRESS D-8-3 and resume card.
+- **Exact next action.** Wait for the user. Nothing committed, branch unchanged.
+
+## C-114 — 2026-12-16 — R10 Link Speed Cap ablation (REF vs REF_NO_SPEED): SAFETY VIOLATION; STOP
+
+- **Request (user).** One run of REF with every link-speed row off; N01 reused; videos with clearance, sc clearance,
+  tangential and point speed, caps and slacks; obstacle- vs sc-related caps; do not promote without approval.
+- **Run S01** valid, speed rows off at runtime (610/610 lines), retreat cap still off, no concurrent job; slack decoupling
+  verified offline (`ref_spd_off_check.py` PASS).
+- **Result.** **d_safe violated: 0.087 m, 0.355 s at 17.03–17.38 s on link5#1, no contact**, caused proximately by a
+  3–4 cm perception over-estimate of link5's clearance; a phantom proximity at 13.04–13.61 s (obstacle slack 6.36) split
+  the runs. Causation by the cap removal not demonstrated. In REF the tightest speed cap is the arm-wide self-collision
+  term 66 % of the time. No more tangential motion without the cap. F-8-193, F-8-194. Record R10 §10.
+- **Recommendation.** Keep the cap; do not adopt REF_NO_SPEED; REF unchanged. Reformulation candidates (sampled-data
+  obstacle margin; sc term only for the near pair) each need their own approval. No default changed, nothing committed.
+- **Exact next action.** Wait for the user.
+
+## C-115 — 2026-12-16 — R10 State Governor ablation (REF vs REF_NO_GOV); STOP
+
+- **Request (user).** One run of REF with the State Governor fully off (all three terms); N01 reused; videos with
+  obstacle/sc clearance, σ_min, joint velocity limits, slacks, governor weights and corrections; do not adopt
+  without approval.
+- **Run G01** valid (99.9 Hz); governor absent at runtime (`gov=` on 0/596 lines); TPPC the only pre-QP shaping; Link
+  Speed Cap on, Retreat Cap off; no concurrent job.
+- **Result.**
+  - Safe on d_safe (0.167 m) and self-collision (55 mm vs REF 31 mm).
+  - The soft state rows took slack: joint limits 0.43, singularity 0.047 at σ_min 0.055; governor envelope margin
+    < 0 for 0.98 s; reflex PASS, 0.73 of the envelope.
+  - Task better but within variability; encounter 2 passes over the ball.
+  - In REF the governor acts 10.5 % of the time. Its dominant term is joint-4 envelope proximity. REF's minimum sc gap
+    happened during its own governor hold.
+  - F-8-195, F-8-196. Record R10 §11.
+- **Recommendation.** Keep the governor in REF for now and do not adopt REF_NO_GOV. Replace it progressively with hard,
+  viability-based joint-envelope / σ_min rows, each a separate approved step. No default changed, nothing committed.
+- **Exact next action.** Wait for the user.
+
+## C-116 — 2026-12-16 — D-8-4 (REF_NO_GOV becomes the TPPC reference) and architecture audit; STOP
+
+- **Request (user).**
+  - Adopt REF_NO_GOV as the experimental reference (State Governor off; Link Speed Cap on; Retreat Cap off; the rest
+    as G01) and update harness and docs.
+  - Audit the running control architecture from code and effective configuration (eight categories), write the full
+    formulation and pipeline, check that TPPC is the only pre-QP shaping, and list weaknesses.
+  - No simulation, tuning, new constraints, removals, commits or branch changes.
+- **Harness.** `r5_cell.py`:
+  - `REF` now equals `REFNG` (asserted);
+  - the previous reference is kept as `REF_C113` (= `TGN`, asserted);
+  - `REF` regenerates G01's recorded sets, filter params, stage-5 keys and launch arguments exactly.
+- **Effective configuration.** `scripts/effective_params.py` (yaml → condition `full` → harness `set:=` →
+  `cbf_params` → `-p`) matches all 49 live filter parameters of G01. Several mechanisms are switched by the condition,
+  not the yaml (F-8-197).
+- **Audit.** `refactoring/TPPC_REF_ARCHITECTURE_AUDIT.md`.
+  - TPPC is verified as the only pre-QP shaping:
+    - code: the other STEP 3 modifiers are off or at zero gain;
+    - G01 lines: task 1.00 and tan/esc/outr/ga/lock 0 on 596/596.
+  - Exceptions: the fault fallbacks (braking) and the commander's singularity recovery (on, never fired).
+  - s_cap and s_ssb are dead slack variables (F-8-198).
+  - All safety families are soft; redundant joint and velocity layers; executed q̈ ≠ q̈_safe (F-8-199).
+- **Docs.** `TPPC_REFERENCE_CONFIG.md` rewritten for D-8-4 (D-8-3 kept as history); TPPC status note; R10 §12;
+  PROGRESS D-8-4, F-8-197…F-8-199, resume card.
+- **Unchanged:** global and hardware defaults, source code. Nothing committed.
+- **Exact next action.** Wait for the user.
+
+## C-117 — 2026-12-16 — Visual assessment of REF (D-8-4): static and moving obstacle; STOP
+
+- **Request (user).**
+  - View REF in a static on-path scenario and a moving crossing scenario, one seed each.
+  - Make full, annotated and slow-motion videos, plus a comparison with the governor-on reference where a matching
+    recording exists.
+  - Produce a metrics table, open the videos in VLC, and change no code, parameters or defaults.
+- **Runs.**
+  - **New:** R01 (`pentagon_on_path`, REF, seed 0), valid, 99.8 Hz.
+  - **Reused:** G01 (moving, REF, same arm and build) and N01 (previous reference, comparison only).
+  - No matching governor-on static recording exists, so the static case has no comparison.
+- **Verification.**
+  - R01's recorded arguments are identical to G01's.
+  - The live read timed out after 39 of 57 keys; all 39 match.
+  - The governor-off, R10-term and TPPC settings are confirmed from the launch arguments, the startup log and the
+    diagnostic lines.
+- **Results** (R10 §13, F-8-200).
+  - Static: 5 passes ≥ 0.121 m, 1 reversal; large detours (0.24–0.32 m off path, on path 23 %); obstacle slack
+    max 1.39; jerk p99 168.
+  - Moving: as §11.
+- **New scripts:** `ref_passes.py`, `ref_plots.py`, `render_ref.sh` (nominal path drawn as markers).
+  `compose_r5.py` takes `PANEL_W`; `annot_piece.py` pads to the strip width.
+- **Videos.** 15 files in `videos/refviz/`. Opened in VLC: `REF_static_annotated_full.mp4`,
+  `REFC113_vs_REF_annotated_full.mp4`.
+- **Unchanged:** code, parameters, defaults and branch. Nothing committed.
+- **Exact next action.** Wait for the user.
+
+## C-118 — 2026-12-16 — Hard-constraint ablation campaign: set-up and phases A–B (IN PROGRESS)
+
+- **Request (user).**
+  - Campaign: make every TPPC-HOCBF constraint hard (H0), then ablate the Link Speed Cap, Acceleration Bounds,
+    Velocity Envelope, Position Braking Bounds and Slew Rate.
+  - Scope: individually and in a complete 2⁵ factorial; four scenarios; ranked on safety, then tracking and
+    circumvention; validated on two more seeds; three-way videos.
+  - Constraints: simulation only; isolated, reversible flags; production defaults unchanged; no commit or branch
+    change; continue autonomously.
+- **Campaign directory:** `campaigns/hard_constraint_ablation_20261216/`:
+  - plan (metrics and ranking fixed before results) and progress log;
+  - matrix, results, checkpoint;
+  - scripts (resumable runner, cell, metrics, ranking);
+  - manifests and per-experiment metrics.
+- **Evidence:** `~/franka_baseline_evidence/cbf_reactivity/hard_ablation_20261216/`.
+- **Code (experimental, default = shipped), uncommitted on `experiment/obstacle-aware-reference`:**
+  - `cbf_hard_limits.py`: `declared_hard_box`, `strict_slew_intersection`;
+  - `cbf_safety_filter.py`: `_hard_campaign_*`, the box-empty pre-check and the OSQP status in `_solve`;
+  - four new keys in `fr3_control.yaml` and `config.py` (`hard_campaign_*`);
+  - `test/test_hard_campaign_box.py` (7 tests).
+  - Tests: 968 passed. Container rebuilt.
+  - Pre-campaign copies are in `pre_campaign_src/`.
+- **A0 = harness arm REF verbatim.** E001 reproduces R01 (0.122 vs 0.121 m).
+- **Metric validation:** plan §9 changes 1–2 (shortcut near the path plane; censored encounters), made before any
+  ranking.
+- **Finding:** F-8-201 (a primal-infeasible QP is logged as a TypeError, pre-existing).
+- **Exact next action.** Runner phases A–B (`--until B`). Then check H0's runtime flags, then run C–D (`run`). Resume
+  command in `CAMPAIGN_PROGRESS.md`.
+
+## C-119 — 2026-12-17 — Hard-constraint ablation campaign complete; nothing adopted; STOP
+
+- **Scope done** (request of C-118): A0, H0, H1–H5, complete 2⁵ factorial (32 hard configurations) × 4 scenarios at
+  seed 0, then phase E (A0 and the candidate H45 on seeds 1–2). 148 Gazebo experiments, 0 failed. Records in
+  `campaigns/hard_constraint_ablation_20261216/`: REPORT.md (sections A–E plus validation, phase E and videos),
+  RESULTS.csv, `analysis/`.
+- **Results (R):**
+  - No configuration, REF included, keeps d_safe in all four scenarios (REF fails M2 and M3, F-8-202).
+  - All-hard H0 is mathematically infeasible on 7–81 % of ticks, and the brake fallback violates the hard rows
+    (F-8-203).
+  - A hard Slew Rate is the main conflict (F-8-205).
+  - Once slew is removed, the velocity reflex needs Velocity Envelope or Position Braking (F-8-206).
+  - Removing constraints creates no genuine circumvention (F-8-207, with a video-validation addendum).
+  - The seed-0 least-unsafe configuration H45 does not reproduce.
+  - Recommendation: adopt none; REF stays D-8-4.
+- **Metric validation:** done after the ranking on the rendered cells (deviation from the brief, documented in
+  REPORT §6). The classes match the frames. A sensitivity check with a 0.10 m retreat threshold leaves the ordering
+  unchanged.
+- **Videos:** 14 cells rendered from the state logs; 12 synchronised three-way videos in
+  `~/franka_baseline_evidence/cbf_reactivity/hard_ablation_20261216/videos/`: `main_*` (A0 / H45 / H3) and the
+  worst-safe S1 and M2 sets. The four main full-length videos were opened in VLC.
+- **Code:** the `hard_campaign_*` flags are uncommitted and default-off on `experiment/obstacle-aware-reference`
+  (`code_changes.patch`). No production default changed. Nothing committed.
+- **Exact next action:** wait for the user.
+
+## C-120 — 2026-12-18 — Minimal-architecture campaign: set-up done, E1–E4 running (IN PROGRESS)
+
+- **Request (user).** Progressive, cumulative removal from REF: E1 slew (QP box); E2 + Link Speed Cap; E3 +
+  position-dependent Velocity Envelope; E4 + Joint Limits HOCBF.
+  - Scenarios S1 `pentagon_on_path` and M1 `pentagon_lateral_osc`, seed 0 only.
+  - HOCBF stays soft; TPPC v0 and every gain unchanged.
+  - Reports, videos, then wait for approval. No sweeps, no commits.
+- **Campaign directory:** `campaigns/minimal_architecture_20261218/` (plan, progress, matrix, checkpoint, scripts).
+  Evidence: `~/franka_baseline_evidence/cbf_reactivity/minimal_arch_20261218/`.
+- **Code (experimental, default = shipped), uncommitted:**
+  - `cbf_safety_filter._step4_box` (STEP 4 moved unchanged) with `minimal_campaign_qp_slew` and
+    `minimal_campaign_firmware_envelope`;
+  - two yaml/config keys;
+  - `test/test_minimal_campaign_box.py` (3 tests);
+  - 19 pre-existing failures in 2 perception-side test files, identical on the pre-campaign code;
+  - container rebuilt.
+- **E0 = REF**, reused from E001/E002 of the previous campaign (same parameters). The container was restarted after
+  a host reboot.
+- **Exact next action:** wait for the runner (`logs/runner.out`). Then the tables (`scripts/tables.py`), video
+  validation, renders, videos and REPORT.md.
+
+## C-121 — 2026-12-18 — Minimal-architecture campaign complete; nothing adopted; STOP
+
+- **Done:** E1–E4 in S1 and M1 (8 cells; P03–P05 rerun after a host-slowdown invalidation, F-8-213), plus the
+  targeted extra X1 = E4 + Link Speed Cap in both scenarios (plan §6 rule 5, §9 change 2, logged before running).
+  12 matrix rows, 0 failed; every valid run at 98–100 Hz, 100 % full QP solve, 0 fallbacks, reflex PASS.
+- **Removals verified at runtime:** the filter start-up line per configuration; removed families with 0 rows and
+  exactly 0 slack on every tick; executed |Δq̈| above the slew step in E1–E4.
+- **Result (seed 0; REPORT.md):**
+  - E1 (slew off) is the only removal that keeps d_safe in both scenarios, but it fails the tracking and
+    circumvention tolerance because of a 10 s S1 excursion (F-8-208).
+  - E2, E3, E4 and X1 each violate d_safe somewhere; E4 S1 makes contact (F-8-209, F-8-210).
+  - Position braking held the joints without the Joint Limits HOCBF (F-8-211).
+  - 0 genuine circumventions (F-8-212).
+  - Simplest satisfactory configuration: **E0 = REF**. Nothing adopted; no production default changed.
+- **Outputs:** `campaigns/minimal_architecture_20261218/` (REPORT.md with Tables 1–4 and the QP formulation,
+  `analysis/tables.md`, RESULTS.csv, `code_changes.patch`). Videos in
+  `~/franka_baseline_evidence/cbf_reactivity/minimal_arch_20261218/videos/`: `main_{S1,M1}` (E0 | E4),
+  `e0_vs_e1_*`, `progressive_*` (five panels), full and half-speed clips, plus validation frames.
+- **Script changes (campaign-local):** `compose3.py` and `make_videos.py` generalised to N panels (`PANEL_W`);
+  `val_frames.py` crop via `VCROP`; `tables.py` and the runner know X1.
+- **Code:** uncommitted, default = shipped (`minimal_campaign_qp_slew`, `minimal_campaign_firmware_envelope`,
+  `_step4_box`, 3 unit tests).
+- **Exact next action:** wait for the user's review. No REF change without approval.
+
+## C-122 — 2026-12-18 — TPPC ON vs OFF campaign complete; REF frozen (D-8-5); STOP for review
+
+- **Done:** B (TPPC off, shadow logged) and T (REF) in S1 and M1, seed 0, in `campaigns/tppc_on_off_20261218/`.
+  P03/P04 (M1) were invalid twice (QP < 97 Hz: display-modeset events, then battery power, F-8-219) and valid at the
+  third attempt on AC power (98.2 / 99.9 Hz). E0 (R01/R02) reused as the run-to-run reference.
+- **Isolation verified:** QP target = q̈_nom (B) or q̈_nom + b (T) with error 0.0 on every tick; TPPC the only
+  live-parameter difference.
+- **Result (seed 0; REPORT.md):**
+  - S1: TPPC changes the strategy (the hand passes the static ball by a base-side dive; B never passes) but tracks
+    worse beyond the spread (F-8-214).
+  - M1: no visible strategy change, tracking unchanged; B's d_safe violation (0.059 m) coincides with a 25 cm
+    optimistic perception dropout, so it is not attributed to TPPC (F-8-222).
+  - The bias mostly cancels the nominal's tangential pull (F-8-215); its local effect on the QP output is 0.34 (S1)
+    and 0.13 (M1) of what it requests, replacing the HOCBF's own tangential correction (F-8-216, F-8-223).
+  - 0 genuine circumventions.
+- **Outputs:** REPORT.md (Tables 1–6, answers 1–8), `analysis/compare.md`; evidence
+  `~/franka_baseline_evidence/cbf_reactivity/tppc_on_off_20261218/` (diag plots, frame strips, videos
+  `main_{S1,M1}_{full,clip}.mp4`).
+- **Code:** the `tppc_study_shadow` / `tppc_study_log` switches, uncommitted, default off (= shipped).
+- **Exact next action:** wait for the user's review. TPPC v0 is unchanged.
+
+## C-123 — 2026-12-18 — Isolated Link Speed Cap ablation complete; cap retained (recommendation); STOP
+
+- **Done:** L01 (S1) and L02 (M1) = frozen REF + `link_speed_rows_enabled=false`, seed 0, in
+  `campaigns/link_speed_ablation_20261218/`; REF reused (E001/E002), REF repeats P02/P04 give the run-to-run spread.
+  Both runs at 99.8–99.9 Hz, 100 % full solve, 0 fallback, reflex PASS.
+- **Isolation verified at runtime:** no link-speed row on any tick, s_spd column and solution identically 0, other
+  families present, all other live keys identical, TPPC start-up line identical.
+- **Result (seed 0; REPORT.md):**
+  - M1 violates d_safe by 2.9 mm (0.097 m, 0.22 s); both REF runs keep it. The cap would not have emitted a row at
+    that moment (speed below its activation threshold); perception was 2.3 cm optimistic. Same pattern as F-8-193
+    (F-8-224).
+  - Tracking unchanged by the pre-set rule; circumvention unchanged (no genuine circumvention); on S1 TPPC's
+    tangential speed rises but progress does not (F-8-225).
+  - QP: about 9–10 fewer rows, no measurable solve-time gain.
+  - Decision table: safety deteriorated → **retain the cap temporarily**. REF unchanged.
+- **Sign convention:** the QP row is +v̂ᵀJ_p q̈ − s_spd ≤ (v_allow − ‖J_p q̇‖)/T; the guide is right, the minimal
+  report had the error (F-8-220, erratum added).
+- **Videos:** `~/franka_baseline_evidence/cbf_reactivity/link_speed_20261218/videos/main_{S1,M1}_{full,clip}.mp4`; a
+  GUI tooltip captured in the two L renders is replaced by the identical static background from the REF panel
+  (documented; originals in `videos/unpatched/`).
+- **Exact next action:** wait for the user's decision on the cap and the review of both campaigns.
+
+## C-124 — 2026-12-18 — TPPC unified campaign: architecture frozen without the cap (D-8-6), v3/v4/v5 implemented, runs started
+
+- **Request:** consolidate the three completed campaigns; freeze `REF_TPPC_NO_LINK_SPEED` (user decision: Link Speed
+  Cap off, a research choice and not a safety claim); reconstruct v0/v1/v2; implement and run three new formulations
+  (v3 constraint-only, v4 objective-only, v5 task-aware predictive constraint); compare everything; build reports and
+  videos; STOP.
+- **Campaign:** `campaigns/tppc_unified_20261218/`. CAMPAIGN_PLAN.md was written before any run; it holds the fixed
+  parameters and the interpretation rules.
+- **D-8-6:** `TPPC_REFERENCE_CONFIG.md` §00 = D-8-5 with `link_speed_rows_enabled=false`. The previous REF and all
+  shipped defaults are unchanged.
+- **Code (opt-in; the default `tppc_formulation: 'bias'` leaves the node as it was):**
+  - new `utils/tppc_qp.py`;
+  - `cbf_safety_filter.py`: `_circ_init`, `_circ_step`, `_circ_qp`, `_circ_done`, the STEP 3b'' branch with no bias,
+    and the `_solve` augmentation;
+  - two keys in `config.py` and `fr3_control.yaml` (`tppc_formulation`, `tppc_circ_rho` = 100);
+  - `test/test_tppc_qp.py`: 17 tests, which pass in the container with the existing TPPC and solver tests (39);
+  - colcon build done.
+- **Formulations:**
+  - v3: soft row √w(cᵀq̈ − r) + s_c ≥ 0, exact deactivation at w = 0, fixed pattern;
+  - v4: ½λw(cᵀq̈ − r)² with P = I + λw ccᵀ, stored dense upper-triangular and updated through Px;
+  - v5: v3 plus a task-aware tangent. It scores 4 tangent-plane candidates by the QP-consistent end-effector effect
+    J_ee J_pᵀu/‖J_pᵀu‖², and keeps v0's commit and turn rules.
+  - v3 equals v4 on {e ≤ 0} when ρ_c = λ_c (derived and tested).
+- **Runs:**
+  - V0 reused (L01 / L02);
+  - new: B, V3, V4, V5, then the historical V1, V2 (flags only), S1 and M1, seed 0;
+  - B01 and B02 valid (99.6 Hz). V3 starts cleanly (TPPCCIRC lines, no fallback).
+- **Exact next action:** let the runner finish; verify each cell (`scripts/verify_cells.py`); run the metrics,
+  `tppc_analysis.py` (B, V0) and `circ_analysis.py` (V3–V5); render; write chapters 6–10 and the executive summary;
+  update PROGRESS.md; STOP.
+
+## C-125 — 2026-12-19 — TPPC unified campaign complete; nothing adopted; STOP
+
+- **Runs** (all 14 cells, verified per cell in `analysis/verify_cells.json`):
+  - 12 new valid cells plus V0 reused (L01, L02).
+  - Harness reruns: V302 (scorer IndexError) and V101 (start-up race).
+  - V2 ran below the 97 Hz gate on both attempts (87–89 Hz); kept under the pre-set rule (F-8-231).
+  - No cap rows anywhere, and no bias in B, V3, V4, V5 (QP target = nominal exactly).
+- **Results (seed 0, R):**
+  - No TPPC version beats B on task preservation (S1 clearly, M1 within the spread) (F-8-229).
+  - In-QP circulation keeps 74–94 % of its demand, against 22–36 % for v0 (F-8-227).
+  - The tangential speed target is met, yet every static pass is on the base side, 0.22–0.31 m deep: 0 genuine
+    circumventions (F-8-228).
+  - M1 violations: v3 22.9 mm, v4 8.7 mm, v0 2.9 mm, all in one encounter with 2–5 cm of optimistic perception
+    (F-8-230).
+  - v2 passes on the far side and touches the ball while its perception reads 0.16–0.20 m (F-8-231).
+  - v5 aligns the tangent with the task but does not change the manoeuvre (F-8-232).
+  - The harness defects are F-8-233.
+- **Deliverables** (`campaigns/tppc_unified_20261218/`):
+  - `TPPC_COMPLETE_MATHEMATICAL_AND_EXPERIMENTAL_REPORT.md` (ch. 1–10) and `TPPC_EXECUTIVE_SUMMARY.md`;
+  - `analysis/` (tables.md, summary.csv, plots, frames, per-cell analysis);
+  - `code_changes.patch`, CAMPAIGN_PLAN.md, CAMPAIGN_PROGRESS.md.
+  - Videos: 24 files in `~/franka_baseline_evidence/cbf_reactivity/tppc_unified_20261218/videos/`.
+- **Docs updated:** `TPPC_REFERENCE_CONFIG.md` §00 (D-8-6), `TPPC_CURRENT_STATUS_AND_FORMULATION.md` (pointer),
+  PROGRESS.md (F-8-226…F-8-233, D-8-6, §0).
+- **Unchanged:** nothing committed, no production default changed (`tppc_formulation: 'bias'`,
+  `link_speed_rows_enabled: true` in the yaml).
+- **Recommendation (report §10):** keep v3 as the base formulation. The next problem is what circulation should
+  demand at the task level, not how it enters the QP.
+- **Exact next action:** wait for the user's review and decision.
+
+## C-126 — 2026-12-19 — TPPC final campaign set up; analyses from existing logs; new runs waiting for AC power
+
+- **Campaign:** `campaigns/tppc_final_20261219/` (plan pre-registered in `CAMPAIGN_PLAN.md`).
+- **Decision D-8-7:** v3 is the final research reference (user).
+- **Configurations:** A (HOCBF-only), R (v3, reactive activation), P (v3, predictive = as run).
+- **Scenarios:** S1 `pentagon_on_path`, M1 `pentagon_lateral_osc`, M2 `pentagon_lateral_osc_fast` (new, period 5 s,
+  2× speed), X1 `pentagon_on_path_box` (new, static 0.08×0.18×0.08 m box).
+- **Reuse:** AS1/AM1/PS1/PM1 are unified cells B01/B02/V301/V302r1, verified identical (`analysis/reuse_check.json`);
+  8 new cells pending.
+- **Code** (opt-in, defaults = shipped): `tppc_activation` switch (+5 tests); box obstacles in the sim and truth
+  pipeline (+5 tests). Builds and all tests pass.
+- **Findings:**
+  - F-8-234: side-neutral re-evaluation; v3 passes the static ball 5/5 (base side, large deviation), B turns back
+    5/5.
+  - F-8-235: the V302r1 violation is explained by obstacle self-occlusion (the nearest ball point is hidden;
+    +4.8 cm).
+  - F-8-236: a phantom control point drops the engagement.
+  - F-8-237: the circulation direction couples into active obstacle rows of other control points.
+  - F-8-238: the distance engine omits Flacco's occluded-point rule.
+- **Literature:** `LITERATURE_REVIEW.md` (Gonçalves, Wei and Flacco read in the primary text).
+- **State:** the runner (pid 553286) is waiting for AC power. Nothing committed; no production default changed.
+- **Exact next action:** when on AC, the runner executes RS1 … PX1. Then: `analyze_all.sh` for all 12 pairs,
+  activation/kappa/probe on the new cells, tables, plots, 3-panel videos, the four deliverable documents, C-127,
+  STOP.
+
+## C-127 — 2026-12-19 — TPPC final campaign complete (tppc_final_20261219); v3 recommended frozen; STOP
+
+- **Runs:** the 8 new cells ran on AC power (RS1, RM1, AM2, RM2, PM2, AX1, RX1, PX1).
+  - All 12 cells of record: 99.6–100 Hz, 0 fallbacks, flags verified (`analysis/verify_cells.json`).
+  - **Setup error, F-8-245:** without the `bin/ign` recording wrapper there were no state logs. The 8 cells were
+    rerun once as phase V, for the videos only. The first runs remain the record (plan §11 change 4, a rule fixed
+    before any rerun).
+- **Results** (F-8-244; report ch. 10):
+  - **Safety:** HOCBF-only is safe in S1, M1, M2 and X1. v3 violates d_safe in 2 of 4 scenarios with each
+    activation: RM1 contact (−0.039 m), PM1 22.9 mm, RX1 4.6 mm, PX1 41.9 mm.
+  - **Passage:** predictive passes the static ball 5/5, reactive 1/4, HOCBF-only 0/5, always with large deviation.
+  - **Fast ball:** reactive activation hardly engages for it.
+  - **Box:** v3 loses most of the task there.
+- **Pre-registered rules (plan §8):** "v3 better than HOCBF-only" is not supported; "predictive better than
+  reactive" is not shown.
+- **Causes of the violations:**
+  - F-8-240: RM1 contact, the self-filter blind shell;
+  - F-8-241: PX1, box self-occlusion;
+  - F-8-242: RX1, soft-row give-way with accurate perception, not caused by the circulation row;
+  - F-8-243: κ coupling through other control points' rows (PX1 +0.046 median obstacle slack);
+  - F-8-246: the second sample reproduces the safety pattern and withdraws P's M2 contour gain.
+- **Deliverables** (`campaigns/tppc_final_20261219/`):
+  - `TPPC_FINAL_RESEARCH_REPORT.md` (ch. 1–14, with the video index §10.7 and the rerun table §14.3);
+  - `TPPC_FINAL_EXECUTIVE_SUMMARY.md`;
+  - `TPPC_REAL_ROBOT_EXPERIMENTAL_PROTOCOL.md` (blockers B1–B6 final);
+  - `TPPC_PAPER_OUTLINE.md`; `LITERATURE_REVIEW.md`;
+  - `analysis/final_tables.md`, `final_summary.csv`, `RESULTS.csv`;
+  - `plots/` (4 time-series figures and computation, PNG + PDF);
+  - `code_changes.patch` (this campaign's delta).
+  - Videos: `~/franka_baseline_evidence/cbf_reactivity/tppc_final_20261219/videos/final3_<S1|M1|M2|X1>_{full,clip}.mp4`.
+    The tooltip patch is documented in report §10.7.
+- **Recommendation:**
+  - freeze TPPC v3 with predictive activation (no v6);
+  - next: the perception correction (Flacco occluded-space rule F-8-238; blind shell F-8-240), proposed and not
+    implemented, since perception was frozen;
+  - not ready for hardware (B1–B4).
+- **Docs:** `TPPC_REFERENCE_CONFIG.md` §000, `TPPC_CURRENT_STATUS_AND_FORMULATION.md` pointer, PROGRESS.md
+  F-8-240…F-8-246 and §0.
+- **Unchanged:** nothing committed; no production or hardware default changed (`tppc_activation: 'predictive'`,
+  `tppc_formulation: 'bias'`, `link_speed_rows_enabled: true`).
+- **Exact next action:** wait for the user's decision (approve the perception correction, or other).
+
+## C-128 — 2026-12-19 — Cleanup and consolidation: inventory and plan written; waiting for approval; STOP
+
+- **Request:** user spec "TPPC — Final Framework Cleanup and Research Consolidation". Inventory and plan first; no
+  destructive operation before explicit approval.
+- **Inventory** (read-only):
+  - repository: `sim_runs/` 73 GB, gitignored;
+  - host evidence: 130 GB;
+  - container `/home/user`: 91 GB;
+  - Docker images and Git (listed, untouched).
+  - SHA-256 of about 186 000 files. Hash lists are in the session scratchpad; execution re-hashes.
+- **Results:**
+  - 117 GB of byte-identical duplication (F-8-248). The container copies of the campaigns hold 78.2 GB; the 26 Nov
+    container snapshot (35.75 GB) is a subset of the 1 Dec preserve.
+  - 1.67 GB exists only in the container: to be copied to the host before anything is deleted.
+  - Rosbags compress 3.3–5.1× (8 samples).
+  - **F-8-247:** the final method is uncommitted.
+- **Written:**
+  - `TPPC_CLEANUP_PLAN.md` (KEEP / ARCHIVE / DELETE / REVIEW; per-item path, size, reason, equivalent copy,
+    consequences; execution and verification procedure; approval checklist);
+  - `TPPC_RESEARCH_INDEX.md`;
+  - `cleanup/inventory/` (`evidence_dirs.md`, `container_home_user.md`, `container_dup.tsv`,
+    `container_unique_files.txt`).
+- **Unchanged:** nothing deleted, moved, compressed, built, tested or committed. No code or default changed.
+  Out-of-scope lines untouched: `franka_rl`, `datasets`, `fr3_student_sim`, the `kuka-thales` image.
+- **Exact next action:** wait for the user's decision on the plan §10 checklist (T0, Tier 1, Tier 2 a/b/c, R1–R7,
+  organisation, V1–V2 build and tests).
+
+## C-129 — 2026-12-20 — Cleanup executed and verified (overnight authorisation); STOP
+
+- **Request:** user spec "TPPC — Autonomous Overnight Cleanup and Final Research Consolidation". It authorises the
+  plan's T0, Tier 1, Tier 2 (all three roots), the R items, the organisation, and the verification. No commit or
+  branch operation is authorised.
+- **T0:** backup of the uncommitted framework in `EV/cleanup_20261219/worktree_snapshot/`. It contains the bundle,
+  binary patches, a tar of the 20 modified and 901 untracked files, SHA-256 of all 2 201 files, the stash patches,
+  and the container environment. It was verified by reconstruction in a scratch clone: 2 201/2 201 identical,
+  `git status` identical. The stash patch apply-test was refused by the safety classifier; the stashes are intact.
+- **Executed:**
+
+  | step | what | result |
+  |---|---|---|
+  | D4a | 1 502 container-only files copied to the host | 1.68 GB, verified |
+  | D4b | container `/home/user`: 56 campaign directories + 24 loose files | 62 048 files, 79.9 GB |
+  | D1 | the 26 Nov snapshot | 35.7 GB |
+  | D2/D3 | the Stage-5 early copies | 2.8 GB, with stubs and maps |
+  | V | historical video policy P1–P6 | 819 files, 2.6 GB; 129 historical videos kept |
+  | R2 | container `.ros/log` archived | 1.18 → 0.11 GB |
+  | T2 | lossless zstd | 8 258 files, 121.6 → 28.9 GB |
+  | D5 | `container_preserve` copies of cited campaign files | 5 961 files, 2.8 GB, content-checked (`.zst`-aware) |
+
+- **Totals:** free space 103.4 → 319.4 GB (**215.9 GB recovered**). The material in scope went from ≈ 298 to
+  ≈ 81 GB. The manifest has 109 805 operations, all verified.
+- **Organisation:**
+  - new READMEs: `EV/README.md`, `EV/real_robot/` (empty, with structure), `real_robot/README.md`,
+    `paper/README.md`, `campaigns/README.md`;
+  - a `CLEANUP_20261220.md` + file list in 27 evidence directories;
+  - `TPPC_RESEARCH_INDEX.md` updated;
+  - no path moved.
+- **Verification:**
+  - **Repository:** HEAD, branches, worktrees and stashes identical; 2 200/2 201 files identical (the index was
+    edited on purpose); only new documentation files are untracked.
+  - **Build and code:** colcon 6/6; the installed `.py` and `.yaml` are identical to the pre-cleanup install.
+  - **Tests:** the TPPC and HOCBF tests pass; `franka_simulation_experiments` 219/0; `franka_experiments`
+    2467/35/9, where the 35 failing IDs are identical to the known set of 2026-12-01 (F-8-2).
+  - **Evidence:** imports and both launch `--show-args` OK. The final campaign + 4 reused cells are 1 562/1 562
+    SHA-identical. `zstd -t` passes on 7 860/7 860; a 40-file random restore matches byte for byte; 141 videos are
+    readable; documentation references resolve.
+- **Findings:** F-8-249, two process incidents (a manifest race; empty directories in protected trees), both
+  corrected.
+  - A mis-targeted `sed` on the resume card in `PROGRESS.md` replaced one line. It was restored from the T0
+    snapshot; compared with T0, `PROGRESS.md` differs only by the intended edits.
+- **Deliverables:**
+  - `TPPC_CLEANUP_REPORT.md`;
+  - `TPPC_CLEANUP_EXECUTIVE_SUMMARY.md`;
+  - `cleanup/TPPC_CLEANUP_MANIFEST.md` + `.tsv.gz` (canonical TSV in `EV/cleanup_20261219/`);
+  - `TPPC_RESEARCH_INDEX.md`.
+- **Unchanged:** no code, configuration, launch or test file; no production or hardware default; nothing committed.
+  No simulation or hardware run. Out of scope and untouched: `franka_rl`, `datasets`, `fr3_student_sim`,
+  real-robot logs, Docker images and volumes, the `.git` internals.
+- **Exact next action:** wait for the user. Open items: commit the final method (F-8-247); the `.git` `tmp_pack`
+  garbage; R5 `experiment_logs`.
+
+## C-130 — 2026-12-20 — Second, selective cleanup of the evidence directory; STOP
+
+- **Request:** user spec of 2026-12-20 for a second, more aggressive cleanup limited to `~/franka_baseline_evidence/`,
+  executed autonomously. Protected: the final campaign, the 4 reused unified cells, real-robot evidence, the framework
+  backup, the manifest and documentation, raw recordings, unique evidence.
+- **Executed:** 7 725 files, 1.10 GB (free space 319.59 → 320.67 GB).
+  - Historical videos 129 → **37**. Each kept and deleted video has a recorded reason.
+  - 6 834 automatic per-cell logger plots (0.97 GB), after checking on 8 cells that they can be redrawn from the CSV.
+  - Duplicate plots, video overlay strips, screenshots, third-party PDF plots, ffmpeg text inputs, bytecode and pid
+    files; 113 empty directories.
+- **Verified:**
+  - Deleted set = plan; no other evidence file changed except the manifest (rows appended).
+  - 1 582/1 582 protected and 5 302/5 302 sealed or container-only files identical; backup `SHA256SUMS` OK.
+  - 89/89 remaining videos readable; cited evidence paths resolve.
+- **Limits:**
+  - 19 deleted videos (November live captures) cannot be re-rendered frame by frame; their rosbags are kept.
+  - The re-rendering procedure for the other 73 was read from the scripts, not run.
+  - The `franka_ros2` container was found stopped (exit 137) and was not started.
+- **Left for the user:** `baseline_f708991/00_pre_rebuild/container/ros2_ws_build.tar` (1.09 GB, sealed and cited).
+- **Deliverables:** `TPPC_CLEANUP_SECOND_PASS.md`; manifest, index and READMEs updated; dated retention notes in the
+  reports that cite deleted videos; `cleanup/scripts/{second_pass,replot_experiment_log}.py`.
+- **Unchanged:** code, configuration, tests, perception, Git state. No compression, simulation or hardware run.
+- **Exact next action:** wait for the user.

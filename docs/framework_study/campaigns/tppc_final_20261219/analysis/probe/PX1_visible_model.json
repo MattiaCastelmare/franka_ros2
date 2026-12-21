@@ -1,0 +1,40 @@
+{
+ "cell": "PX1_X1_s0_P",
+ "cp": "fr3_link4#0",
+ "shell": 0.16,
+ "dil": 0.02,
+ "rows": [
+  {
+   "t": 11.3,
+   "truth_gap": 0.1112,
+   "visible_gap": 0.112,
+   "surviving_gap": 0.112,
+   "visible_pts": 11163,
+   "surviving_pts": 10868
+  },
+  {
+   "t": 11.7,
+   "truth_gap": 0.0751,
+   "visible_gap": 0.0751,
+   "surviving_gap": 0.0751,
+   "visible_pts": 11163,
+   "surviving_pts": 10486
+  },
+  {
+   "t": 12.0,
+   "truth_gap": 0.06,
+   "visible_gap": 0.06,
+   "surviving_gap": 0.0659,
+   "visible_pts": 11163,
+   "surviving_pts": 10067
+  },
+  {
+   "t": 12.11,
+   "truth_gap": 0.0581,
+   "visible_gap": 0.0581,
+   "surviving_gap": 0.0609,
+   "visible_pts": 11163,
+   "surviving_pts": 10280
+  }
+ ]
+}

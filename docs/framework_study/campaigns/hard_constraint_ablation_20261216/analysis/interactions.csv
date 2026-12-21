@@ -1,0 +1,21 @@
+pair,metric,interaction
+Link Speed Cap x Acceleration Bounds,score,-0.0181
+Link Speed Cap x Acceleration Bounds,n_fail,0.1875
+Link Speed Cap x Velocity Envelope,score,0.0069
+Link Speed Cap x Velocity Envelope,n_fail,-0.3125
+Link Speed Cap x Position Braking,score,-0.0014
+Link Speed Cap x Position Braking,n_fail,0.9375
+Link Speed Cap x Slew Rate,score,0.0115
+Link Speed Cap x Slew Rate,n_fail,0.4375
+Acceleration Bounds x Velocity Envelope,score,-0.0027
+Acceleration Bounds x Velocity Envelope,n_fail,-0.1875
+Acceleration Bounds x Position Braking,score,-0.0
+Acceleration Bounds x Position Braking,n_fail,0.5625
+Acceleration Bounds x Slew Rate,score,-0.0047
+Acceleration Bounds x Slew Rate,n_fail,0.3125
+Velocity Envelope x Position Braking,score,-0.0032
+Velocity Envelope x Position Braking,n_fail,0.0625
+Velocity Envelope x Slew Rate,score,0.0091
+Velocity Envelope x Slew Rate,n_fail,0.3125
+Position Braking x Slew Rate,score,-0.0058
+Position Braking x Slew Rate,n_fail,0.5625

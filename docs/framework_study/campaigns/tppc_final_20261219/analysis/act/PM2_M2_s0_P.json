@@ -1,0 +1,44 @@
+{
+ "cell": "PM2_M2_s0_P",
+ "episode": {
+  "w_gt_005_frac": 0.519,
+  "w_ge_05_frac": 0.336,
+  "engaged_with_gap_ge_2he_frac": 0.517,
+  "engaged_with_hnow_gt_he_frac": 0.883,
+  "h_pred_lt_hnow_frac": 0.945
+ },
+ "encounters": [
+  {
+   "t0": 2.76,
+   "t1": 3.55,
+   "t_min": 3.25,
+   "truth_min_gap": 0.2501,
+   "cls_metrics": "retreat",
+   "cls_passage": "passage_large_deviation",
+   "t_on": 2.81,
+   "lead_s": 0.44,
+   "w_at_t0": 0.32,
+   "w_at_min": 1.0,
+   "w_mean": 0.92,
+   "tail_s": 0.39,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  },
+  {
+   "t0": 22.96,
+   "t1": 23.45,
+   "t_min": 23.35,
+   "truth_min_gap": 0.2629,
+   "cls_metrics": "retreat",
+   "cls_passage": "blocked",
+   "t_on": 23.02,
+   "lead_s": 0.33,
+   "w_at_t0": 0.29,
+   "w_at_min": 0.63,
+   "w_mean": 0.73,
+   "tail_s": 1.07,
+   "tail_censored": false,
+   "stopped_s": 0.0
+  }
+ ]
+}

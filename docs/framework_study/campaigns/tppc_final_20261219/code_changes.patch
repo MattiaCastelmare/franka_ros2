@@ -1,0 +1,484 @@
+# TPPC final campaign (2026-12-19): code changes of THIS campaign only.
+# Base = HEAD 6f0b2b4 + tppc_unified_20261218/code_changes.patch; all changes are opt-in, defaults = previous behaviour.
+# Uncommitted. Box-obstacle support (simulation scenarios) + tppc_activation ('predictive' default | 'reactive').
+--- a/franka_experiments/config/fr3_control.yaml
++++ b/franka_experiments/config/fr3_control.yaml
+@@ -836,6 +836,11 @@
+   # tangent are v0's. c = J_p^T t, r = clip(k_c (v_c - v_t), +-a_max) - t^T Jdot_p qdot.
+   tppc_formulation: 'bias'
+   tppc_circ_rho: 100.0             # rho_c (v3/v5 slack price) = lambda_c (v4 weight) [(rad/m)^2]
++  # TPPC FINAL CAMPAIGN (EXPERIMENTAL, simulation only, opt-in; docs/framework_study/campaigns/tppc_final_20261219/):
++  # the barrier that drives w for tppc_formulation row/objective/row_task. 'predictive' = min over the task preview
++  # (v0's engagement, unchanged); 'reactive' = the current perceived gap d - d_safe. Tangent, preview use, h_e,
++  # smoothstep and rate limit are the same in both. Refused with tppc_formulation 'bias'.
++  tppc_activation: 'predictive'
+ 
+   # QP cost: ||qddot - qddot_nom||²  (smoothing now via slew-rate QP constraint)
+   # TODO[LEGACY]: read by no active node | confidence: high | superseded-by: none | flagged: 2026-09-01
+--- a/franka_experiments/franka_experiments/nodes/cbf_safety_filter.py
++++ b/franka_experiments/franka_experiments/nodes/cbf_safety_filter.py
+@@ -2115,7 +2115,13 @@
+         if mode not in tppc_qp.FORMULATIONS:
+             raise ValueError(f'tppc_formulation must be one of {tppc_qp.FORMULATIONS}')
+         self._circ_mode, self._circ_tick, self._circ_last = None, None, None
++        act = str(getattr(P, 'tppc_activation', 'predictive') or 'predictive')
++        if act not in tppc_qp.ACTIVATIONS:
++            raise ValueError(f'tppc_activation must be one of {tppc_qp.ACTIVATIONS}')
+         if mode == 'bias':
++            if act != 'predictive':
++                raise ValueError('tppc_activation=reactive is implemented for tppc_formulation row/objective/row_task '
++                                 'only (v0/v1/v2 keep their own predictive engagement)')
+             return
+         if not P.tppc_enabled:
+             raise ValueError('tppc_formulation != bias needs tppc_enabled (the engagement and tangent are v0\'s)')
+@@ -2125,6 +2131,8 @@
+             raise ValueError('tppc_formulation row/objective/row_task needs the plain family QP: tppc_qp_row off, '
+                              'tppc_policy geometric, no Wei, no row slack, no normalisation, no shadow, no go-around')
+         self._circ_mode = mode
++        # final campaign (2026-12-19): which barrier drives w. 'predictive' (default) = v0's ĥ exactly.
++        self._circ_act = str(getattr(P, 'tppc_activation', 'predictive') or 'predictive')
+         rho = float(P.tppc_circ_rho)
+         if mode in ('row', 'row_task'):
+             self._circ_P, _ = tppc_qp.objective_row(self._P_csc, self._qvec, rho)
+@@ -2138,7 +2146,7 @@
+             self._circ_fid = int(self._circ_kin.model.getFrameId('fr3_link8'))
+         self.get_logger().warn(
+             f'EXPERIMENT tppc {tppc_qp.VERSION[mode]} ({mode}): circulation inside the single QP, NO bias on '
+-            f'the nominal; rho_c = lambda_c = {rho:g}; engagement/tangent = v0 '
++            f'the nominal; rho_c = lambda_c = {rho:g}; engagement/tangent = v0; activation = {self._circ_act} '
+             + ('(tangent: task-aware v5 selector)' if mode == 'row_task' else ''))
+ 
+     def _circ_step(self, geom, prev, con, q, tp_diag):
+@@ -2146,9 +2154,11 @@
+         the dict _solve reads (None = no circulation this tick). Touches no control quantity."""
+         P = self.P
+         st = self._tppc
++        hd = {}
+         ok, h_hat, _k, r_goal, n, v_o = tppc_qp.engage(st, geom, prev, self._dt_qp, d_safe=P.d_safe,
+-                                                       r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin)
+-        tp_diag.update(w=0.0, h_hat=h_hat, vt=0.0, src='-')
++                                                       r_o=P.tppc_obstacle_radius, h_e=P.tppc_engage_margin,
++                                                       activation=self._circ_act, diag=hd)
++        tp_diag.update(w=0.0, h_hat=h_hat, vt=0.0, src='-', **hd)
+         if not (st.w > 0.0 and ok):
+             return None
+         h_bar, Jp = geom[0], geom[1]
+--- a/franka_experiments/franka_experiments/utils/config.py
++++ b/franka_experiments/franka_experiments/utils/config.py
+@@ -507,6 +507,9 @@
+     # single safety QP, no bias. 'row' = v3, 'objective' = v4, 'row_task' = v5 (utils/tppc_qp.py).
+     'tppc_formulation': ('str', dict(choices=('bias', 'row', 'objective', 'row_task'))),
+     'tppc_circ_rho': ('float', dict(positive=True, maximum=1e6)),
++    # TPPC final campaign (2026-12-19, opt-in, default 'predictive' = unchanged): the barrier that drives the
++    # engagement weight of v3/v4/v5. 'reactive' = the current perceived gap instead of the preview minimum.
++    'tppc_activation': ('str', dict(choices=('predictive', 'reactive'))),
+     'joint_limit_rows_enabled': ('bool', dict()),
+     'joint_limit_row_margin': ('float', dict(minimum=0.0, maximum=1.0)),
+     'joint_limit_row_horizon': ('float', dict(positive=True, maximum=3.0)),
+--- a/franka_experiments/franka_experiments/utils/tppc_qp.py
++++ b/franka_experiments/franka_experiments/utils/tppc_qp.py
+@@ -42,10 +42,28 @@
+ V5_CANDIDATES = ('rejoin', 'forward', '+binormal', '-binormal')
+ 
+ 
++ACTIVATIONS = ('predictive', 'reactive')
++
++
++def current_gap(geom: tuple) -> float:
++    """The perceived surface gap d̂ of the TPPC control point NOW: ‖p − o‖ − offset (offset = d_centre − d̂, the
++    capsule radius plus perception's mask margin; tppc_geom). The same quantity predict_conflict reproduces at the
++    control point, so h_now = d̂ − d_safe and ĥ speak the same units."""
++    _h_bar, _Jp, _n, _lbl, p, o, _v_o, offset = geom
++    return float(np.linalg.norm(np.asarray(p, float) - np.asarray(o, float))) - float(offset)
++
++
+ def engage(state: TPPCState, geom: Optional[tuple], prev: Optional[dict], dt: float, *, d_safe: float, r_o: float,
+-           h_e: float, w_rate: float = 4.0):
++           h_e: float, w_rate: float = 4.0, activation: str = 'predictive', diag: Optional[dict] = None):
+     """v0's engagement, verbatim (tppc.tppc_step lines 'ok' .. 'state.w'): updates state.w (and clears state.t at
+-    w = 0). Returns (ok, h_hat, k_star, r_goal, n_unit, v_o)."""
++    w = 0). Returns (ok, h_hat, k_star, r_goal, n_unit, v_o).
++
++    activation (final campaign, 2026-12-19; default 'predictive' = exactly v0's):
++      'predictive'  w_target = smoothstep((h_e − ĥ)/h_e),     ĥ = min over the task preview of the predicted gap − d_safe
++      'reactive'    w_target = smoothstep((h_e − h_now)/h_e), h_now = d̂(t) − d_safe, the CURRENT perceived gap
++    Only the barrier value fed to the smoothstep differs. The preview is still read in both modes: r_goal (hence the
++    tangent), the smoothstep, h_e, the rate limit and every other quantity are identical. The returned h_hat is the
++    value that drove w; diag (optional) receives both h_pred and h_now."""
+     ok = geom is not None and prev is not None and np.isfinite(geom[0])
+     h_hat, k_star, r_goal, n, v_o = float('inf'), -1, None, None, None
+     if ok:
+@@ -55,6 +73,14 @@
+         v_o = np.zeros(3) if v_o is None else np.asarray(v_o, dtype=np.float64)
+         h_hat, k_star, r_goal = predict_conflict(prev, np.asarray(p, float), np.asarray(o, float), n, v_o,
+                                                  r_o, offset, d_safe, h_e)
++        if activation != 'predictive' or diag is not None:
++            h_now = current_gap(geom) - d_safe
++            if diag is not None:
++                diag.update(h_pred=float(h_hat), h_now=float(h_now))
++            if activation == 'reactive':
++                h_hat = h_now
++            elif activation != 'predictive':
++                raise ValueError(f'activation must be one of {ACTIVATIONS}')
+     w_target = _smoothstep((h_e - h_hat) / h_e) if (ok and h_e > 0.0) else 0.0
+     state.w = float(np.clip(state.w + np.clip(w_target - state.w, -w_rate * dt, w_rate * dt), 0.0, 1.0))
+     if state.w <= 0.0:
+--- a/franka_experiments/test/test_tppc_qp.py
++++ b/franka_experiments/test/test_tppc_qp.py
+@@ -226,6 +226,95 @@
+     assert not ok and s.w == 0.0 and s.t is None
+ 
+ 
++# ── final campaign: reactive vs predictive activation (tppc_activation) ─────────────────────────────────────
++def _seq(activation, record=None):
++    s = v0.TPPCState(bias=np.zeros(NV))
++    Jp = np.random.default_rng(3).normal(size=(3, NV)) * 0.3
++    qd = np.random.default_rng(4).normal(size=NV) * 0.1
++    ws, ts = [], []
++    for k in range(80):
++        p = np.array([0.5, 0.0 + 0.004 * k, 0.4]); o = np.array([0.5, 0.30, 0.27])
++        n = (p - o) / np.linalg.norm(p - o)
++        g = _geom(p, n, o, np.array([0.0, -0.05, 0.0]), Jp, h=float(np.linalg.norm(p - o)) - 0.12)
++        prev = _prev(p, np.array([0.0, 0.2, 0.0]))
++        hd = {}
++        ok, hh, _k, r_goal, nn, v_o = tq.engage(s, g, prev, 0.01, d_safe=0.10, r_o=0.05, h_e=0.10,
++                                                activation=activation, diag=hd)
++        if record is not None:
++            record.append((hh, hd, g))
++        if s.w > 0.0 and ok:
++            v0.select_tangent(s, nn, r_goal, v_o, Jp, Jp @ qd, g[0], 0.05, 0.01, 0.3)
++        ws.append(s.w); ts.append(None if s.t is None else s.t.copy())
++    return np.array(ws), ts
++
++
++def test_predictive_activation_is_bit_identical_to_the_previous_engagement():
++    # default argument, explicit 'predictive', and the diag dict must not change w or the tangent
++    s_a, s_b = v0.TPPCState(bias=np.zeros(NV)), v0.TPPCState(bias=np.zeros(NV))
++    rec = []
++    w_def, t_def = _seq('predictive', rec)
++    for hh, hd, _g in rec:
++        assert hh == hd['h_pred']                    # the value that drove w is the preview minimum
++    w_ref, t_ref = [], []
++    Jp = np.random.default_rng(3).normal(size=(3, NV)) * 0.3
++    qd = np.random.default_rng(4).normal(size=NV) * 0.1
++    for k in range(80):                              # the pre-campaign call signature (no activation, no diag)
++        p = np.array([0.5, 0.0 + 0.004 * k, 0.4]); o = np.array([0.5, 0.30, 0.27])
++        n = (p - o) / np.linalg.norm(p - o)
++        g = _geom(p, n, o, np.array([0.0, -0.05, 0.0]), Jp, h=float(np.linalg.norm(p - o)) - 0.12)
++        prev = _prev(p, np.array([0.0, 0.2, 0.0]))
++        ok, _hh, _k, r_goal, nn, v_o = tq.engage(s_b, g, prev, 0.01, d_safe=0.10, r_o=0.05, h_e=0.10)
++        if s_b.w > 0.0 and ok:
++            v0.select_tangent(s_b, nn, r_goal, v_o, Jp, Jp @ qd, g[0], 0.05, 0.01, 0.3)
++        w_ref.append(s_b.w); t_ref.append(None if s_b.t is None else s_b.t.copy())
++    np.testing.assert_array_equal(w_def, np.array(w_ref))
++    for a, b in zip(t_def, t_ref):
++        assert (a is None) == (b is None)
++        if a is not None:
++            np.testing.assert_array_equal(a, b)
++
++
++def test_reactive_activation_uses_the_current_perceived_gap_only():
++    rec = []
++    w, _t = _seq('reactive', rec)
++    for hh, hd, g in rec:
++        d_now = float(np.linalg.norm(g[4] - g[5])) - g[7]
++        assert hh == pytest.approx(d_now - 0.10, abs=1e-12)
++        assert hd['h_now'] == pytest.approx(hh, abs=1e-12)
++    # target = smoothstep((h_e - h_now)/h_e); w follows it under the same 4 /s rate limit
++    w_tgt = np.array([tq._smoothstep((0.10 - hh) / 0.10) for hh, _hd, _g in rec])
++    wp = 0.0
++    for k in range(len(w)):
++        wp = float(np.clip(wp + np.clip(w_tgt[k] - wp, -0.04, 0.04), 0.0, 1.0))
++        assert w[k] == pytest.approx(wp, abs=1e-12)
++
++
++def test_reactive_activation_engages_later_than_predictive_on_an_approach():
++    w_p, _ = _seq('predictive')
++    w_r, _ = _seq('reactive')
++    first = lambda w: int(np.flatnonzero(w > 0.0)[0]) if (w > 0).any() else 10**9
++    assert first(w_p) < first(w_r) < 10**9
++
++
++def test_reactive_activation_keeps_the_tangent_law_given_the_same_state():
++    # identical inputs to select_tangent -> identical tangent: only w's source differs between the modes
++    n = np.array([0.0, -1.0, 0.0]); r_goal = np.array([0.0, 0.1, 0.2]); v_o = np.zeros(3)
++    Jp = RNG.normal(size=(3, NV)) * 0.3
++    sa, sb = v0.TPPCState(w=0.5), v0.TPPCState(w=0.9)
++    ta, _ = v0.select_tangent(sa, n, r_goal, v_o, Jp, np.zeros(3), 0.05, 0.05, 0.01, 0.3)
++    tb, _ = v0.select_tangent(sb, n, r_goal, v_o, Jp, np.zeros(3), 0.05, 0.05, 0.01, 0.3)
++    np.testing.assert_array_equal(ta, tb)
++
++
++def test_unknown_activation_is_refused():
++    s = v0.TPPCState()
++    Jp = np.eye(3, NV)
++    p = np.array([0.5, 0.0, 0.4]); o = np.array([0.5, 0.2, 0.4]); n = (p - o) / np.linalg.norm(p - o)
++    with pytest.raises(ValueError):
++        tq.engage(s, _geom(p, n, o, np.zeros(3), Jp), _prev(p, np.array([0.0, 0.2, 0.0])), 0.01,
++                  d_safe=0.1, r_o=0.05, h_e=0.1, activation='sometimes')
++
++
+ # ── v5 selector ──────────────────────────────────────────────────────────────────────────────────────────────
+ def test_v5_candidates_lie_in_the_tangent_plane_and_selection_is_one_of_them():
+     n = np.array([0.0, -1.0, 0.0])
+--- a/franka_simulation/scripts/utils/gz_world.py
++++ b/franka_simulation/scripts/utils/gz_world.py
+@@ -168,6 +168,25 @@
+             f'</material></visual>{_halo_visual(radius, halo_m)}</link></model>')
+ 
+ 
++def box_model(name: str, size: Sequence[float], xyz: Sequence[float], *,
++              static: bool = True, rgba: str = '0.9 0.3 0.3 1') -> str:
++    """A visual-only, axis-aligned box (full side lengths ``size`` [m]); otherwise exactly ``sphere_model``.
++
++    TPPC final campaign (2026-12-19): the non-spherical obstacle. Like the sphere it has no ``<collision>``,
++    gravity off and a tiny inertia; the ScenarioObstacles system moves it by name and never rotates it, so it stays
++    axis-aligned and its truth gap is the exact point-to-box distance (simexp.truth_geometry.surface_gaps). No
++    safety halo is drawn for it (the halo is a GUI-only sphere; batch runs never draw one).
++    """
++    return (f'<model name="{name}"><static>{"true" if static else "false"}</static>'
++            f'<pose>{_fmt(xyz)} 0 0 0</pose>'
++            f'<link name="link"><gravity>false</gravity>'
++            f'<inertial><mass>0.01</mass><inertia><ixx>1e-5</ixx><iyy>1e-5</iyy>'
++            f'<izz>1e-5</izz><ixy>0</ixy><ixz>0</ixz><iyz>0</iyz></inertia></inertial>'
++            f'<visual name="visual"><geometry><box><size>{_fmt(size)}</size>'
++            f'</box></geometry><material><ambient>{rgba}</ambient><diffuse>{rgba}</diffuse>'
++            f'</material></visual></link></model>')
++
++
+ #: Visibility bit the safety halo lives on. The depth sensor's visibility_mask
+ #: clears this bit (DEPTH_VISIBILITY_MASK), so the halo is drawn for the GUI —
+ #: and for a screen recording of it — while the depth camera, and therefore the
+@@ -267,6 +286,10 @@
+     out = []
+     for o in obstacles:
+         at = o['p0'] if not o.get('park', True) else o.get('park_at', PARK_AT)
++        if o.get('shape', 'sphere') == 'box':
++            out.append(box_model(o['name'], o['size'], at, static=False,
++                                 rgba=o.get('rgba', '0.9 0.3 0.3 1')))
++            continue
+         out.append(sphere_model(o['name'], o['radius'], at, static=False,
+                                 rgba=o.get('rgba', '0.9 0.3 0.3 1'),
+                                 halo_m=halo or None))
+--- a/franka_simulation_experiments/config/scenarios.yaml
++++ b/franka_simulation_experiments/config/scenarios.yaml
+@@ -217,6 +217,30 @@
+       obstacles: [{p0: [0.40, -0.35, 0.62], radius: 0.06, law: oscillate,
+                    axis: [0.0, 1.0, 0.0], amplitude: 0.60, period: 10.0,
+                    phase_deg: -90.0}]
++    pentagon_lateral_osc_fast:           # TPPC FINAL CAMPAIGN (2026-12-19): pentagon_lateral_osc at TWICE the speed
++      # Identical to pentagon_lateral_osc (same line, centre, amplitude, birth at the far end) except the period:
++      # 5.0 s instead of 10.0 s, so the peak speed doubles, 0.377 -> 0.754 m/s. Chosen before any result
++      # (docs/framework_study/campaigns/tppc_final_20261219/CAMPAIGN_PLAN.md S3): speed is the only changed factor.
++      # 5 s rather than 6 s so the swing does not lock to the 6 s task cycle (every encounter at the same task
++      # phase); with 5 s the relative phase repeats only every 30 s, i.e. once per episode.
++      scene: diag
++      T: 30.0
++      obstacles: [{p0: [0.40, -0.35, 0.62], radius: 0.06, law: oscillate,
++                   axis: [0.0, 1.0, 0.0], amplitude: 0.60, period: 5.0,
++                   phase_deg: -90.0}]
++    pentagon_on_path_box:                # TPPC FINAL CAMPAIGN (2026-12-19): a static BOX across the path at S1's place
++      # The non-spherical obstacle: an axis-aligned bar, 0.08 (x) x 0.18 (y) x 0.08 (z) m, centred where
++      # pentagon_on_path's ball is (the circle's -y point). The path runs along z there, so the bar lies ACROSS it,
++      # in the task plane: its length blocks the in-plane ways round (through the circle's interior or outside it),
++      # its 8 cm thickness leaves two equally short ways round, in front of the plane (away from the base) and
++      # behind it (toward the base). Flat faces and edges, 1.8x the ball's diameter in one direction: what the
++      # local sphere model of TPPC (r_o = 0.05) and the depth-based normals see is not a ball. The controller is
++      # told nothing about the shape; ground truth (exact point-to-box distance) is for evaluation only.
++      # Length 0.18 m, not 0.24: at 0.24 the bar's inner end starts 8.6 mm inside d_safe of the arm at q0
++      # (check_start), and enforce_start_clearance would have moved it. 0.18 starts 0.116 m clear.
++      # Chosen before any result (campaign plan S4). The campaign runs every cell in scene diag (hc_cell.py).
++      T: 30.0
++      obstacles: [{p0: [0.4, -0.25, 0.45], radius: 0.0, shape: box, size: [0.08, 0.18, 0.08], law: static}]
+     pentagon_lateral_y:                  # LEFT-TO-RIGHT sweep, pure +/-y
+       # The commanded path is a CIRCLE IN THE yz PLANE (fr3_control.yaml:
+       # path_center_xyz [0.4, 0, 0.45], path_radius 0.25, plane 'yz'), so every
+--- a/franka_simulation_experiments/scripts/ground_truth_node.py
++++ b/franka_simulation_experiments/scripts/ground_truth_node.py
+@@ -28,7 +28,8 @@
+ from std_msgs.msg import Float64MultiArray
+ 
+ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+-from simexp.truth_geometry import TruthGeometry, cp_label, load_perception_config, surface_gaps  # noqa: E402
++from simexp.truth_geometry import (TruthGeometry, cp_label, half_extents_of, load_perception_config,  # noqa: E402
++                                   surface_gaps)
+ 
+ ARM = [f'fr3_joint{i}' for i in range(1, 8)]
+ 
+@@ -45,6 +46,7 @@
+         with open(urdf_path) as f:
+             self.geo = TruthGeometry(f.read(), pc)
+         self.radii = np.array([o['radius'] for o in self.obstacles], float)
++        self.half = half_extents_of(self.obstacles)      # None per sphere; box half sides (final campaign)
+         self.n = len(self.obstacles)
+         self.pos = self.vel = None
+         self.t_pose = -1.0
+@@ -84,7 +86,7 @@
+             self.cp_r = np.array([c['radius'] for c in cps])
+         P = np.array([c['point'] for c in cps])
+         if self.n and self.pos is not None and len(self.pos) == self.n:
+-            gaps = surface_gaps(cps, self.pos, self.radii)
++            gaps = surface_gaps(cps, self.pos, self.radii, self.half)
+             p, v = self.pos.copy(), (self.vel.copy() if self.vel is not None and
+                                      len(self.vel) == self.n else np.full((self.n, 3), np.nan))
+         else:
+@@ -119,6 +121,8 @@
+             tmp, **{k: np.asarray(v) for k, v in self.rows.items()},
+             labels=np.asarray(self.labels or []), cp_radius=np.asarray(self.cp_r),
+             obstacle_radius=self.radii, obstacle_names=np.asarray([o['name'] for o in self.obstacles]),
++            obstacle_half_extents=np.array([h if h is not None else [0.0, 0.0, 0.0] for h in self.half] or
++                                           np.zeros((0, 3)), float),
+             d_safe=self.d_safe)
+         os.replace(tmp, os.path.join(self.run_dir, 'truth.npz'))
+ 
+--- a/franka_simulation_experiments/scripts/simexp/scenario_catalog.py
++++ b/franka_simulation_experiments/scripts/simexp/scenario_catalog.py
+@@ -147,6 +147,8 @@
+                     ratios=list(o.get('ratios', WANDER_RATIOS)),
+                     phase_deg_xyz=list(o.get('phase_deg_xyz', (0.0, 0.0, 0.0))),
+                     park=bool(o.get('park', True)))
++        if o.get('shape', 'sphere') == 'box':           # TPPC final campaign: axis-aligned box, sizes in metres
++            spec.update(shape='box', size=[float(x) for x in o['size']])
+         obstacles.append(spec)
+     nominal = dict(sc.get('nominal', {'law': 'joint_pd'}))
+     if nominal.get('law') == 'joint_pd':
+@@ -179,11 +181,11 @@
+ 
+ def check_start(resolved: dict, cps: list, d_safe: float) -> dict:
+     """True gap of every control point to every obstacle at p(0); refuse h < 0 at start."""
+-    from .truth_geometry import surface_gaps
++    from .truth_geometry import half_extents_of, surface_gaps
+     obs = resolved['obstacles']
+     if not obs:
+         return {'ok': True, 'min_gap': None}
+-    g = surface_gaps(cps, [_spawn(o) for o in obs], [o['radius'] for o in obs])
++    g = surface_gaps(cps, [_spawn(o) for o in obs], [o['radius'] for o in obs], half_extents_of(obs))
+     return {'ok': bool(g.min() >= d_safe), 'min_gap': float(g.min()), 'd_safe': d_safe}
+ 
+ 
+@@ -205,13 +207,13 @@
+     way -- every law is p0 + f(t), so translating p0 translates the WHOLE
+     trajectory rigidly and the spawn moves by the same delta.
+     """
+-    from .truth_geometry import surface_gaps
++    from .truth_geometry import half_extents_of, surface_gaps
+     out = copy.deepcopy(resolved)
+     out['start_shift'] = []
+     P = np.array([c['point'] for c in cps])
+     for o in out['obstacles']:
+         spawn = _spawn(o)
+-        g = surface_gaps(cps, [spawn], [o['radius']])[:, 0]
++        g = surface_gaps(cps, [spawn], [o['radius']], half_extents_of([o]))[:, 0]
+         i = int(np.argmin(g))
+         if g[i] >= d_safe:
+             continue
+--- a/franka_simulation_experiments/scripts/simexp/truth_geometry.py
++++ b/franka_simulation_experiments/scripts/simexp/truth_geometry.py
+@@ -64,16 +64,33 @@
+     return f"{cp['end_link']}#{cp['cp_idx']}"
+ 
+ 
+-def surface_gaps(cps: list, centres, radii) -> np.ndarray:
+-    """(n_cp, n_obs) true surface gaps [m] (signed)."""
++def surface_gaps(cps: list, centres, radii, half_extents=None) -> np.ndarray:
++    """(n_cp, n_obs) true surface gaps [m] (signed).
++
++    ``half_extents`` (optional, TPPC final campaign 2026-12-19): per obstacle None (a sphere) or the half side
++    lengths (3,) of an axis-aligned box centred at ``centres[j]``. A box's gap is the exact signed point-to-box
++    distance (negative inside: minus the depth to the nearest face) minus the obstacle ``radius`` (0 for a sharp
++    box) and the control point's radius. Omitted or all None = the sphere formula, unchanged."""
+     P = np.array([c['point'] for c in cps])
+     rcp = np.array([c['radius'] for c in cps])
+     C = np.asarray(centres, float).reshape(-1, 3)
+     R = np.asarray(radii, float).reshape(-1)
+     d = np.linalg.norm(P[:, None, :] - C[None, :, :], axis=2)
++    if half_extents is not None:
++        for j, he in enumerate(half_extents):
++            if he is None:
++                continue
++            q = np.abs(P - C[j]) - np.asarray(he, float).reshape(3)
++            d[:, j] = np.linalg.norm(np.maximum(q, 0.0), axis=1) + np.minimum(q.max(axis=1), 0.0)
+     return d - R[None, :] - rcp[:, None]
+ 
+ 
++def half_extents_of(obstacles) -> list:
++    """Per obstacle spec: None for a sphere, size/2 for ``shape: box``."""
++    return [None if o.get('shape', 'sphere') != 'box' else (np.asarray(o['size'], float) / 2.0).tolist()
++            for o in obstacles]
++
++
+ def closest_point_visible(cp, centre, radius, camera) -> bool:
+     """Is the sphere point nearest to ``cp`` on the hemisphere facing ``camera``?
+ 
+--- /dev/null
++++ b/franka_simulation_experiments/test/test_box_obstacle.py
+@@ -0,0 +1,69 @@
++"""TPPC final campaign (2026-12-19): the sim-only box obstacle (shape: box). Spheres must be unchanged."""
++import os
++import sys
++import xml.etree.ElementTree as ET
++
++import numpy as np
++import pytest
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
++sys.path.insert(0, os.path.join(HERE, '..', '..', 'franka_simulation', 'scripts'))
++
++from simexp import scenario_catalog as sc  # noqa: E402
++from simexp.truth_geometry import half_extents_of, surface_gaps  # noqa: E402
++
++
++def _cps(points, r=0.02):
++    return [dict(point=np.asarray(p, float), radius=r) for p in points]
++
++
++def test_sphere_gaps_unchanged_when_half_extents_are_none():
++    cps = _cps([[0.3, 0.1, 0.2], [0.0, 0.0, 0.0]])
++    C = [[0.0, 0.2, 0.2], [0.5, 0.5, 0.5]]
++    a = surface_gaps(cps, C, [0.05, 0.06])
++    b = surface_gaps(cps, C, [0.05, 0.06], [None, None])
++    np.testing.assert_array_equal(a, b)
++
++
++def test_box_gap_is_the_exact_signed_point_to_box_distance():
++    he = [0.04, 0.09, 0.04]
++    c = np.array([0.4, -0.25, 0.45])
++    pts = [c + [0.10, 0.0, 0.0],            # face: 0.10 - 0.04
++           c + [0.10, 0.15, 0.0],           # edge region: hypot(0.06, 0.06)
++           c + [0.10, 0.15, 0.08],          # corner region: norm(0.06, 0.06, 0.04)
++           c + [0.01, 0.0, 0.0]]            # inside: -(0.04 - 0.01)
++    g = surface_gaps(_cps(pts, r=0.0), [c], [0.0], [he])[:, 0]
++    np.testing.assert_allclose(g, [0.06, np.hypot(0.06, 0.06), np.linalg.norm([0.06, 0.06, 0.04]), -0.03],
++                               atol=1e-12)
++    # control-point radius and obstacle radius subtract as for spheres
++    g2 = surface_gaps(_cps(pts[:1], r=0.03), [c], [0.01], [he])[0, 0]
++    assert g2 == pytest.approx(0.06 - 0.03 - 0.01)
++
++
++def test_catalog_carries_shape_and_size_only_for_the_box():
++    box = sc.resolve('pentagon_on_path_box', 0)['obstacles'][0]
++    ball = sc.resolve('pentagon_on_path', 0)['obstacles'][0]
++    assert box['shape'] == 'box' and box['size'] == [0.08, 0.18, 0.08] and box['radius'] == 0.0
++    assert 'shape' not in ball and 'size' not in ball
++    assert half_extents_of([box, ball]) == [[0.04, 0.09, 0.04], None]
++    assert box['p0'] == ball['p0']
++
++
++def test_fast_lateral_is_the_lateral_scenario_with_half_the_period():
++    a = sc.resolve('pentagon_lateral_osc', 0)['obstacles'][0]
++    b = sc.resolve('pentagon_lateral_osc_fast', 0)['obstacles'][0]
++    assert b['period'] == pytest.approx(a['period'] / 2.0)
++    for k in ('p0', 'radius', 'law', 'axis', 'amplitude', 'phase_deg'):
++        assert a[k] == b[k]
++
++
++def test_gz_world_writes_a_box_visual_and_keeps_spheres():
++    from utils import gz_world
++    box = dict(name='obstacle_0', radius=0.0, shape='box', size=[0.08, 0.18, 0.08], p0=[0.4, -0.25, 0.45])
++    ball = dict(name='obstacle_1', radius=0.05, p0=[0.4, -0.25, 0.45])
++    xb, xs = gz_world.obstacle_models([box, ball])
++    eb = ET.fromstring(xb)
++    assert eb.find('.//visual/geometry/box/size').text.split() == ['0.08', '0.18', '0.08']
++    assert eb.find('.//collision') is None
++    assert ET.fromstring(xs).find('.//visual/geometry/sphere/radius') is not None

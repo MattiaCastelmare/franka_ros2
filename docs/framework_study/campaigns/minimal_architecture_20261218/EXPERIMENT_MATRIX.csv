@@ -1,0 +1,13 @@
+exp_id,order,phase,config,scenario,seed,removed,n_removed,status,attempts,cell,started,finished,sim_ok,metrics_status,note
+P01,1,A,E0,S1,0,-,0,done,0,E001,,,True,ok,reused: hard_constraint_ablation_20261216 E001 (identical REF parameters)
+P02,2,A,E0,M1,0,-,0,done,0,E002,,,True,ok,reused: hard_constraint_ablation_20261216 E002 (identical REF parameters)
+P03,3,B,E1,S1,0,slew,1,done,1,P03r1,2026-12-18T16:12:03,2026-12-18T16:14:26,True,ok,attempt 0 (P03) invalid: QP 46 Hz with unchanged iterations (host slowdown 15:48-15:57); rerun
+P04,4,B,E1,M1,0,slew,1,done,1,P04r1,2026-12-18T16:14:45,2026-12-18T16:17:12,True,ok,attempt 0 (P04) invalid: QP 44 Hz with unchanged iterations (host slowdown 15:48-15:57); rerun
+P05,5,B,E2,S1,0,slew+link_speed_cap,2,done,1,P05r1,2026-12-18T16:17:31,2026-12-18T16:19:53,True,ok,attempt 0 (P05) invalid: QP 41 Hz with unchanged iterations (host slowdown 15:48-15:57); rerun
+P06,6,B,E2,M1,0,slew+link_speed_cap,2,done,0,P06,2026-12-18T15:57:27,2026-12-18T15:59:54,True,ok,
+P07,7,B,E3,S1,0,slew+link_speed_cap+velocity_envelope,3,done,0,P07,2026-12-18T16:00:13,2026-12-18T16:02:35,True,ok,
+P08,8,B,E3,M1,0,slew+link_speed_cap+velocity_envelope,3,done,0,P08,2026-12-18T16:02:54,2026-12-18T16:05:21,True,ok,
+P09,9,B,E4,S1,0,slew+link_speed_cap+velocity_envelope+joint_limits_hocbf,4,done,0,P09,2026-12-18T16:05:40,2026-12-18T16:08:02,True,ok,
+P10,10,B,E4,M1,0,slew+link_speed_cap+velocity_envelope+joint_limits_hocbf,4,done,0,P10,2026-12-18T16:08:22,2026-12-18T16:10:49,True,ok,
+P11,11,C,X1,S1,0,slew+velocity_envelope+joint_limits_hocbf,3,done,0,P11,2026-12-18T16:25:41,2026-12-18T16:28:04,True,ok,targeted extra: E4 + Link Speed Cap restored
+P12,12,C,X1,M1,0,slew+velocity_envelope+joint_limits_hocbf,3,done,0,P12,2026-12-18T16:28:23,2026-12-18T16:30:50,True,ok,targeted extra: E4 + Link Speed Cap restored

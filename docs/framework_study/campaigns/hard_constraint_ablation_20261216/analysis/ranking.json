@@ -1,0 +1,854 @@
+{
+ "seeds": [
+  "0"
+ ],
+ "n_configs": 33,
+ "n_compliant": 0,
+ "best": null,
+ "worst": "H3",
+ "worst_compliant": null,
+ "best_noncompliant_by_order": "H45",
+ "no_compliant_hard": true,
+ "candidate": "H45",
+ "candidate_kind": "least-unsafe (no compliant H config)",
+ "best_per_scenario": {
+  "S1": [
+   "H15",
+   0.5272
+  ],
+  "M1": [
+   "H5",
+   0.5038
+  ],
+  "M2": [
+   "H345",
+   0.5573
+  ]
+ },
+ "pareto": [
+  "A0",
+  "H12345",
+  "H1235",
+  "H15",
+  "H2",
+  "H235",
+  "H24",
+  "H25",
+  "H345",
+  "H4"
+ ],
+ "effects": [
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "score",
+   "mean_delta": -0.0066,
+   "n_pos": 8,
+   "n_neg": 8,
+   "consistent_improve": false
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "T",
+   "mean_delta": -0.0095,
+   "n_pos": 5,
+   "n_neg": 11
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "C",
+   "mean_delta": -0.0053,
+   "n_pos": 6,
+   "n_neg": 10
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "R",
+   "mean_delta": 0.0005,
+   "n_pos": 10,
+   "n_neg": 6
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "n_fail",
+   "mean_delta": 0.0625,
+   "n_pos": 5,
+   "n_neg": 6
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "P_S1",
+   "mean_delta": -0.0042,
+   "n_pos": 9,
+   "n_neg": 7,
+   "new_gate_fail": 3
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "P_M1",
+   "mean_delta": -0.031,
+   "n_pos": 3,
+   "n_neg": 13,
+   "new_gate_fail": 1
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "P_M2",
+   "mean_delta": 0.0203,
+   "n_pos": 8,
+   "n_neg": 8,
+   "new_gate_fail": 1
+  },
+  {
+   "family": "Link Speed Cap",
+   "digit": "1",
+   "metric": "P_M3",
+   "mean_delta": -0.0115,
+   "n_pos": 8,
+   "n_neg": 8,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "score",
+   "mean_delta": 0.0152,
+   "n_pos": 12,
+   "n_neg": 4,
+   "consistent_improve": false
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "T",
+   "mean_delta": 0.0179,
+   "n_pos": 11,
+   "n_neg": 5
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "C",
+   "mean_delta": 0.0053,
+   "n_pos": 9,
+   "n_neg": 7
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "R",
+   "mean_delta": 0.0472,
+   "n_pos": 14,
+   "n_neg": 2
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "n_fail",
+   "mean_delta": -0.3125,
+   "n_pos": 4,
+   "n_neg": 8
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "P_S1",
+   "mean_delta": 0.012,
+   "n_pos": 8,
+   "n_neg": 8,
+   "new_gate_fail": 2
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "P_M1",
+   "mean_delta": 0.0164,
+   "n_pos": 10,
+   "n_neg": 6,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "P_M2",
+   "mean_delta": 0.0202,
+   "n_pos": 12,
+   "n_neg": 4,
+   "new_gate_fail": 1
+  },
+  {
+   "family": "Acceleration Bounds",
+   "digit": "2",
+   "metric": "P_M3",
+   "mean_delta": 0.0121,
+   "n_pos": 10,
+   "n_neg": 6,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "score",
+   "mean_delta": -0.0107,
+   "n_pos": 6,
+   "n_neg": 10,
+   "consistent_improve": false
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "T",
+   "mean_delta": -0.0137,
+   "n_pos": 4,
+   "n_neg": 12
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "C",
+   "mean_delta": -0.0123,
+   "n_pos": 6,
+   "n_neg": 10
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "R",
+   "mean_delta": 0.0101,
+   "n_pos": 11,
+   "n_neg": 5
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "n_fail",
+   "mean_delta": 0.4375,
+   "n_pos": 9,
+   "n_neg": 3
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "P_S1",
+   "mean_delta": -0.0027,
+   "n_pos": 8,
+   "n_neg": 8,
+   "new_gate_fail": 3
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "P_M1",
+   "mean_delta": -0.0142,
+   "n_pos": 5,
+   "n_neg": 11,
+   "new_gate_fail": 3
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "P_M2",
+   "mean_delta": -0.0125,
+   "n_pos": 8,
+   "n_neg": 8,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Velocity Envelope",
+   "digit": "3",
+   "metric": "P_M3",
+   "mean_delta": -0.0133,
+   "n_pos": 7,
+   "n_neg": 9,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "score",
+   "mean_delta": -0.0071,
+   "n_pos": 7,
+   "n_neg": 9,
+   "consistent_improve": false
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "T",
+   "mean_delta": -0.0094,
+   "n_pos": 8,
+   "n_neg": 8
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "C",
+   "mean_delta": -0.0096,
+   "n_pos": 6,
+   "n_neg": 10
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "R",
+   "mean_delta": 0.0144,
+   "n_pos": 7,
+   "n_neg": 8
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "n_fail",
+   "mean_delta": 0.1875,
+   "n_pos": 7,
+   "n_neg": 6
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "P_S1",
+   "mean_delta": -0.0233,
+   "n_pos": 3,
+   "n_neg": 13,
+   "new_gate_fail": 2
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "P_M1",
+   "mean_delta": 0.0006,
+   "n_pos": 9,
+   "n_neg": 7,
+   "new_gate_fail": 3
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "P_M2",
+   "mean_delta": -0.019,
+   "n_pos": 6,
+   "n_neg": 10,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Position Braking",
+   "digit": "4",
+   "metric": "P_M3",
+   "mean_delta": 0.0134,
+   "n_pos": 8,
+   "n_neg": 8,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "score",
+   "mean_delta": -0.0002,
+   "n_pos": 9,
+   "n_neg": 7,
+   "consistent_improve": false
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "T",
+   "mean_delta": -0.0592,
+   "n_pos": 0,
+   "n_neg": 16
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "C",
+   "mean_delta": 0.0204,
+   "n_pos": 10,
+   "n_neg": 6
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "R",
+   "mean_delta": 0.1725,
+   "n_pos": 16,
+   "n_neg": 0
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "n_fail",
+   "mean_delta": -2.5625,
+   "n_pos": 1,
+   "n_neg": 14
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "P_S1",
+   "mean_delta": 0.0397,
+   "n_pos": 13,
+   "n_neg": 3,
+   "new_gate_fail": 1
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "P_M1",
+   "mean_delta": 0.0095,
+   "n_pos": 9,
+   "n_neg": 7,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "P_M2",
+   "mean_delta": -0.0491,
+   "n_pos": 2,
+   "n_neg": 14,
+   "new_gate_fail": 0
+  },
+  {
+   "family": "Slew Rate",
+   "digit": "5",
+   "metric": "P_M3",
+   "mean_delta": -0.001,
+   "n_pos": 10,
+   "n_neg": 6,
+   "new_gate_fail": 0
+  }
+ ],
+ "interactions": [
+  {
+   "pair": "Link Speed Cap x Position Braking",
+   "metric": "n_fail",
+   "interaction": 0.9375
+  },
+  {
+   "pair": "Acceleration Bounds x Position Braking",
+   "metric": "n_fail",
+   "interaction": 0.5625
+  },
+  {
+   "pair": "Position Braking x Slew Rate",
+   "metric": "n_fail",
+   "interaction": 0.5625
+  },
+  {
+   "pair": "Link Speed Cap x Slew Rate",
+   "metric": "n_fail",
+   "interaction": 0.4375
+  },
+  {
+   "pair": "Link Speed Cap x Velocity Envelope",
+   "metric": "n_fail",
+   "interaction": -0.3125
+  },
+  {
+   "pair": "Acceleration Bounds x Slew Rate",
+   "metric": "n_fail",
+   "interaction": 0.3125
+  },
+  {
+   "pair": "Velocity Envelope x Slew Rate",
+   "metric": "n_fail",
+   "interaction": 0.3125
+  },
+  {
+   "pair": "Link Speed Cap x Acceleration Bounds",
+   "metric": "n_fail",
+   "interaction": 0.1875
+  },
+  {
+   "pair": "Acceleration Bounds x Velocity Envelope",
+   "metric": "n_fail",
+   "interaction": -0.1875
+  },
+  {
+   "pair": "Velocity Envelope x Position Braking",
+   "metric": "n_fail",
+   "interaction": 0.0625
+  },
+  {
+   "pair": "Link Speed Cap x Acceleration Bounds",
+   "metric": "score",
+   "interaction": -0.0181
+  },
+  {
+   "pair": "Link Speed Cap x Slew Rate",
+   "metric": "score",
+   "interaction": 0.0115
+  }
+ ],
+ "order": [
+  {
+   "rank": 1,
+   "config": "H45",
+   "compliant": false,
+   "score": 0.4443,
+   "T": 0.2811,
+   "C": 0.4912,
+   "R": 0.9677,
+   "n_fail": 2,
+   "fails": "d_safe;self_collision"
+  },
+  {
+   "rank": 2,
+   "config": "H345",
+   "compliant": false,
+   "score": 0.4761,
+   "T": 0.3061,
+   "C": 0.5331,
+   "R": 0.9854,
+   "n_fail": 3,
+   "fails": "d_safe;reflex"
+  },
+  {
+   "rank": 3,
+   "config": "A0",
+   "compliant": false,
+   "score": 0.4985,
+   "T": 0.3568,
+   "C": 0.5286,
+   "R": 1.0,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 4,
+   "config": "H1235",
+   "compliant": false,
+   "score": 0.5015,
+   "T": 0.3551,
+   "C": 0.5372,
+   "R": 1.0,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 5,
+   "config": "H15",
+   "compliant": false,
+   "score": 0.5151,
+   "T": 0.3619,
+   "C": 0.5636,
+   "R": 0.9856,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 6,
+   "config": "H235",
+   "compliant": false,
+   "score": 0.5274,
+   "T": 0.3835,
+   "C": 0.5665,
+   "R": 0.9989,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 7,
+   "config": "H25",
+   "compliant": false,
+   "score": 0.5247,
+   "T": 0.4049,
+   "C": 0.5405,
+   "R": 0.9926,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 8,
+   "config": "H135",
+   "compliant": false,
+   "score": 0.4894,
+   "T": 0.3418,
+   "C": 0.5249,
+   "R": 0.9939,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 9,
+   "config": "H245",
+   "compliant": false,
+   "score": 0.5071,
+   "T": 0.3573,
+   "C": 0.5487,
+   "R": 0.9936,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 10,
+   "config": "H125",
+   "compliant": false,
+   "score": 0.4802,
+   "T": 0.3218,
+   "C": 0.5233,
+   "R": 0.9993,
+   "n_fail": 3,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 11,
+   "config": "H5",
+   "compliant": false,
+   "score": 0.5051,
+   "T": 0.3748,
+   "C": 0.5282,
+   "R": 0.9875,
+   "n_fail": 4,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 12,
+   "config": "H145",
+   "compliant": false,
+   "score": 0.5215,
+   "T": 0.3771,
+   "C": 0.5623,
+   "R": 0.9882,
+   "n_fail": 4,
+   "fails": "contact;d_safe;reflex"
+  },
+  {
+   "rank": 13,
+   "config": "H12345",
+   "compliant": false,
+   "score": 0.5055,
+   "T": 0.3439,
+   "C": 0.5572,
+   "R": 1.0,
+   "n_fail": 5,
+   "fails": "contact;d_safe;reflex"
+  },
+  {
+   "rank": 14,
+   "config": "H2345",
+   "compliant": false,
+   "score": 0.4873,
+   "T": 0.353,
+   "C": 0.508,
+   "R": 0.9979,
+   "n_fail": 5,
+   "fails": "contact;d_safe;reflex"
+  },
+  {
+   "rank": 15,
+   "config": "H35",
+   "compliant": false,
+   "score": 0.4999,
+   "T": 0.3391,
+   "C": 0.5526,
+   "R": 0.9858,
+   "n_fail": 5,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 16,
+   "config": "H1245",
+   "compliant": false,
+   "score": 0.4999,
+   "T": 0.3322,
+   "C": 0.5569,
+   "R": 0.9983,
+   "n_fail": 5,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 17,
+   "config": "H134",
+   "compliant": false,
+   "score": 0.4871,
+   "T": 0.3982,
+   "C": 0.4862,
+   "R": 0.8904,
+   "n_fail": 5,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 18,
+   "config": "H123",
+   "compliant": false,
+   "score": 0.5053,
+   "T": 0.4284,
+   "C": 0.5018,
+   "R": 0.8677,
+   "n_fail": 5,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 19,
+   "config": "H234",
+   "compliant": false,
+   "score": 0.5111,
+   "T": 0.407,
+   "C": 0.5328,
+   "R": 0.8824,
+   "n_fail": 5,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 20,
+   "config": "H1345",
+   "compliant": false,
+   "score": 0.4981,
+   "T": 0.3761,
+   "C": 0.5114,
+   "R": 0.9877,
+   "n_fail": 6,
+   "fails": "contact;d_safe;reflex"
+  },
+  {
+   "rank": 21,
+   "config": "H124",
+   "compliant": false,
+   "score": 0.4743,
+   "T": 0.3651,
+   "C": 0.4894,
+   "R": 0.8977,
+   "n_fail": 6,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 22,
+   "config": "H2",
+   "compliant": false,
+   "score": 0.5327,
+   "T": 0.446,
+   "C": 0.543,
+   "R": 0.8765,
+   "n_fail": 6,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 23,
+   "config": "H1",
+   "compliant": false,
+   "score": 0.4963,
+   "T": 0.3894,
+   "C": 0.5354,
+   "R": 0.8009,
+   "n_fail": 6,
+   "fails": "contact;d_safe;singularity"
+  },
+  {
+   "rank": 24,
+   "config": "H4",
+   "compliant": false,
+   "score": 0.5267,
+   "T": 0.435,
+   "C": 0.5459,
+   "R": 0.8525,
+   "n_fail": 6,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 25,
+   "config": "H12",
+   "compliant": false,
+   "score": 0.5179,
+   "T": 0.43,
+   "C": 0.5295,
+   "R": 0.8613,
+   "n_fail": 6,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 26,
+   "config": "H24",
+   "compliant": false,
+   "score": 0.5698,
+   "T": 0.5064,
+   "C": 0.5746,
+   "R": 0.8337,
+   "n_fail": 6,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 27,
+   "config": "H1234",
+   "compliant": false,
+   "score": 0.4697,
+   "T": 0.4027,
+   "C": 0.4672,
+   "R": 0.7813,
+   "n_fail": 7,
+   "fails": "contact;d_safe;singularity"
+  },
+  {
+   "rank": 28,
+   "config": "H23",
+   "compliant": false,
+   "score": 0.4918,
+   "T": 0.3891,
+   "C": 0.5085,
+   "R": 0.8789,
+   "n_fail": 7,
+   "fails": "contact;d_safe;self_collision"
+  },
+  {
+   "rank": 29,
+   "config": "H34",
+   "compliant": false,
+   "score": 0.4735,
+   "T": 0.365,
+   "C": 0.5004,
+   "R": 0.8407,
+   "n_fail": 7,
+   "fails": "contact;d_safe"
+  },
+  {
+   "rank": 30,
+   "config": "H0",
+   "compliant": false,
+   "score": 0.4786,
+   "T": 0.4074,
+   "C": 0.5081,
+   "R": 0.666,
+   "n_fail": 7,
+   "fails": "contact;d_safe;singularity"
+  },
+  {
+   "rank": 31,
+   "config": "H14",
+   "compliant": false,
+   "score": 0.4761,
+   "T": 0.4022,
+   "C": 0.5004,
+   "R": 0.7001,
+   "n_fail": 7,
+   "fails": "contact;d_safe;singularity"
+  },
+  {
+   "rank": 32,
+   "config": "H13",
+   "compliant": false,
+   "score": 0.4943,
+   "T": 0.3818,
+   "C": 0.5536,
+   "R": 0.7338,
+   "n_fail": 7,
+   "fails": "contact;d_safe;singularity"
+  },
+  {
+   "rank": 33,
+   "config": "H3",
+   "compliant": false,
+   "score": 0.4814,
+   "T": 0.4034,
+   "C": 0.5023,
+   "R": 0.7386,
+   "n_fail": 8,
+   "fails": "contact;d_safe"
+  }
+ ]
+}

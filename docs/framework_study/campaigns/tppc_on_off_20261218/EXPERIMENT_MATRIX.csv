@@ -1,0 +1,7 @@
+exp_id,order,phase,config,scenario,seed,removed,n_removed,status,attempts,cell,started,finished,sim_ok,metrics_status,note
+R01,1,R,E0,S1,0,"REF reused (TPPC on, no study log)",0,done,0,E001,,,True,ok,reused: hard_constraint_ablation_20261216 E001 (identical REF parameters)
+R02,2,R,E0,M1,0,"REF reused (TPPC on, no study log)",0,done,0,E002,,,True,ok,reused: hard_constraint_ablation_20261216 E002 (identical REF parameters)
+P01,3,A,B,S1,0,"HOCBF only (TPPC off, shadow logged)",0,done,0,P01,2026-12-18T19:34:27,2026-12-18T19:36:50,True,ok,
+P02,4,A,T,S1,0,HOCBF + TPPC v0 (REF),0,done,0,P02,2026-12-18T19:37:08,2026-12-18T19:39:35,True,ok,
+P03,5,A,B,M1,0,"HOCBF only (TPPC off, shadow logged)",0,done,2,P03r2,2026-12-18T22:22:23,2026-12-18T22:24:51,True,ok,"attempt 0 invalid: QP 67-68 Hz (host slowdown, display modeset events); attempt 1 invalid: QP 93 / 71 Hz, laptop on battery (AC offline); rerun on AC power (plan section 9 changes 1-2)"
+P04,6,A,T,M1,0,HOCBF + TPPC v0 (REF),0,done,2,P04r2,2026-12-18T22:25:09,2026-12-18T22:27:37,True,ok,"attempt 0 invalid: QP 67-68 Hz (host slowdown, display modeset events); attempt 1 invalid: QP 93 / 71 Hz, laptop on battery (AC offline); rerun on AC power (plan section 9 changes 1-2)"

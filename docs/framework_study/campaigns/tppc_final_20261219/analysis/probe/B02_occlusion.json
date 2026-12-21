@@ -1,0 +1,43 @@
+{
+ "cell": "B02_M1_s0_B",
+ "cp": "fr3_link5#1",
+ "camera": [
+  1.993009,
+  0.032024,
+  1.080394
+ ],
+ "rows": [
+  {
+   "t": 25.3,
+   "truth_gap": 0.1113,
+   "nearest_visible": false,
+   "visible_gap": 0.1713,
+   "excess": 0.06,
+   "normal_to_camera_deg": 170.4
+  },
+  {
+   "t": 25.5,
+   "truth_gap": 0.1065,
+   "nearest_visible": false,
+   "visible_gap": 0.1584,
+   "excess": 0.0519,
+   "normal_to_camera_deg": 162.6
+  },
+  {
+   "t": 25.6,
+   "truth_gap": 0.1066,
+   "nearest_visible": false,
+   "visible_gap": 0.1568,
+   "excess": 0.0502,
+   "normal_to_camera_deg": 161.2
+  },
+  {
+   "t": 25.7,
+   "truth_gap": 0.1048,
+   "nearest_visible": false,
+   "visible_gap": 0.1523,
+   "excess": 0.0475,
+   "normal_to_camera_deg": 158.6
+  }
+ ]
+}

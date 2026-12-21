@@ -1,0 +1,34 @@
+config,removed,n_enabled,complete,n_scen,compliant,n_fail,fails,viol_int,T,C,R,score,P_S1,P_M1,P_M2,P_M3,ok_S1,ok_M1,ok_M2,ok_M3,rank
+H45,Position Braking+Slew Rate,3,True,4,False,2,d_safe;self_collision,0.02294,0.2811,0.4912,0.9677,0.4443,0.4747,0.4159,0.507,0.3796,True,True,False,False,1
+H345,Velocity Envelope+Position Braking+Slew Rate,2,True,4,False,3,d_safe;reflex,0.00022,0.3061,0.5331,0.9854,0.4761,0.5103,0.4757,0.5573,0.3612,True,False,True,False,2
+A0,-,5,True,4,False,3,contact;d_safe,0.10038,0.3568,0.5286,1.0,0.4985,0.5107,0.4551,0.6151,0.4129,True,True,False,False,3
+H1235,Link Speed Cap+Acceleration Bounds+Velocity Envelope+Slew Rate,1,True,4,False,3,contact;d_safe,0.10376,0.3551,0.5372,1.0,0.5015,0.5249,0.4593,0.6903,0.3316,True,True,False,False,4
+H15,Link Speed Cap+Slew Rate,3,True,4,False,3,contact;d_safe,0.1046,0.3619,0.5636,0.9856,0.5151,0.5272,0.4711,0.6491,0.4128,True,True,False,False,5
+H235,Acceleration Bounds+Velocity Envelope+Slew Rate,2,True,4,False,3,contact;d_safe,0.1148,0.3835,0.5665,0.9989,0.5274,0.5093,0.4784,0.6651,0.4567,True,True,False,False,6
+H25,Acceleration Bounds+Slew Rate,3,True,4,False,3,contact;d_safe,0.11639,0.4049,0.5405,0.9926,0.5247,0.5241,0.4872,0.6807,0.4069,True,True,False,False,7
+H135,Link Speed Cap+Velocity Envelope+Slew Rate,2,True,4,False,3,contact;d_safe,0.12243,0.3418,0.5249,0.9939,0.4894,0.4968,0.4516,0.6722,0.337,True,True,False,False,8
+H245,Acceleration Bounds+Position Braking+Slew Rate,2,True,4,False,3,contact;d_safe,0.14375,0.3573,0.5487,0.9936,0.5071,0.4691,0.4799,0.673,0.4063,True,True,False,False,9
+H125,Link Speed Cap+Acceleration Bounds+Slew Rate,2,True,4,False,3,contact;d_safe,0.14929,0.3218,0.5233,0.9993,0.4802,0.4848,0.4549,0.658,0.3232,True,True,False,False,10
+H5,Slew Rate,4,True,4,False,4,contact;d_safe,0.13471,0.3748,0.5282,0.9875,0.5051,0.5073,0.5038,0.6509,0.3583,True,True,False,False,11
+H145,Link Speed Cap+Position Braking+Slew Rate,2,True,4,False,4,contact;d_safe;reflex,0.1612,0.3771,0.5623,0.9882,0.5215,0.5059,0.4893,0.6698,0.4212,True,True,False,False,12
+H12345,Link Speed Cap+Acceleration Bounds+Velocity Envelope+Position Braking+Slew Rate,0,True,4,False,5,contact;d_safe;reflex,0.07056,0.3439,0.5572,1.0,0.5055,0.4058,0.4994,0.6564,0.4603,True,False,False,False,13
+H2345,Acceleration Bounds+Velocity Envelope+Position Braking+Slew Rate,1,True,4,False,5,contact;d_safe;reflex,0.11438,0.353,0.508,0.9979,0.4873,0.4948,0.476,0.5459,0.4323,True,True,False,False,14
+H35,Velocity Envelope+Slew Rate,3,True,4,False,5,contact;d_safe,0.12179,0.3391,0.5526,0.9858,0.4999,0.5402,0.4541,0.605,0.4002,False,True,False,False,15
+H1245,Link Speed Cap+Acceleration Bounds+Position Braking+Slew Rate,1,True,4,False,5,contact;d_safe,0.16979,0.3322,0.5569,0.9983,0.4999,0.4775,0.4836,0.5993,0.4393,False,True,False,False,16
+H134,Link Speed Cap+Velocity Envelope+Position Braking,2,True,4,False,5,contact;d_safe,0.7486,0.3982,0.4862,0.8904,0.4871,0.4801,0.452,0.6267,0.3895,True,False,False,False,17
+H123,Link Speed Cap+Acceleration Bounds+Velocity Envelope,2,True,4,False,5,contact;d_safe,0.89031,0.4284,0.5018,0.8677,0.5053,0.511,0.4885,0.7065,0.3153,True,False,False,False,18
+H234,Acceleration Bounds+Velocity Envelope+Position Braking,2,True,4,False,5,contact;d_safe,0.90282,0.407,0.5328,0.8824,0.5111,0.4857,0.4493,0.7184,0.3912,True,False,False,False,19
+H1345,Link Speed Cap+Velocity Envelope+Position Braking+Slew Rate,1,True,4,False,6,contact;d_safe;reflex,0.21747,0.3761,0.5114,0.9877,0.4981,0.5213,0.4714,0.6144,0.3854,True,False,False,False,20
+H124,Link Speed Cap+Acceleration Bounds+Position Braking,2,True,4,False,6,contact;d_safe,0.80969,0.3651,0.4894,0.8977,0.4743,0.4461,0.3797,0.6656,0.4057,True,False,False,False,21
+H2,Acceleration Bounds,4,True,4,False,6,contact;d_safe,0.84174,0.446,0.543,0.8765,0.5327,0.5178,0.5122,0.71,0.3907,True,False,False,False,22
+H1,Link Speed Cap,4,True,4,False,6,contact;d_safe;singularity,0.87873,0.3894,0.5354,0.8009,0.4963,0.4619,0.4156,0.644,0.4635,False,False,False,False,23
+H4,Position Braking,4,True,4,False,6,contact;d_safe,1.00246,0.435,0.5459,0.8525,0.5267,0.52,0.5351,0.6802,0.3714,True,False,False,False,24
+H12,Link Speed Cap+Acceleration Bounds,3,True,4,False,6,contact;d_safe,1.13485,0.43,0.5295,0.8613,0.5179,0.5094,0.4956,0.7112,0.3553,True,False,False,False,25
+H24,Acceleration Bounds+Position Braking,3,True,4,False,6,contact;d_safe,1.83436,0.5064,0.5746,0.8337,0.5698,0.4937,0.5454,0.7213,0.519,True,False,False,False,26
+H1234,Link Speed Cap+Acceleration Bounds+Velocity Envelope+Position Braking,1,True,4,False,7,contact;d_safe;singularity,0.6578,0.4027,0.4672,0.7813,0.4697,0.391,0.4095,0.7055,0.3726,False,False,False,False,27
+H23,Acceleration Bounds+Velocity Envelope,3,True,4,False,7,contact;d_safe;self_collision,0.72375,0.3891,0.5085,0.8789,0.4918,0.5069,0.5083,0.5411,0.4109,True,False,False,False,28
+H34,Velocity Envelope+Position Braking,3,True,4,False,7,contact;d_safe,0.90445,0.365,0.5004,0.8407,0.4735,0.4065,0.4634,0.701,0.3233,False,False,False,False,29
+H0,-,5,True,4,False,7,contact;d_safe;singularity,1.05455,0.4074,0.5081,0.666,0.4786,0.371,0.4648,0.6743,0.4043,False,False,False,False,30
+H14,Link Speed Cap+Position Braking,3,True,4,False,7,contact;d_safe;singularity,1.29907,0.4022,0.5004,0.7001,0.4761,0.3872,0.4549,0.6928,0.3697,False,False,False,False,31
+H13,Link Speed Cap+Velocity Envelope,3,True,4,False,7,contact;d_safe;singularity,1.41988,0.3818,0.5536,0.7338,0.4943,0.4917,0.3512,0.6878,0.4465,True,False,False,False,32
+H3,Velocity Envelope,4,True,4,False,8,contact;d_safe,2.36138,0.4034,0.5023,0.7386,0.4814,0.3582,0.4745,0.6931,0.3999,False,False,False,False,33

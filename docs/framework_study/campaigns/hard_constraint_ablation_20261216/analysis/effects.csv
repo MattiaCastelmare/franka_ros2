@@ -1,0 +1,46 @@
+consistent_improve,digit,family,mean_delta,metric,n_neg,n_pos,new_gate_fail
+False,1,Link Speed Cap,-0.0066,score,8,8,
+,1,Link Speed Cap,-0.0095,T,11,5,
+,1,Link Speed Cap,-0.0053,C,10,6,
+,1,Link Speed Cap,0.0005,R,6,10,
+,1,Link Speed Cap,0.0625,n_fail,6,5,
+,1,Link Speed Cap,-0.0042,P_S1,7,9,3
+,1,Link Speed Cap,-0.031,P_M1,13,3,1
+,1,Link Speed Cap,0.0203,P_M2,8,8,1
+,1,Link Speed Cap,-0.0115,P_M3,8,8,0
+False,2,Acceleration Bounds,0.0152,score,4,12,
+,2,Acceleration Bounds,0.0179,T,5,11,
+,2,Acceleration Bounds,0.0053,C,7,9,
+,2,Acceleration Bounds,0.0472,R,2,14,
+,2,Acceleration Bounds,-0.3125,n_fail,8,4,
+,2,Acceleration Bounds,0.012,P_S1,8,8,2
+,2,Acceleration Bounds,0.0164,P_M1,6,10,0
+,2,Acceleration Bounds,0.0202,P_M2,4,12,1
+,2,Acceleration Bounds,0.0121,P_M3,6,10,0
+False,3,Velocity Envelope,-0.0107,score,10,6,
+,3,Velocity Envelope,-0.0137,T,12,4,
+,3,Velocity Envelope,-0.0123,C,10,6,
+,3,Velocity Envelope,0.0101,R,5,11,
+,3,Velocity Envelope,0.4375,n_fail,3,9,
+,3,Velocity Envelope,-0.0027,P_S1,8,8,3
+,3,Velocity Envelope,-0.0142,P_M1,11,5,3
+,3,Velocity Envelope,-0.0125,P_M2,8,8,0
+,3,Velocity Envelope,-0.0133,P_M3,9,7,0
+False,4,Position Braking,-0.0071,score,9,7,
+,4,Position Braking,-0.0094,T,8,8,
+,4,Position Braking,-0.0096,C,10,6,
+,4,Position Braking,0.0144,R,8,7,
+,4,Position Braking,0.1875,n_fail,6,7,
+,4,Position Braking,-0.0233,P_S1,13,3,2
+,4,Position Braking,0.0006,P_M1,7,9,3
+,4,Position Braking,-0.019,P_M2,10,6,0
+,4,Position Braking,0.0134,P_M3,8,8,0
+False,5,Slew Rate,-0.0002,score,7,9,
+,5,Slew Rate,-0.0592,T,16,0,
+,5,Slew Rate,0.0204,C,6,10,
+,5,Slew Rate,0.1725,R,0,16,
+,5,Slew Rate,-2.5625,n_fail,14,1,
+,5,Slew Rate,0.0397,P_S1,3,13,1
+,5,Slew Rate,0.0095,P_M1,7,9,0
+,5,Slew Rate,-0.0491,P_M2,14,2,0
+,5,Slew Rate,-0.001,P_M3,6,10,0

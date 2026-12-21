@@ -1,0 +1,29 @@
+{
+ "created": "2026-12-19T20:04:10",
+ "n_experiments": 12,
+ "counts": {
+  "pending": 0,
+  "running": 0,
+  "done": 20,
+  "failed": 0
+ },
+ "next_experiment": null,
+ "last_written": "2026-12-19T21:23:40",
+ "resume_command": "cd /home/mattia/Git/franka_ros2/docs/framework_study/campaigns/tppc_final_20261219/scripts && nohup python3 -I campaign_runner.py run >> ../logs/runner.out 2>&1 &",
+ "build_fingerprint": {
+  "cbf_safety_filter.py": "56cca720d7cca652",
+  "cbf_hard_limits.py": "a7d4e41b30c4ffd9",
+  "cbf_state_rows.py": "564fbaa18b90c683",
+  "tppc.py": "8b8f63abb3d8c227",
+  "tppc_qp.py": "7f395b5d91092d06",
+  "fr3_control.yaml": "5b1f680b3e24d91c",
+  "scenarios.yaml": "79e038f2f05c7b06",
+  "truth_geometry.py": "ccc819243a131ad1"
+ },
+ "runner_pid": null,
+ "runner_started": "2026-12-19T21:02:05",
+ "waiting_for_ac": null,
+ "current": null,
+ "last_completed": "PX1v",
+ "last_completed_at": "2026-12-19T21:23:40"
+}

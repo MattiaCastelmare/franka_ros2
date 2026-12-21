@@ -32,6 +32,9 @@ circulation row is therefore coupled to the barrier row in the QP metric, and v1
 | base | L01 C (go-around) | 0.139 m | 0 s | – | – | – | 5.3 / 85 | 100 | **0 passages**: never beyond 135° on the circle, stays in front of the ball (x 0.33–0.41 m), returns with the reference every cycle |
 | 1 | T01 TPPC v0 | 0.129 m | 0 s | (net laps invalid, see below) | – | (x-retreat metric invalid, see below) | 8.9 / 195 | 100 | **Goes around the ball every cycle**: 5 passages behind it on the robot side (x ≈ 0.11–0.19 m vs ball 0.40 m), truth gap 0.130–0.158 m during the passes; rejoins the path (< 5 cm) 2.5–3 s later at 30–58° for 4 of 5 (the 5th is cut by the episode end), skipping about the 215°→30° arc through the circle interior (≤ 0.30 m off-path) because the time-indexed reference is a cycle ahead; within 5 cm of the path 23 % of the time; rougher |
 
+> **Video retention (2026-12-20, C-130).** Kept: `r6_iter4` (contains every panel of iterations 2 and 3) and `r6_iter1_onpath_geometry.png`. The other videos named here were deleted; reasons and
+> regeneration: [`TPPC_CLEANUP_SECOND_PASS.md`](../TPPC_CLEANUP_SECOND_PASS.md).
+
 Iteration 1 outputs:
 - `videos/r6_iter1_onpath_C_vs_TPPCv0_sync_1x.mp4`. The playback camera drifted in this session's renders; it is a
   rendering artefact, not robot motion.

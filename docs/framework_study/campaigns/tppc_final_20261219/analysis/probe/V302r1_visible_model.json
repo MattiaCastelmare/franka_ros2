@@ -1,0 +1,24 @@
+{
+ "cell": "V302r1_M1_s0_V3",
+ "cp": "fr3_link5#1",
+ "shell": 0.16,
+ "dil": 0.02,
+ "rows": [
+  {
+   "t": 25.5,
+   "truth_gap": 0.0851,
+   "visible_gap": 0.1274,
+   "surviving_gap": 0.1379,
+   "visible_pts": 19252,
+   "surviving_pts": 16079
+  },
+  {
+   "t": 25.72,
+   "truth_gap": 0.0771,
+   "visible_gap": 0.1254,
+   "surviving_gap": 0.1377,
+   "visible_pts": 19259,
+   "surviving_pts": 15263
+  }
+ ]
+}

@@ -1,0 +1,291 @@
+{
+ "cell": "/home/user/tppc_final_20261219/cells/AX1v_X1_s0_A",
+ "tppc_enabled": false,
+ "shadow": true,
+ "isolation": {
+  "ticks": 3004,
+  "qp_target_max_abs_err": 0.0,
+  "applied_bias_max": 0.0,
+  "shadow_bias_max": 7.233157309746705,
+  "kkt_res_p99": 0.003152762327328491,
+  "kkt_res_max": 0.06575389911587602,
+  "P_qq": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "levels": {
+   "0": 3004
+  }
+ },
+ "decomposition": {
+  "valid_ticks": 1532,
+  "w_ge_05_ticks": 2287,
+  "c_ratio": {
+   "n": 1532,
+   "mean": -0.07877905931716467,
+   "median": -0.047387377693694874,
+   "p10": -0.36090135051386624,
+   "p90": 0.2535013291453239
+  },
+  "classes": {
+   "survives": 1376,
+   "attenuated": 113,
+   "cancelled": 38,
+   "reversed": 5
+  },
+  "mean_on_valid": {
+   "mt_nom": -0.3224370753860463,
+   "mt_b": 1.0667271682255233,
+   "mt_ref": -0.3224370753860463,
+   "mt_dq": 0.1973965011836355,
+   "mt_safe": -0.12504057420241083,
+   "mn_nom": -1.5902481959241153,
+   "mn_b": 1.2185905520209817,
+   "mn_ref": -1.5902481959241153,
+   "mn_dq": 1.531832069617038,
+   "mn_safe": -0.0584161263070775,
+   "ct_jd": -0.04266164675717331,
+   "cn_jd": -0.014230488664344074
+  },
+  "family_mt_on_valid": {
+   "obs": 0.2819207322742544,
+   "sc": 0.0,
+   "qlim": 0.0,
+   "sing": -7.341734840096909e-21,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "state": -0.0001355637279191148,
+   "slew": -0.08440079182251446
+  },
+  "family_mn_on_valid": {
+   "obs": 1.7601970932569808,
+   "sc": 0.0,
+   "qlim": 0.0,
+   "sing": -9.269481074040714e-21,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "state": -0.0007325990012168749,
+   "slew": -0.22765188441376755
+  },
+  "family_vs_bias_sign": {
+   "obs": {
+    "mean_signed": 0.2819207322742544,
+    "share_opposing": 0.13446475195822455
+   },
+   "sc": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "qlim": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "sing": {
+    "mean_signed": -7.341734840096909e-21,
+    "share_opposing": 0.0
+   },
+   "cap": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "spd": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "ssb": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "state": {
+    "mean_signed": -0.0001355637279191148,
+    "share_opposing": 0.0013054830287206266
+   },
+   "slew": {
+    "mean_signed": -0.08440079182251446,
+    "share_opposing": 0.0039164490861618795
+   }
+  }
+ },
+ "encounters": [
+  {
+   "t0": 3.45,
+   "t1": 7.29,
+   "cls": "retreat",
+   "truth_min_gap": 0.1177,
+   "max_depth": 0.196,
+   "enc_prog": 0.308,
+   "tan_share": 0.676,
+   "rejoin_s": 1.07,
+   "reversal_deg": 125.7,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.08,
+   "t_perceived_min": 6.46,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.81,
+   "w_mean": 0.92,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.23,
+   "base_cos_mean": -0.07,
+   "vt_mean": -0.036,
+   "mt_b_mean": 1.021,
+   "mt_safe_minus_nom_mean": 0.152,
+   "t_act": 2.65,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.063,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.312
+  },
+  {
+   "t0": 9.47,
+   "t1": 13.3,
+   "cls": "retreat",
+   "truth_min_gap": 0.1181,
+   "max_depth": 0.194,
+   "enc_prog": 0.302,
+   "tan_share": 0.677,
+   "rejoin_s": 1.03,
+   "reversal_deg": 127.0,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.084,
+   "t_perceived_min": 12.46,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 4.44,
+   "w_mean": 0.92,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.24,
+   "base_cos_mean": -0.09,
+   "vt_mean": -0.04,
+   "mt_b_mean": 1.018,
+   "mt_safe_minus_nom_mean": 0.138,
+   "t_act": 8.02,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.184,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.301
+  },
+  {
+   "t0": 15.47,
+   "t1": 19.3,
+   "cls": "retreat",
+   "truth_min_gap": 0.1184,
+   "max_depth": 0.194,
+   "enc_prog": 0.303,
+   "tan_share": 0.676,
+   "rejoin_s": 1.05,
+   "reversal_deg": 126.1,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.088,
+   "t_perceived_min": 18.5,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 4.5,
+   "w_mean": 0.92,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.22,
+   "base_cos_mean": 0.11,
+   "vt_mean": -0.015,
+   "mt_b_mean": 0.926,
+   "mt_safe_minus_nom_mean": 0.101,
+   "t_act": 14.0,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.185,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.296
+  },
+  {
+   "t0": 21.47,
+   "t1": 25.31,
+   "cls": "retreat",
+   "truth_min_gap": 0.1182,
+   "max_depth": 0.194,
+   "enc_prog": 0.302,
+   "tan_share": 0.68,
+   "rejoin_s": 0.96,
+   "reversal_deg": 130.3,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.097,
+   "t_perceived_min": 24.22,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 4.22,
+   "w_mean": 0.92,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.22,
+   "base_cos_mean": 0.02,
+   "vt_mean": -0.029,
+   "mt_b_mean": 0.95,
+   "mt_safe_minus_nom_mean": 0.109,
+   "t_act": 20.0,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.185,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.297
+  },
+  {
+   "t0": 27.47,
+   "t1": 29.95,
+   "cls": "retreat",
+   "truth_min_gap": 0.1179,
+   "max_depth": 0.173,
+   "enc_prog": 0.468,
+   "tan_share": 0.708,
+   "rejoin_s": 0.0,
+   "reversal_deg": 0.0,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.103,
+   "t_perceived_min": 29.92,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.91,
+   "w_mean": 1.0,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.02,
+   "base_cos_mean": -0.28,
+   "vt_mean": 0.054,
+   "mt_b_mean": 0.744,
+   "mt_safe_minus_nom_mean": 0.093,
+   "t_act": 26.02,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.183,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.296
+  }
+ ],
+ "paired": [],
+ "src_share_w": {
+  "goal": 1.0,
+  "obstacle": 0.0,
+  "fast": 0.0
+ },
+ "w_active_frac": 0.832,
+ "flips_total": 0
+}

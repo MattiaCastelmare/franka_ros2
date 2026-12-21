@@ -1,0 +1,291 @@
+{
+ "cell": "/home/user/tppc_unified_20261218/cells/B01_S1_s0_B",
+ "tppc_enabled": false,
+ "shadow": true,
+ "isolation": {
+  "ticks": 2998,
+  "qp_target_max_abs_err": 0.0,
+  "applied_bias_max": 0.0,
+  "shadow_bias_max": 7.1775814398643565,
+  "kkt_res_p99": 0.002556786416440603,
+  "kkt_res_max": 0.014400348993723663,
+  "P_qq": [
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0,
+   1.0
+  ],
+  "levels": {
+   "0": 2998
+  }
+ },
+ "decomposition": {
+  "valid_ticks": 1664,
+  "w_ge_05_ticks": 2097,
+  "c_ratio": {
+   "n": 1664,
+   "mean": 0.01170110026669879,
+   "median": -1.905663959099857e-08,
+   "p10": -0.4070116941664165,
+   "p90": 0.6205535376712363
+  },
+  "classes": {
+   "survives": 1389,
+   "attenuated": 132,
+   "cancelled": 88,
+   "reversed": 55
+  },
+  "mean_on_valid": {
+   "mt_nom": -0.3102632951292615,
+   "mt_b": 1.1105461358203679,
+   "mt_ref": -0.3102632951292615,
+   "mt_dq": 0.1947292085326161,
+   "mt_safe": -0.11553408659664535,
+   "mn_nom": -1.5306288250259024,
+   "mn_b": 1.2461854119719566,
+   "mn_ref": -1.5306288250259024,
+   "mn_dq": 1.5142139277006932,
+   "mn_safe": -0.016414897325209333,
+   "ct_jd": -0.04567748580605679,
+   "cn_jd": -0.021939946866697466
+  },
+  "family_mt_on_valid": {
+   "obs": -0.39777692022586914,
+   "sc": -1.764176527761346e-21,
+   "qlim": 0.0,
+   "sing": 5.348926982516679e-21,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "state": -1.2966779188667356e-07,
+   "slew": 0.5924974666618985
+  },
+  "family_mn_on_valid": {
+   "obs": 5.261333588572711,
+   "sc": -4.2108582674110994e-21,
+   "qlim": 0.0,
+   "sing": 7.315987274537733e-21,
+   "cap": 0.0,
+   "spd": 0.0,
+   "ssb": 0.0,
+   "state": 9.604103710366748e-07,
+   "slew": -3.7471366040919145
+  },
+  "family_vs_bias_sign": {
+   "obs": {
+    "mean_signed": -0.39777692022586914,
+    "share_opposing": 0.23677884615384615
+   },
+   "sc": {
+    "mean_signed": -1.764176527761346e-21,
+    "share_opposing": 0.0
+   },
+   "qlim": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "sing": {
+    "mean_signed": 5.348926982516679e-21,
+    "share_opposing": 0.0
+   },
+   "cap": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "spd": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "ssb": {
+    "mean_signed": 0.0,
+    "share_opposing": 0.0
+   },
+   "state": {
+    "mean_signed": -1.2966779188667356e-07,
+    "share_opposing": 0.0
+   },
+   "slew": {
+    "mean_signed": 0.5924974666618985,
+    "share_opposing": 0.001201923076923077
+   }
+  }
+ },
+ "encounters": [
+  {
+   "t0": 2.71,
+   "t1": 6.41,
+   "cls": "retreat",
+   "truth_min_gap": 0.142,
+   "max_depth": 0.149,
+   "enc_prog": 0.26,
+   "tan_share": 0.715,
+   "rejoin_s": 0.52,
+   "reversal_deg": 146.9,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.102,
+   "t_perceived_min": 4.96,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.03,
+   "w_mean": 0.88,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.27,
+   "base_cos_mean": -0.23,
+   "vt_mean": -0.055,
+   "mt_b_mean": 1.189,
+   "mt_safe_minus_nom_mean": 0.18,
+   "t_act": 1.93,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.104,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.357
+  },
+  {
+   "t0": 8.72,
+   "t1": 12.41,
+   "cls": "retreat",
+   "truth_min_gap": 0.1417,
+   "max_depth": 0.147,
+   "enc_prog": 0.255,
+   "tan_share": 0.711,
+   "rejoin_s": 0.51,
+   "reversal_deg": 146.0,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.101,
+   "t_perceived_min": 10.96,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.4,
+   "w_mean": 0.87,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.28,
+   "base_cos_mean": -0.02,
+   "vt_mean": -0.045,
+   "mt_b_mean": 1.177,
+   "mt_safe_minus_nom_mean": 0.186,
+   "t_act": 7.56,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.18,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.354
+  },
+  {
+   "t0": 14.69,
+   "t1": 18.41,
+   "cls": "retreat",
+   "truth_min_gap": 0.1426,
+   "max_depth": 0.147,
+   "enc_prog": 0.26,
+   "tan_share": 0.714,
+   "rejoin_s": 0.52,
+   "reversal_deg": 145.6,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.102,
+   "t_perceived_min": 16.94,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.4,
+   "w_mean": 0.88,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.27,
+   "base_cos_mean": 0.03,
+   "vt_mean": -0.039,
+   "mt_b_mean": 1.139,
+   "mt_safe_minus_nom_mean": 0.177,
+   "t_act": 13.54,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.181,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.351
+  },
+  {
+   "t0": 20.72,
+   "t1": 24.39,
+   "cls": "retreat",
+   "truth_min_gap": 0.1423,
+   "max_depth": 0.152,
+   "enc_prog": 0.257,
+   "tan_share": 0.699,
+   "rejoin_s": 0.78,
+   "reversal_deg": 123.8,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.046,
+   "t_perceived_min": 23.54,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.97,
+   "w_mean": 0.89,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.14,
+   "base_cos_mean": -0.58,
+   "vt_mean": -0.002,
+   "mt_b_mean": 0.975,
+   "mt_safe_minus_nom_mean": 0.172,
+   "t_act": 19.56,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.177,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.354
+  },
+  {
+   "t0": 26.72,
+   "t1": 29.95,
+   "cls": "retreat",
+   "truth_min_gap": 0.1418,
+   "max_depth": 0.151,
+   "enc_prog": 0.293,
+   "tan_share": 0.741,
+   "rejoin_s": 0.0,
+   "reversal_deg": 107.8,
+   "skipped_deg": 0,
+   "perceived_min_clearance": 0.094,
+   "t_perceived_min": 29.04,
+   "w_at_perceived_min": 1.0,
+   "lead_s": 3.53,
+   "w_mean": 0.99,
+   "flips": 0,
+   "src_share": {
+    "goal": 1.0,
+    "obstacle": 0.0,
+    "fast": 0.0
+   },
+   "task_cos_mean": -0.23,
+   "base_cos_mean": 0.29,
+   "vt_mean": -0.002,
+   "mt_b_mean": 1.06,
+   "mt_safe_minus_nom_mean": 0.171,
+   "t_act": 25.51,
+   "pred_conflict_tau_s": 1.5,
+   "pred_min_clearance": 0.186,
+   "cp": "fr3_link8#2",
+   "perceived_clearance_at_act": 0.377
+  }
+ ],
+ "paired": [],
+ "src_share_w": {
+  "goal": 1.0,
+  "obstacle": 0.0,
+  "fast": 0.0
+ },
+ "w_active_frac": 0.746,
+ "flips_total": 0
+}
