@@ -86,6 +86,35 @@ class RLPoseNode(HP.PriorPoseNode):
         self.net = RL.MMPolicy(k=sd['score.2.weight'].shape[0]) if self.multimodal else RL.Policy()
         self.net.load_state_dict(sd)
         self.net.eval()
+        # 19/12 anticipation (twin, opt-in): a second policy trained on the twin to predict, from the views of the moving hand,
+        # the grasp that the rules will choose once it settles (.hand_tmp/antic/antic_train.py). With rules_wait, its best
+        # proposals are scored and published while the hand moves, so that the arm turns and moves over the grasp before the
+        # rules decide; the brain still descends only on a still hand. '' = off (as before)
+        self.antic_net, ap_ = None, str(par('policy_antic_path', ''))
+        if ap_:
+            sa_ = torch.load(ap_, map_location='cpu')
+            self.antic_net = RL.MMPolicy(k=sa_['score.2.weight'].shape[0])
+            self.antic_net.load_state_dict(sa_)
+            self.antic_net.eval()
+        self.antic_k = int(par('policy_antic_k', 4))
+        # 20/12: rules_policy_fill ('', 'antic', 'base', 'both'): once the rules have decided, the policy's grasps follow theirs in
+        # the same list (rules first, never reordered): the same live checks and evaluator gate; a policy grasp is published only
+        # when every rule grasp is rejected (the flat objects on the palm: rules decided, every pose rejected, the arm never went)
+        self.policy_fill, self.policy_fill_k = str(par('rules_policy_fill', '')), int(par('rules_policy_fill_k', 12))
+        # 20/12: rules_policy_fill_after_s > 0: the fill only once the rules' grasps have all been rejected (nothing published) for
+        # that long with the palm within policy_antic_zone_m (the flat objects on the palm), never on a brief rejection
+        self.policy_fill_after = float(par('rules_policy_fill_after_s', 0.0))
+        self._fill_wait = None
+        # 20/12: policy_antic_after_s > 0: the anticipated grasps are published only once the rules have stayed undecided that long
+        # with the palm within policy_antic_zone_m of where the wait began (a hand swaying in the offer, e.g. the left cup); before,
+        # and on every offer the rules settle in time, the node behaves as without the policy (the arm is not moved by it)
+        self.antic_after_s, self.antic_zone_m = float(par('policy_antic_after_s', 0.0)), float(par('policy_antic_zone_m', 0.08))
+        self._antic_wait = None
+        # 19/12: rules_antic_prior > 0: when the rules decide, the trained policy (learned from the rule grasps that held the object
+        # without touching the hand) votes among their first rules_antic_top grasps: if the first disagrees with every proposal
+        # (distance in units of 2 cm and 15 deg > rules_antic_prior) and another of them agrees (<= 1), that one goes first
+        self.rules_antic_prior, self.rules_antic_top = float(par('rules_antic_prior', 0.0)), int(par('rules_antic_top', 4))
+        self._antic_seen = None
         # gq.py evaluator: every candidate scored P(held) (1 - P(hand contact)); the node publishes the best that passes its rules
         gq_path = str(par('gq_path', os.path.join(MODELS, 'gq4.pt')))
         self.gq = None
@@ -254,25 +283,71 @@ class RLPoseNode(HP.PriorPoseNode):
         if self.rules_mode and not self.gq5:
             raise RuntimeError(f'Rules require a GQ5 evaluator, check gq5_dir: {gq5_dir}')
         self.rules_wait = bool(par('rules_wait', False))
+        self.rules_side_policy_delay = float(par('rules_side_policy_delay_s', -1.0))
+        # 19/12 (the user: the policy must count, also at a standstill): rules_mix keeps the policy's candidates beside the rules'.
+        # While the hand moves (rules_wait), the policy and its geometric families are scored at every frame and only remembered
+        # (TemporalMemory, palm-relative); once the rules decide, those remembered grasps and this frame's proposals join the
+        # rules' candidates, all rescored on the current view, and one of them takes the lead only if its evaluator score beats
+        # the best accepted rule by rules_mix_delta (rules_mix_keep less for the one that led on the previous frame); when the
+        # rules find no grasp on a settled hand, the policy's candidates are published under the same live checks. Off: as before
+        self.rules_mix = bool(par('rules_mix', False))
+        self.rules_mix_delta, self.rules_mix_keep = float(par('rules_mix_delta', 0.15)), float(par('rules_mix_keep', 0.05))
+        self._mix_last, self._mix_silent, self._rules_settled_t = None, False, None
+        # 19/12 (anticipation data, twin only): GRASP_SIM_ANTIC_DUMP=dir records, while the hand moves, what the policy sees
+        # (obs, cv, A, palm) over the last 3 s and, when the rules decide, their grasps with the palm of the decision: the
+        # policy learns from partial views the grasp that the rules will choose on the settled hand. Off when unset
+        self.antic_dir = os.environ.get('GRASP_SIM_ANTIC_DUMP', '')
+        self._antic_buf, self._antic_done, self._antic_n = [], None, 0
+        if self.antic_dir:
+            os.makedirs(self.antic_dir, exist_ok=True)
         self.rules_keep_published = bool(par('rules_keep_published', False))
         self.rules_quality_w = float(par('rules_quality_w', 0.0))
+        self.rules_motion_w = float(par('rules_motion_w', 0.0))
         self.rules_rim_reserve = float(par('rules_rim_reserve_m', 0.0))
+        self.rules_rim_lean = float(par('rules_rim_lean_deg', 0.0))
+        self.rules_lift_margin = float(par('rules_lift_margin_m', 0.0))
+        self.rules_path_margin = float(par('rules_path_margin_m', 0.0))
+        if not np.isfinite(self.rules_path_margin) or self.rules_path_margin < 0.:
+            raise ValueError('rules_path_margin_m must be finite and nonnegative')
+        self.rules_closing_margin = float(par('rules_closing_margin_m', 0.0))
+        self.rules_flat_tilt = float(par('rules_flat_tilt_deg', 0.0))
+        # 19/12: a flat object on a far palm (70 cm) is reachable only steeper than rules_flat_tilt_deg: then, and only then,
+        # approaches from the robot's side up to this tilt (0 = off)
+        self.rules_flat_far = float(par('rules_flat_far_deg', 0.0))
+        # 19/12: box grasps across a corner (cube 3.4 cm, mouse 0.5-1.4 cm wide) squeeze the object out: a box grasp at least this
+        # fraction of the object's smallest side, when there is one (0 = off)
+        self.rules_min_width_frac = float(par('rules_min_width_frac', 0.0))
+        # 19/12: a fist or pinch offered sideways with the object behind the hand (left SIDE cup): every grasp from above meets the
+        # opening fingers. When nothing is left, grasps low on the object, level or from below (0/20/40 deg), clear of them
+        self.rules_side_low = bool(par('rules_side_low', False))
+        # 19/12: a fist or pinch turned up to present the object (supinated 55-75 deg, palm normal z 0.7-0.97) still opens its fingers
+        # on release: the release margin for palms up to this normal z (0.6 = as before: SIDE only)
+        self.rules_release_nz = float(par('rules_release_nz', 0.6))
+        self.rules_low_tilt_w = float(par('rules_low_tilt_w', 0.0))
+        self.rules_mid_tilt = bool(par('rules_mid_tilt', False))
         self._published_rule = None
         self.rules_palm_filter = bool(par('rules_palm_filter', False))
         self.rules_upright = bool(par('rules_upright', False))
         self.rules_sphere = bool(par('rules_sphere', False))
         self.rules_cross_view = bool(par('rules_cross_view', False))
+        self.rules_multiview = bool(par('rules_multiview', False))
         self.rules_cross_delay = float(par('rules_cross_delay_s', 0.0))
         self.rules_retry = float(par('rules_retry_s', 0.0))
         self.rules_reach_w = float(par('rules_reach_w', 0.0))
-        self.rules_live_guard = bool(par('rules_live_guard', False))
+        self.rules_live_guard = bool(par('rules_live_guard', False)) or self.rules_path_margin > 0.
         self.rules_turn_w = float(par('rules_turn_w', 0.0))
         self.rules_face_w = float(par('rules_face_w', 0.0))
         self.rules_pad_offset_w = float(par('rules_pad_offset_w', 0.0))
         self.rules_middle_w = float(par('rules_middle_w', 0.0))
+        self.rules_adaptive = bool(par('rules_adaptive', False))
         self.rules_release_margin = float(par('rules_release_margin_m', 0.0))
         self.rules_palm_release_margin = float(par('rules_palm_release_margin_m', 0.0))
         self.rules_k = int(par('rules_k', 10))
+        # 20/12: rules_far_end_m > 0: on a long object offered on its side (pinch, fist: the palm not up), the grasp at least this far
+        # from the palm along the object's long axis, towards its free end. The thumb that holds it is often hidden by the object and
+        # the skeleton guesses it (the twin with rigid thin parts: pen 78 N, key 901 N on the thumb while the rules saw the hand
+        # 20-43 mm away); the free end does not depend on that guess. If no grasp is that far, the farthest third is kept
+        self.rules_far_end = float(par('rules_far_end_m', 0.0))
         self.rules_unique = bool(par('rules_unique', False))
         self.rules_min = float(par('rules_min_score', 0.3))
         self._rules_set = None
@@ -323,6 +398,8 @@ class RLPoseNode(HP.PriorPoseNode):
         # hand-object net, /handover/d405_hands_mask, half size) takes the hand's pixels off the object (dilated rules_hands_dil_px)
         # and gives the hand's seen skin to the rules, beside the skeleton
         self.rules_hands_mask = bool(par('rules_hands_mask', False))
+        if self.rules_path_margin > 0. and not (self.rules_mode and self.rules_hands_mask):
+            raise ValueError('rules_path_margin_m requires rules_mode and rules_hands_mask')
         self.rules_hands_dil = int(par('rules_hands_dil_px', 3))
         # 12/12 (the user: "the different colour of hand and object can help the segmentation"): rules_color: on the mask's border
         # band (outside the core) a pixel coloured like the hand's core (Lab, Mahalanobis) more than like the object's core is hand.
@@ -408,12 +485,26 @@ class RLPoseNode(HP.PriorPoseNode):
         sweep = None
         margin = self.rules_release_margin if normal[2] < .6 else self.rules_palm_release_margin
         if margin > 0.:
-            raw = self._raw21
+            raw = HG.hand_frame_at(self, t)
             if raw is not None and abs(raw[0] - t) <= 0.15:
                 sweep = self.GR.release_sweep(raw[1], normal)
             if sweep is None:
                 free[:] = False
                 return
+        lift_margin = getattr(self, 'rules_lift_margin', 0.)
+        path_margin = getattr(self, 'rules_path_margin', 0.)
+        if path_margin > 0.:
+            obj = getattr(self, '_obj_frame', None)
+            if obj is None or not len(obj) or getattr(self, '_obj_frame_t', None) != t:
+                free[:] = False
+                return
+        if lift_margin > 0. or path_margin > 0.:
+            skin = getattr(self, '_hand_frame', None)
+            if skin is None or len(skin) < self.rules_min_skin:
+                free[:] = False
+                return
+            if path_margin <= 0.:
+                skin = skin[::max(1, len(skin) // 600)]
         for i in np.flatnonzero(free):
             a, y = axes[i, :, 0], axes[i, :, 1]
             R = np.column_stack((np.cross(y, a), y, a))
@@ -424,8 +515,20 @@ class RLPoseNode(HP.PriorPoseNode):
                     continue
                 # A wrist flip can clear the static cloud but intersect the
                 # moving thumb with the D405. Publish the checked side only.
-                if (self.rules_palm_release_margin > 0. and i not in self._cam_locked
+                if (i not in self._cam_locked
                         and not self.GR.release_clear(p, R * [-1., -1., 1.], sweep, HG.BONE_R + margin)):
+                    self._cam_locked.add(int(i))
+            if lift_margin > 0.:
+                if not self.GR.lift_clear(p, R, skin, 0., lift_margin):
+                    free[i] = False
+                    continue
+                if i not in self._cam_locked and not self.GR.lift_clear(p, R * [-1., -1., 1.], skin, 0., lift_margin):
+                    self._cam_locked.add(int(i))
+            if path_margin > 0.:
+                if not self.GR.path_clear(p, R, skin, 0., obj, path_margin):
+                    free[i] = False
+                    continue
+                if i not in self._cam_locked and not self.GR.path_clear(p, R * [-1., -1., 1.], skin, 0., obj, path_margin):
                     self._cam_locked.add(int(i))
             if i in self._cam_locked:
                 # The symmetric solution returned by factors() is unavailable
@@ -436,7 +539,13 @@ class RLPoseNode(HP.PriorPoseNode):
     def _collision_free(self, points, g, ok, tips, axes):
         free = super()._collision_free(points, g, ok, tips, axes)
         state = getattr(self, '_reach_state', None)
-        if getattr(self, 'rules_live_guard', False) and self._rules_n and free.any():
+        if (getattr(self, 'rules_live_guard', False) and free.any()
+                and (self._rules_n or self.rules_side_policy_delay >= 0. or getattr(self, 'rules_path_margin', 0.) > 0.
+                     or getattr(self, 'rules_mix', False)
+                     or (getattr(self, 'antic_net', None) is not None
+                         and (getattr(self, 'antic_after_s', 0.) <= 0. or getattr(self, '_antic_frame', False))))):
+            # Apply the same dynamic thumb, camera and reach checks to the
+            # policy proposals used while no geometric pose is available.
             self._check_rule_poses(free, tips, axes, g['depth'], state)
         if getattr(self, 'reach_top_k', 0) <= 0 or state is None or getattr(self, '_rules_n', 0):
             return free   # 12/12: rules_mode: the rules check the reach and their pick stays (no re-ranking)
@@ -534,15 +643,7 @@ class RLPoseNode(HP.PriorPoseNode):
         t = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
         self._d455 = [x for x in self._d455 if t - x[0] < 0.3] + [(t, msg)]
 
-    def _d455_points(self, obj, palm, n, bones, t):
-        """rules_d455 (see __init__): D455 points of the object's unseen sides, base frame (or an empty array)."""
-        if not self._d455:
-            return np.zeros((0, 3))
-        tm, msg = min(self._d455, key=lambda x: abs(x[0] - t))
-        if abs(tm - t) > 0.05:
-            return np.zeros((0, 3))
-        info = self._d455_info
-        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
+    def _d455_transform(self, msg):
         T = getattr(self, '_main_T', None)
         if T is None:
             # the main camera's pose from camera_extrinsics.yaml (the perception's own calibration, not in the TF tree), base frame
@@ -555,6 +656,18 @@ class RLPoseNode(HP.PriorPoseNode):
             T[:3, 3] = [e['translation'][k] for k in 'xyz']
             self._main_T = T
             self.get_logger().info(f'rules_mode: D455 pose from camera_extrinsics.yaml ({e["parent_frame"]} -> {e["child_frame"]}), frame of the images {msg.header.frame_id}')
+        return T
+
+    def _d455_points(self, obj, palm, n, bones, t):
+        """rules_d455 (see __init__): D455 points of the object's unseen sides, base frame (or an empty array)."""
+        if not self._d455:
+            return np.zeros((0, 3))
+        tm, msg = min(self._d455, key=lambda x: abs(x[0] - t))
+        if abs(tm - t) > 0.05:
+            return np.zeros((0, 3))
+        info = self._d455_info
+        fx, fy, cx, cy = info.k[0], info.k[4], info.k[2], info.k[5]
+        T = self._d455_transform(msg)
         Pc = (obj - T[:3, 3]) @ T[:3, :3]
         Pc = Pc[Pc[:, 2] > 0.1]
         if len(Pc) < 10:
@@ -631,6 +744,7 @@ class RLPoseNode(HP.PriorPoseNode):
         if abs(tm - t) > 0.05:
             self.hands_mask_miss = getattr(self, 'hands_mask_miss', 0) + 1
             return None
+        self._hand_mask_t = tm
         if m.shape != tuple(shape):
             m = cv2.resize(m.astype(np.uint8), (shape[1], shape[0]), interpolation=cv2.INTER_NEAREST) > 0
         return m
@@ -647,9 +761,55 @@ class RLPoseNode(HP.PriorPoseNode):
             return None
         return t, np.asarray(palm, float), np.asarray(n, float) / max(np.linalg.norm(n), 1e-9)
 
+    def _match_hand_depth(self, t, obj):
+        """Use only the current D405 mask and a recent D455 skeleton."""
+        self._multiview_hand = None
+        raw = self._raw21
+        skin = self._hand_frame
+        mask_t = getattr(self, '_hand_mask_t', None)
+        if (t is None or raw is None or mask_t is None or skin is None or len(skin) < self.rules_min_skin
+                or not self.palms or not self.normals or not self._d455):
+            return
+        tp, palm = min(list(self.palms), key=lambda x: abs(x[0] - t))
+        tn, normal = min(list(self.normals), key=lambda x: abs(x[0] - t))
+        td, msg = min(self._d455, key=lambda x: abs(x[0] - t))
+        times = (t, raw[0], mask_t, tp, tn, td)
+        if not np.isfinite(times).all() or max(times) - min(times) > .05:
+            return
+        if not np.isfinite(normal).all() or abs(normal[2]) >= .5 or np.linalg.norm(normal) < .9:
+            return
+        if np.linalg.norm(np.median(raw[1][[5, 9, 13, 17]], axis=0) - palm) > self.rules_skel_palm:
+            return
+        try:
+            camera = self._d455_transform(msg)
+        except Exception as exc:
+            self.get_logger().warn(f'multiview: missing D455 calibration: {exc}', throttle_duration_sec=5.0)
+            return
+        kp = self.GR.multiview_hand(raw[1], palm, camera[:3, 3], self._pose[1], obj, skin)
+        if kp is raw[1]:
+            return
+        # The D455 must independently confirm the foreground depth. A
+        # tracker-filled hole or a nearer occluder cannot support a repair.
+        changed = np.any(kp != raw[1], axis=1)
+        measured = (raw[1][changed] - camera[:3, 3]) @ camera[:3, :3]
+        if (np.any(measured[:, 2] <= .1) or msg.encoding != '16UC1'
+                or len(msg.data) != 2 * msg.height * msg.width):
+            return
+        depth = np.frombuffer(msg.data, np.uint16).reshape(msg.height, msg.width)
+        k = self._d455_info.k
+        for x, y, z in measured:
+            u, v = round(k[0] * x / z + k[2]), round(k[4] * y / z + k[5])
+            if not (2 <= u < msg.width - 2 and 2 <= v < msg.height - 2):
+                return
+            patch = depth[v - 2:v + 3, u - 2:u + 3] * .001
+            if np.count_nonzero(np.abs(patch - z) < .010) < 13 or np.any((patch > 0) & (patch < z - .015)):
+                return
+        self._multiview_hand = (raw, min(times), max(times), kp)
+        self.get_logger().info(f'multiview: corrected {changed.sum()} depths', throttle_duration_sec=1.0)
+
     def _cross_view_skeleton(self, t, skin, palm):
         """Use D455 bones for an occluded grasp only with matching D405 hand pixels."""
-        raw = getattr(self, '_raw21', None)
+        raw = HG.hand_frame_at(self, t)
         if raw is None or not abs(t - raw[0]) <= 0.1 or skin is None or len(skin) < self.rules_min_skin:
             return None
         skeleton = HG.skeleton_of(raw[1])
@@ -659,6 +819,26 @@ class RLPoseNode(HP.PriorPoseNode):
         if np.count_nonzero(distance < HG.BONE_R + self.rules_skin) < self.rules_min_skin:
             return None
         return skeleton
+
+    def _side_policy_ready(self):
+        """Allow RU proposals on a side offer still awaiting its first rule."""
+        if self.rules_side_policy_delay < 0. or not self.rules_live_guard or self.rules_release_margin <= 0.:
+            return False
+        frame = self._frame_palm()
+        if frame is None or self._rules_set is not None or self._skeleton_now is None:
+            return False
+        t, palm, normal = frame
+        since = getattr(self, '_rules_side_since', None)
+        if since is None or t - since < self.rules_side_policy_delay or abs(normal[2]) >= .5:
+            return False
+        skin = self._hand_frame
+        if skin is None or len(skin) < self.rules_min_skin:
+            return False
+        bones = self._skeleton_now
+        if np.min(np.linalg.norm(np.vstack(bones) - palm, axis=1)) > self.rules_skel_palm:
+            return False
+        distance = HG.seg_dist(skin, *bones).min(1)
+        return np.count_nonzero(distance < HG.BONE_R + self.rules_skin) >= self.rules_min_skin
 
     def _rules_unpublished(self, t, decision_t):
         """Retry a fully rejected set, never a set already in use by the wrist."""
@@ -713,6 +893,12 @@ class RLPoseNode(HP.PriorPoseNode):
                 self.get_logger().info(f'rules_mode: decided again: no object view for {t - self._rules_seen_t:.2f} s')
             rs = self._rules_set = None
             self._rules_views = []
+        if getattr(self, 'rules_side_policy_delay', -1.) >= 0.:
+            if abs(_n[2]) >= .5 or rs is not None:
+                self._rules_side_since = None
+            elif (getattr(self, '_rules_side_since', None) is None
+                  or not 0. <= t - getattr(self, '_rules_seen_t', -np.inf) <= self.rules_gap):
+                self._rules_side_since = t
         self._rules_seen_t = t
         if rs is not None and self._rules_unpublished(t, rs[0]):
             self.get_logger().info('rules_mode: no pose published, retrying from a new view')
@@ -735,6 +921,7 @@ class RLPoseNode(HP.PriorPoseNode):
             if max(np.linalg.norm(v[1] - palm) for v in views) > self.rules_still:
                 self._rules_why(f'the palm moves {100 * max(np.linalg.norm(v[1] - palm) for v in views):.1f} cm in the window')
                 return None   # the hand is still moving
+            self._rules_settled_t = t   # rules_mix: the hand has settled; if no grasp follows, the policy's candidates are the fallback
             # 12/12 (DG2, the ball: 0 hand points from the mask): the view with the most object points was the one whose hands mask
             # was missing (nothing taken off) -> with rules_hands_mask, only views that have one, when there are any
             hv = [v for v in views if len(v) > 3 and v[3] is not None] if self.rules_hands_mask else []
@@ -789,33 +976,74 @@ class RLPoseNode(HP.PriorPoseNode):
                     self._rules_d455_h = (float(((obj - hb) @ _n).min()), float(((Q - hb) @ _n).min()))
                     obj = np.vstack([obj, Q])
             obj = self._main_piece(obj)
+            low = ((self.rules_mid_tilt or self.rules_low_tilt_w > 0.) and _n[2] >= .6 and len(obj) > 0
+                   and np.ptp(obj @ _n) <= .08 and not self.GR.standing(obj, H))
             C = self.GR.sphere_grasps(obj, H, r, reach=True, preopen=False) if self.rules_sphere else []
             if not C:
                 C = self.GR.candidates(obj, H, r, reach=True, preopen=False, upright=self.rules_upright,
                                        aligned=self.rules_face_w > 0. and _n[2] >= 0.6,
-                                       rim_reserve=self.rules_rim_reserve if _n[2] >= .6 else 0.)
+                                       rim_reserve=self.rules_rim_reserve if _n[2] >= .6 else 0.,
+                                       rim_lean_deg=self.rules_rim_lean, mid_tilt=low and self.rules_mid_tilt)
             # The fingers can open across the housing during release even
             # when the original grasp was clear of all the closed fingers.
-            margin = self.rules_release_margin if _n[2] < .6 else self.rules_palm_release_margin
+            margin = self.rules_release_margin if _n[2] < self.rules_release_nz else self.rules_palm_release_margin
             if margin > 0.:
-                raw = self._raw21
+                raw = HG.hand_frame_at(self, t)
                 sweep = self.GR.release_sweep(raw[1], _n) if raw is not None and abs(raw[0] - t) <= 0.15 else None
                 if sweep is None:
                     self._rules_why('waiting for the thumb and palm landmarks')
                     return None
                 radius = HG.BONE_R + margin
                 C = [c for c in C if self.GR.release_clear(c['p'], c['R'], sweep, radius)]
+            if self.rules_flat_tilt > 0. and _n[2] >= .6 and np.ptp(obj @ _n) <= .065:
+                # A switch from the rim to a lateral grasp can swing the
+                # wrist towards the giver. Keep low objects accessible from above.
+                steep = C
+                C = [c for c in C if c['tilt'] <= self.rules_flat_tilt]
+                if not C and self.rules_flat_far > self.rules_flat_tilt:
+                    out = np.array([palm[0], palm[1], 0.])
+                    out /= max(float(np.linalg.norm(out)), 1e-9)
+                    C = [c for c in steep if c['tilt'] <= self.rules_flat_far
+                         and c['R'][:2, 2] @ out[:2] >= 0.7 * max(float(np.linalg.norm(c['R'][:2, 2])), 1e-9)]
+            if self.rules_far_end > 0. and _n[2] < .6 and len(obj) > 20 and C:
+                ax_ = self.GR.box_axes(obj)
+                ext_ = np.ptp((obj - obj.mean(0)) @ ax_.T, axis=0)
+                if ext_[0] >= 0.08 and ext_[0] >= 2.5 * ext_[1]:
+                    u_ = ax_[0] * (1. if (obj.mean(0) - palm) @ ax_[0] >= 0. else -1.)
+                    along_ = np.array([float((c['p'] - palm) @ u_) for c in C])
+                    far_ = [c for c, a_ in zip(C, along_) if a_ >= self.rules_far_end]
+                    if not far_:
+                        cut_ = np.percentile(along_, 67.)
+                        far_ = [c for c, a_ in zip(C, along_) if a_ >= cut_]
+                    self.get_logger().info(f'rules_mode: long object on its side: {len(far_)} of {len(C)} grasps >= '
+                                           f'{100 * self.rules_far_end:.0f} cm from the palm along it', throttle_duration_sec=1.0)
+                    C = far_
+            if self.rules_min_width_frac > 0. and len(obj) > 20 and C:
+                axes = self.GR.box_axes(obj)
+                floor = self.rules_min_width_frac * float(np.ptp((obj - obj.mean(0)) @ axes.T, axis=0).min())
+                C = [c for c in C if c['kind'] not in ('box', 'across') or c['width'] >= floor] or C
+            if self.rules_lift_margin > 0.:
+                C = [c for c in C if self.GR.lift_clear(c['p'], c['R'], H, r, self.rules_lift_margin)]
+            if self.rules_closing_margin > 0.:
+                # The open jaws can straddle a finger that the D455 landmarks
+                # miss. Apply the same sweep to the D405 bones and skin.
+                for c in C:
+                    gap = self.GR.closing_clearance(c['p'], c['R'], H, r)
+                    c['clear'] = min(c['clear'], gap)
+                C = [c for c in C if c['clear'] >= self.rules_closing_margin]
             if self.rules_palm_filter and C and self.palm_approach < np.pi:
                 # A shortlist made entirely of candidates vetoed at publication
                 # can stall FOLLOW for the full duration of an offer.
                 approaches = np.array([c['R'][:, 2] for c in C])
                 allowed = HG.palm_side_ok(approaches, _n, self.palm_approach, self.palm_top_deg)
                 C = [c for c, ok in zip(C, allowed) if ok]
+            if self.rules_side_low and not C and _n[2] < .6 and margin > 0. and len(obj) > 20:
+                C = self._side_low(obj, H, r, sweep, HG.BONE_R + margin, _n)
             if self.rules_fingers_w > 0.0 or self.rules_fingers_min > 0.0:
                 # wrist -> middle knuckle: the D405 skeleton of this frame, else the tracker's 21 points (13/12: in the twin F5 / FF5 the
                 # D405 points were mostly not there at the decision, and the rule never acted)
                 f_ = np.full(3, np.nan)
-                for kp_ in (getattr(self, '_kp_now', None), (getattr(self, '_raw21', None) or (None, None))[1]):
+                for kp_ in (getattr(self, '_kp_now', None), (HG.hand_frame_at(self, t) or (None, None))[1]):
                     if kp_ is not None and np.isfinite(kp_[[0, 9]]).all():
                         f_ = kp_[9] - kp_[0]
                         break
@@ -836,6 +1064,8 @@ class RLPoseNode(HP.PriorPoseNode):
             fresh = state is not None and 0.0 <= now - state[0] <= 0.25
             R_now = self._reach.tcp_rotation(state[1]) if fresh and self.rules_turn_w > 0.0 else None
             weights = dict(self.GR.W, along=self.rules_fingers_w, turn=self.rules_turn_w, face=self.rules_face_w)
+            if low and self.rules_low_tilt_w > 0.:
+                weights['tilt'] = self.rules_low_tilt_w
             if self.rules_pad_offset_w > 0.:
                 weights['pad_offset'] = self.rules_pad_offset_w
                 for c in C:
@@ -845,16 +1075,36 @@ class RLPoseNode(HP.PriorPoseNode):
             if self.rules_middle_w > 0.:
                 weights['middle'] = self.rules_middle_w
             C = self.GR.ranked(C, weights, R_now)
+            path_margin = getattr(self, 'rules_path_margin', 0.)
+            if path_margin > 0.:
+                # Check in rank order until the shortlist is filled. A second
+                # ranking or sort needs the complete list of safe candidates.
+                safe = (c for c in C if self.GR.path_clear(c['p'], c['R'], H, r, obj, path_margin))
+                C = list(safe) if self.rules_upright or getattr(self, 'rules_adaptive', False) else safe
             if self.rules_upright:
                 C.sort(key=lambda c: (c['clear'] < self.GR.HAND_PREFER, c['kind'] != 'upright'))
             pick = self.GR.shortlist(C, self.rules_k, self.rules_unique)
+            adaptive = self.rules_adaptive and fresh and self.rules_reach_w > 0.
+            if adaptive:
+                # Deduplicate the union before IK. R_now is already included
+                # in the 'turn' cost attached to each candidate above.
+                ad = self.GR.ranked(C, self.GR.ad_weights(weights))
+                extra = self.GR.shortlist(ad, self.rules_k, self.rules_unique)
+                pick = self.GR.shortlist(pick + extra, 2 * self.rules_k, self.rules_unique)
             # Rank once per decision, never per frame. Keep the hand-clearance
             # priority and GQ5 veto, including when no local IK solution is found.
             if pick and self.rules_reach_w > 0.0 and fresh:
                 factors = self._reach.factors(state[1], [c['p'] for c in pick], [c['R'] for c in pick])
                 for candidate, factor in zip(pick, factors):
                     candidate['reach'] = factor
-                pick = self.GR.ranked(pick, dict(weights, reach=self.rules_reach_w))
+                weights['reach'] = self.rules_reach_w
+                if adaptive:
+                    recent = {v[0]: v for v in (hv or views) if 0. <= t - v[0] <= self.rules_settle}
+                    clouds = [points[::max(1, len(points) // 1600)] + (palm - centre)
+                              for _, centre, points, _ in list(recent.values())[-3:]]
+                    pick = self.GR.adaptive_order(pick, weights, clouds, self.rules_k)
+                else:
+                    pick = self.GR.ranked(pick, weights)
                 self.get_logger().info(f"rules_mode: selected reach factor {pick[0]['reach']:.2f} of {len(pick)} poses")
             elif pick and self.rules_reach_w > 0.0:
                 age = None if state is None else round(now - state[0], 3)
@@ -863,13 +1113,15 @@ class RLPoseNode(HP.PriorPoseNode):
                 try:
                     os.makedirs(self.rules_dump, exist_ok=True)
                     np.savez_compressed(os.path.join(self.rules_dump, f'{time.time():.2f}.npz'), obj=obj, H=H, r=r, palm=palm, normal=_n, obj_frame=getattr(self, '_obj_frame', np.zeros((0, 3))),
-                                        p=np.array([c['p'] for c in pick]), R=np.array([c['R'] for c in pick]), d455_n=getattr(self, '_rules_d455_n', 0))
+                                        p=np.array([c['p'] for c in pick]), R=np.array([c['R'] for c in pick]), d455_n=getattr(self, '_rules_d455_n', 0),
+                                        **({'sweep': sweep} if margin > 0. else {}))
                 except OSError:
                     pass
             if not pick:
                 self.get_logger().info('rules_mode: no grasp fits (too far, or nothing between the fingers and the hand)', throttle_duration_sec=2.0)
                 return None
             self._rules_set = rs = (t, palm.copy(), np.array([c['p'] for c in pick]), np.array([c['R'] for c in pick]))
+            self._rules_motion = self.GR.rule_motion_cost(pick) if self.rules_motion_w > 0. and self.rules_keep_published else None
             self._rules_ref = (obj[::max(1, len(obj) // 800)].copy(), palm.copy())   # 12/12 rules_track: the decided cloud, at the palm of the decision
             self._rules_shift = (t, np.zeros(3), palm.copy())
             self.get_logger().info(f"rules_mode: decided {len(pick)} grasps, the first {pick[0]['kind']} tilt {pick[0]['tilt']:.0f} deg width "
@@ -880,6 +1132,158 @@ class RLPoseNode(HP.PriorPoseNode):
                                    + (f", colour: {getattr(self, 'color_cut', 0)} px cut, separation {getattr(self, 'color_sep', float('nan')):.2f}, {getattr(self, 'color_skip', 0)} frames too alike" if self.rules_color else '') + ")" if self.rules_hands_mask else ''))
             self._rules_hand_px = 0
         return RL.action_of_batch(rs[2] + self._rules_track(t, palm, rs), rs[3], cv, A)
+
+    def _side_low(self, obj, H, r, sweep, radius, normal):
+        """19/12: level or rising grasps across the object, clear of the opening fingers and on the palm's side (rules_side_low)."""
+        out, ctr, z = [], obj.mean(0), np.array([0., 0., 1.])
+        full, self.GR.FULL_SLICE = self.GR.FULL_SLICE, False
+        try:
+            for el in np.radians([0., 20., 40.]):
+                for az in np.radians(np.arange(0., 360., 30.)):
+                    h = np.array([np.cos(az), np.sin(az), 0.])
+                    a = np.cos(el) * h + np.sin(el) * z
+                    for y in (np.cross(z, h), np.cross(a, np.cross(z, h))):
+                        self.GR.across(obj, ctr, a, y / np.linalg.norm(y), H, r, True, False, 0., 'low', out)
+        finally:
+            self.GR.FULL_SLICE = full
+        out = [c for c in out if self.GR.release_clear(c['p'], c['R'], sweep, radius)]
+        if out and self.rules_palm_filter and self.palm_approach < np.pi:
+            ok = HG.palm_side_ok(np.array([c['R'][:, 2] for c in out]), normal, self.palm_approach, self.palm_top_deg)
+            out = [c for c, k in zip(out, ok) if k]
+        return out
+
+    def _antic_record(self, ra, obs, cv, A):
+        """GRASP_SIM_ANTIC_DUMP: the frames before a rules decision and the decision itself (one file per decision)."""
+        frame = self._frame_palm()
+        if frame is None:
+            return
+        t, palm = frame[0], frame[1]
+        if ra is None or not len(ra) or self._rules_set is None:
+            self._antic_buf = [b for b in self._antic_buf if 0. <= t - b[0] <= 3.0]
+            self._antic_buf.append((t, np.asarray(obs, np.float32).copy(), np.asarray(cv, np.float64).copy(),
+                                    np.asarray(A, np.float64).copy(), np.asarray(palm, np.float64).copy()))
+            return
+        rs = self._rules_set
+        if self._antic_done is rs or not self._antic_buf:
+            return
+        self._antic_done = rs
+        self._antic_n += 1
+        b = self._antic_buf
+        np.savez_compressed(os.path.join(self.antic_dir, f'a{self._antic_n:05d}.npz'),
+                            t=np.array([x[0] for x in b]), obs=np.stack([x[1] for x in b]), cv=np.stack([x[2] for x in b]),
+                            A=np.stack([x[3] for x in b]), palm=np.stack([x[4] for x in b]),
+                            t_dec=rs[0], palm_dec=rs[1], p=rs[2], R=rs[3], obs_dec=np.asarray(obs, np.float32),
+                            cv_dec=np.asarray(cv, np.float64), A_dec=np.asarray(A, np.float64))
+        self.get_logger().info(f'antic: dump {self._antic_n} ({len(b)} frames before the decision, {len(rs[2])} rule grasps)')
+        self._antic_buf = []
+
+    def _antic_due(self):
+        """policy_antic_after_s: True once the rules have been undecided long enough with the palm in the same place."""
+        if self.antic_after_s <= 0.:
+            return True
+        f = self._frame_palm()
+        if f is None:
+            return False
+        t, palm = f[0], f[1]
+        w = self._antic_wait
+        if w is None or t < w[0] or np.linalg.norm(palm - w[1]) > self.antic_zone_m:
+            self._antic_wait = (t, palm)
+            return False
+        if t - w[0] < self.antic_after_s:
+            return False
+        self.get_logger().info(f'antic: the rules are undecided for {t - w[0]:.1f} s with the hand in the offer', throttle_duration_sec=1.)
+        return True
+
+    def _fill_due(self):
+        """rules_policy_fill_after_s: True once nothing has been published for that long with the palm in the same place."""
+        if self.policy_fill_after <= 0.:
+            return True
+        f = self._frame_palm()
+        if f is None:
+            return False
+        t, palm = f[0], f[1]
+        w = self._fill_wait
+        if (w is None or t < w[0] or np.linalg.norm(palm - w[1]) > self.antic_zone_m
+                or getattr(self, 'last_published_frame', -np.inf) > w[0]):
+            self._fill_wait = (t, palm)
+            return False
+        if t - w[0] < self.policy_fill_after:
+            return False
+        self.get_logger().info(f'fill: the rules\' grasps rejected for {t - w[0]:.1f} s: the policy\'s follow them', throttle_duration_sec=1.)
+        return True
+
+    def _policy_fill(self, acts, kinds, obs, cv, A, up):
+        """rules_policy_fill: the policy's grasps to append after the rules' (at most rules_policy_fill_k)."""
+        out = []
+        if self.policy_fill in ('antic', 'both') and self.antic_net is not None:
+            with torch.no_grad():
+                pa_ = self.antic_net.proposals(torch.as_tensor(obs[None]))[0].numpy()[:self.antic_k]
+            out += list(pa_)
+        if self.policy_fill in ('base', 'both'):
+            out += [a for a, k in zip(acts, kinds) if k == 'policy'][:self.policy_fill_k]
+        if up and out:
+            out = list(np.asarray(out)[RL.palm_approach_ok_batch(RL.grasp_poses(np.asarray(out), cv, A)[1])])
+        if out:
+            self.stats['fill frames'] = self.stats.get('fill frames', 0) + 1
+        return out[:self.policy_fill_k + self.antic_k]
+
+    def _antic_vote(self, ra, obs, cv, A):
+        """rules_antic_prior: reorder the decided rules once, at the decision (the stored decision too, so it stays)."""
+        k = min(self.rules_antic_top, len(ra))
+        with torch.no_grad():
+            pa = self.antic_net.proposals(torch.as_tensor(obs[None]))[0].numpy()[:self.antic_k]
+        Pa, Ra = RL.grasp_poses(pa, cv, A)
+        Pr, Rr = RL.grasp_poses(np.asarray(ra[:k]), cv, A)
+        dp = np.linalg.norm(Pr[:, None] - Pa[None], axis=2) / 0.02
+        da = np.degrees(np.arccos(np.clip(np.einsum('ri,ai->ra', Rr[:, :, 2], Ra[:, :, 2]), -1., 1.))) / 15.
+        d = (dp + da).min(1)
+        if d[0] <= self.rules_antic_prior or not (d[1:] <= 1.).any():
+            return ra
+        j = 1 + int(np.argmin(d[1:]))
+        order = [j] + [i for i in range(len(ra)) if i != j]
+        rs = self._rules_set
+        self._rules_set = (rs[0], rs[1], rs[2][order], rs[3][order])
+        self._antic_seen = self._rules_set
+        self._rules_motion = None   # computed for the old order
+        self.stats['antic votes'] = self.stats.get('antic votes', 0) + 1
+        self.get_logger().info(f'antic: the policy moves rule {j} first (distance {d[j]:.1f} vs {d[0]:.1f} of the first)')
+        return np.asarray(ra)[order]
+
+    def _mix_fallback(self):
+        """rules_mix: the hand settled on this frame (or just before) and the rules returned no grasp."""
+        frame = self._frame_palm()
+        return (frame is not None and self._rules_settled_t is not None and self._rules_set is None
+                and 0. <= frame[0] - self._rules_settled_t <= 0.3)
+
+    def _mix_arbitrate(self, ids, ranked, q, acts, cv, A):
+        """rules_mix: the best accepted non-rule grasp leads only if it beats the best accepted rule by rules_mix_delta."""
+        k = self._rules_n
+        rules = [i for i in ids if i < k]
+        others = [i for i in ids if i >= k]
+        frame = self._frame_palm()
+        if not others or frame is None:
+            self._mix_last = None
+            return ids, ranked
+        pw, Rw = RL.grasp_poses(np.asarray([acts[i] for i in others]), cv, A)
+        best = int(np.argmax(q[others]))
+        need = self.rules_mix_delta
+        if self._mix_last is not None:
+            p0, R0 = self._mix_last
+            near = (np.linalg.norm(pw - (frame[1] + p0), axis=1) < 0.02) & ((Rw[:, :, 2] @ R0[:, 2]) > np.cos(np.radians(15.)))
+            if near.any():   # the grasp that led on the last frame: a little less is needed to keep it
+                j = int(np.flatnonzero(near)[np.argmax(q[np.asarray(others)[near]])])
+                if q[others[j]] >= q[others[best]] - 1e-6 or q[others[j]] >= q[others[best]] - self.rules_mix_keep:
+                    best, need = j, need - self.rules_mix_keep
+        if rules and q[others[best]] < q[rules[0]] + need:
+            self._mix_last = None
+            return ids, ranked
+        lead = others[best]
+        order = [lead] + [i for i in ids if i != lead]
+        self._mix_last = (pw[best] - frame[1], Rw[best])
+        self.stats['mix: policy leads'] = self.stats.get('mix: policy leads', 0) + 1
+        self.get_logger().info(f'rules_mix: a policy grasp leads ({q[lead]:.2f} vs best rule '
+                               f'{q[rules[0]] if rules else float("nan"):.2f})', throttle_duration_sec=1.0)
+        return order, np.minimum.accumulate(q[order]) - 1e-5 * np.arange(len(order))
 
     def _rules_why(self, why):
         """12/12 diag: why the rules have not decided yet (counted, logged every 2 s)."""
@@ -973,6 +1377,7 @@ class RLPoseNode(HP.PriorPoseNode):
         self._tm.append(t)
 
     def _rl_grasps(self, rgb, depth, K, region):
+        self._multiview_hand = None
         if self._pose is None:
             return None
         R, t_cam = self._pose
@@ -1071,6 +1476,8 @@ class RLPoseNode(HP.PriorPoseNode):
         obj, ctx = P[in_obj], RL.context_points(P[in_obj], P[~in_obj])
         self._obj_frame = obj   # 12/12: this frame's object points alone (rules_mode dumps: fused vs single view)
         self._obj_frame_t = (self._stamp.sec + 1e-9 * self._stamp.nanosec) if getattr(self, '_stamp', None) is not None else None
+        if self.rules_mode and getattr(self, 'rules_multiview', False):
+            self._match_hand_depth(self._obj_frame_t, obj)
         if self.fuse_s > 0.0:
             obj = self._fused(obj)
         self._mark('context')
@@ -1114,15 +1521,45 @@ class RLPoseNode(HP.PriorPoseNode):
                 acts, kinds = ok_e + list(acts), [kind] * len(ok_e) + kinds
                 n_rim = len(ok_e) if e is rim else 0  # the rim candidates come last: the first n_rim of acts
         self._rules_n = 0
+        self._mix_silent = False
+        self._antic_frame = False
         if self.rules_mode:
             ra = self._rules_actions(obj, ctx, cv, A)
+            if self.antic_dir:
+                self._antic_record(ra, obs, cv, A)
+            if (ra is not None and len(ra) and self.antic_net is not None and self.rules_antic_prior > 0.
+                    and self._rules_set is not None and self._antic_seen is not self._rules_set):
+                self._antic_seen = self._rules_set
+                ra = self._antic_vote(ra, obs, cv, A)
             if ra is not None and len(ra):
-                acts, kinds, n_rim = list(ra), ['rule'] * len(ra), 0
+                self._antic_wait = None
+                if self.rules_mix:   # the rules first, then this frame's policy candidates (and, below, the remembered ones)
+                    acts, kinds, n_rim = list(ra) + list(acts), ['rule'] * len(ra) + list(kinds), 0
+                else:
+                    fill = self._policy_fill(acts, kinds, obs, cv, A, up) if self.policy_fill and self._fill_due() else []
+                    acts, kinds, n_rim = list(ra) + fill, ['rule'] * len(ra) + ['fill'] * len(fill), 0
                 self._rules_n = len(ra)
+            elif self.rules_mix and self._mix_fallback():
+                self.get_logger().info('rules_mix: the rules found no grasp on the settled hand: policy candidates under live checks',
+                                       throttle_duration_sec=1.0)
+                self.stats['mix fallback frames'] = self.stats.get('mix fallback frames', 0) + 1
+            elif self.rules_wait and self.antic_net is not None and self._antic_due():
+                with torch.no_grad():
+                    pa_ = self.antic_net.proposals(torch.as_tensor(obs[None]))[0].numpy()[:self.antic_k]
+                if up:
+                    pa_ = pa_[RL.palm_approach_ok_batch(RL.grasp_poses(pa_, cv, A)[1])]
+                if not len(pa_):
+                    return None
+                acts, kinds, n_rim = list(pa_), ['antic'] * len(pa_), 0
+                self._antic_frame = True
+                self.stats['antic frames'] = self.stats.get('antic frames', 0) + 1
+                self.get_logger().info('antic: the rules have not decided: the anticipated grasps are scored', throttle_duration_sec=0.5)
+            elif self.rules_wait and self.rules_mix:
+                self._mix_silent = True   # scored and remembered, not published
             elif self.rules_wait:
-                # Publishing a provisional pose here can commit the wrist and
-                # even start the descent before the geometric checks finish.
-                return None
+                if not self._side_policy_ready():
+                    return None
+                self.get_logger().info('side offer: evaluating RU proposals under live checks', throttle_duration_sec=1.)
         if self.extra is not None and not self._rules_n:
             try:
                 g = self.extra(rgb, depth, K, region)
@@ -1149,7 +1586,7 @@ class RLPoseNode(HP.PriorPoseNode):
         # TemporalMemory scales new proposals by 1/lockn. It never increments the count
         # of a rule tracked by _rules_track, only that of its separate palm-relative copy.
         # Apply memory during approach and score the fixed, object-relative rules directly.
-        if self.tmem is not None and not self._rules_n:
+        if self.tmem is not None and (not self._rules_n or self.rules_mix):
             t_fp = self._frame_palm()
             ma = self.tmem.candidates(None if t_fp is None else t_fp[1], cv, A, RL,
                                       t_fp[0] if t_fp is not None else time.monotonic())
@@ -1276,6 +1713,14 @@ class RLPoseNode(HP.PriorPoseNode):
                 gq_score = self.tmem.update(gq_score, t_i_mem0, t_n_mem, acts, cv, A, RL,
                                             None if t_fp is None else t_fp[1], t_fp[0] if t_fp is not None else time.monotonic(),
                                             hand)
+            elif self.tmem is not None and self.rules_mix and len(acts) > self._rules_n:
+                # rules_mix at a standstill: the memory sees only the policy's part (the rules keep their own tracking)
+                k_ = self._rules_n
+                q_ = np.asarray(gq_score, dtype=np.float64).copy()
+                q_[k_:] = self.tmem.update(q_[k_:], t_i_mem0 - k_, t_n_mem, list(acts)[k_:], cv, A, RL,
+                                           None if t_fp is None else t_fp[1], t_fp[0] if t_fp is not None else time.monotonic(),
+                                           hand)
+                gq_score = q_
             if self.side_only and up and getattr(self, '_side_tall', False):
                 # 11/12 (the user: "offered this high, from above is hard: from the side, the robot's side"): a tall object on an
                 # upturned palm -> only flat approaches (within 20 deg of the horizontal, remembered ones included), the others x 0.01;
@@ -1316,23 +1761,32 @@ class RLPoseNode(HP.PriorPoseNode):
                 if (can & (gq_score >= self.canon_min)).any():
                     best_c = float(gq_score[can].max())
                     gq_score = np.where(can, gq_score, np.minimum(gq_score, best_c - 1e-3))
+            if self._mix_silent:
+                return None   # rules_mix while the hand moves: the memory is updated, nothing is published
             if self._rules_n:
+                q_all = np.asarray(gq_score, dtype=np.float64).copy()
                 previous = self._rules_pick if getattr(self, '_rules_pick_for', None) is self._rules_set else None
                 if self.rules_keep_published:
                     last = self._published_rule
                     previous = last[1] if last is not None and last[0] == self._rules_set[0] else None
                 ids, gq_score = self.GR.accepted_grasps(gq_score, self.rules_min, self._rules_n, previous,
-                                                       quality_weight=self.rules_quality_w)
+                                                       quality_weight=self.rules_quality_w, motion_cost=self._rules_motion,
+                                                       motion_weight=self.rules_motion_w)
                 if not ids:
                     return None
+                if self.rules_mix:
+                    ids, gq_score = self._mix_arbitrate(ids, gq_score, q_all, acts, cv, A)
                 if not self.rules_keep_published:
                     self._rules_pick_for, self._rules_pick = self._rules_set, ids[0]
                 acts, widths, kinds = ([values[i] for i in ids] for values in (acts, widths, kinds))
-            if self.min_quality > 0.0:
-                good = gq_score >= self.min_quality
+            threshold = self.min_quality
+            if self.rules_mode and self.rules_wait and not self._rules_n:
+                threshold = max(threshold, self.rules_min)
+            if threshold > 0.0:
+                good = gq_score >= threshold
                 if not good.any():
                     self.get_logger().info(f'no grasp published: best evaluator score {gq_score.max():.2f} < '
-                                           f'{self.min_quality:.2f}', throttle_duration_sec=1.0)
+                                           f'{threshold:.2f}', throttle_duration_sec=1.0)
                     return None
                 acts, widths, gq_score = [a for a, k in zip(acts, good) if k], [w for w, k in zip(widths, good) if k], gq_score[good]
                 kinds = [c for c, k in zip(kinds, good) if k]

@@ -4,6 +4,7 @@ import sys
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'scripts'))
 from franka_experiments.utils import rl_grasp as RL  # noqa: E402
@@ -238,11 +239,71 @@ def test_track_prior_uses_depth_to_disambiguate_palm_jitter():
     np.testing.assert_allclose(track(cloud), drift, atol=1e-10)
 
 
-def test_palm_release_vetoes_a_blocked_pose_and_locks_the_safe_camera_side():
+def test_ru_policy_waits_for_side_offer_with_matching_hand_and_live_checks():
+    from grasp_pose_rl import RLPoseNode
+    p = np.array([.50, .1, .4])
+    a = p[None]
+    n = np.array([1., 0., 0.])
+    node = SimpleNamespace(rules_side_policy_delay=.4, rules_live_guard=True, rules_release_margin=.012,
+                           _frame_palm=lambda: (1., p, n), _rules_set=None, _rules_side_since=.2,
+                           _skeleton_now=(a, a + .01), _hand_frame=np.repeat(a, 10, axis=0),
+                           rules_skel_palm=.05, rules_min_skin=10, rules_skin=.012)
+    assert RLPoseNode._side_policy_ready(node)
+    for name, value in (('rules_side_policy_delay', -1.), ('_rules_side_since', .9), ('_rules_set', (1.,)),
+                        ('_skeleton_now', None), ('_hand_frame', None), ('_hand_frame', a + 1.),
+                        ('rules_live_guard', False), ('rules_release_margin', 0.)):
+        old = getattr(node, name)
+        setattr(node, name, value)
+        assert not RLPoseNode._side_policy_ready(node)
+        setattr(node, name, old)
+    n[:] = [0., 0., 1.]
+    assert not RLPoseNode._side_policy_ready(node)
+
+
+def test_path_rechecks_current_clouds_and_preserves_camera_lock_and_vetoes():
+    from grasp_pose_rl import RLPoseNode
+    from franka_experiments.utils import grasp_rules
+    node = SimpleNamespace(_frame_palm=lambda: (1., None, np.array([0., 0., 1.])),
+                           rules_palm_release_margin=0., rules_path_margin=.002, rules_min_skin=1,
+                           tcp_at_depth=1., _cam_locked=set(), _reach=SimpleNamespace(solve=lambda *args: np.zeros(7)),
+                           _hand_frame=np.ones((1, 3)), GR=grasp_rules)
+    axes = np.stack([np.diag([1., -1., -1.])[:, [2, 1, 0]]] * 2)
+    for t, obj, expected in ((.9, np.zeros((1, 3)), False), (1., None, False),
+                             (1., np.array([[0., .039, 0.]]), False),
+                             (1., np.array([[0., 0., 0.], [-.059, -.002, .165]]), True)):
+        node._obj_frame, node._obj_frame_t = obj, t
+        free = np.array([True, False])
+        RLPoseNode._check_rule_poses(node, free, np.zeros((2, 3)), axes, np.ones(2), (1., np.zeros(7)))
+        assert free.tolist() == [expected, False]
+    assert node._cam_locked == {0}
+    node._hand_frame = None
+    RLPoseNode._check_rule_poses(node, free, np.zeros((2, 3)), axes, np.ones(2), (1., np.zeros(7)))
+    assert not free.any()
+
+
+def test_lift_rechecks_the_current_hand_and_vetoes_unknown_skin():
+    from grasp_pose_rl import RLPoseNode
+    from franka_experiments.utils import grasp_rules
+    node = SimpleNamespace(_frame_palm=lambda: (1., None, np.array([0., 0., 1.])),
+                           rules_palm_release_margin=0., rules_lift_margin=.003, rules_min_skin=1,
+                           tcp_at_depth=1., _cam_locked=set(), _reach=SimpleNamespace(solve=lambda *args: np.zeros(7)),
+                           GR=grasp_rules)
+    axes = np.diag([1., -1., -1.])[:, [2, 1, 0]][None]
+    for skin, expected in ((None, False), (np.zeros((1, 3)), False), (np.array([[-.06, .002, .054]]), True)):
+        node._hand_frame = skin
+        free = np.ones(1, bool)
+        RLPoseNode._check_rule_poses(node, free, np.zeros((1, 3)), axes, np.ones(1), (1., np.zeros(7)))
+        assert bool(free[0]) == expected
+    assert node._cam_locked == {0}
+
+
+@pytest.mark.parametrize("normal", [[0., 0., 1.], [1., 0., 0.]])
+def test_release_vetoes_a_blocked_pose_and_locks_the_safe_camera_side(normal):
     from grasp_pose_rl import RLPoseNode
     rotation = np.array([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])
-    node = SimpleNamespace(_frame_palm=lambda: (1., None, np.array([0., 0., 1.])),
-                           _raw21=(1., np.zeros((21, 3))), rules_palm_release_margin=.006,
+    node = SimpleNamespace(_frame_palm=lambda: (1., None, np.array(normal)),
+                           _raw21=(1., np.zeros((21, 3))), rules_palm_release_margin=.006 * normal[2],
+                           rules_release_margin=.006 * normal[0],
                            tcp_at_depth=1., _cam_locked=set(), _reach=SimpleNamespace(solve=lambda *args: np.zeros(7)),
                            GR=SimpleNamespace(release_sweep=lambda *args: np.zeros((1, 3)),
                                               release_clear=lambda p, R, *args: p[0] > 0 and R[2, 0] > 0))

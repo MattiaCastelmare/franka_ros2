@@ -180,6 +180,16 @@ def collisions(points, t, R, widths, depths, heights, finger_w=0.01, finger_l=0.
     return hits / (volume / voxel ** 3 + 1e-6) > thresh
 
 
+def hand_frame_at(node, t):
+    """Never reuse a D405 correction for another D455 detection or image."""
+    raw = getattr(node, '_raw21', None)
+    matched = getattr(node, '_multiview_hand', None)
+    if (raw is not None and matched is not None and matched[0] is raw
+            and abs(t - matched[1]) <= .05 and abs(t - matched[2]) <= .05):
+        return raw[0], matched[3]
+    return raw
+
+
 def closing_clear(tips, axes, raw, t, wrist_radius, gap):
     """Check the swept volume of both fingers, including the space between them."""
     from franka_experiments.utils.grasp_rules import boxes
@@ -544,7 +554,7 @@ class GraspPoseNode(Node):
         q = orientation
         tcp = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
         axes = np.column_stack((tcp[:, 2], tcp[:, 1], -tcp[:, 0]))
-        ok = closing_clear(p[None], axes[None], self._raw21, t, self.closing_wrist_radius, self.d455_gap)
+        ok = closing_clear(p[None], axes[None], hand_frame_at(self, t), t, self.closing_wrist_radius, self.d455_gap)
         return bool(ok[0])
 
     def on_palm(self, msg):
@@ -1006,7 +1016,7 @@ class GraspPoseNode(Node):
             # pen 31-64 N, clearance -0.6..1.1 cm though the TCP reached the grasp within 5 mm): the hand check with the fingers as they
             # come down, OPEN (hand_check_open_width_m, 0.08 = the Franka Hand open), not at the grasp's width (1-3 cm)
             ok = skeleton_clear(tips, axes, np.maximum(g['width'], self.check_open_w), *skeleton)
-            r21 = getattr(self, '_raw21', None)
+            r21 = hand_frame_at(self, stamp(depth_msg))
             if self.d455_gap > 0.0 and r21 is not None and abs(r21[0] - stamp(depth_msg)) <= 0.15 and ok.any():
                 sk = skeleton_of(r21[1])
                 if sk is not None:
@@ -1090,7 +1100,7 @@ class GraspPoseNode(Node):
         if self.closing_wrist_radius > 0.0:
             ix = np.flatnonzero(ok)
             tcp = tips[ix] - (1.0 - self.tcp_at_depth) * g['depth'][ix, None] * axes[ix, :, 0]
-            ok[ix] = closing_clear(tcp, axes[ix], self._raw21, t, self.closing_wrist_radius, self.d455_gap)
+            ok[ix] = closing_clear(tcp, axes[ix], hand_frame_at(self, t), t, self.closing_wrist_radius, self.d455_gap)
             self.stats['closing path'] = self.stats.get('closing path', 0) + int((~ok[ix]).sum())
             if not ok.any():
                 return
@@ -1099,7 +1109,7 @@ class GraspPoseNode(Node):
         # (pb_f_thumb_0 - fr3_link7, 6x), the gripper's fingers only 4x): the thumb's 4 D455 points (1-4) against the hand's body
         # box and link 7 (a 5 cm cylinder 13-25 cm back along the approach), thumb_gap_m of margin; kept only if a candidate survives
         tg = getattr(self, 'thumb_gap', 0.0)
-        r21t = getattr(self, '_raw21', None)
+        r21t = hand_frame_at(self, stamp(depth_msg))
         if tg > 0.0 and r21t is not None and abs(r21t[0] - stamp(depth_msg)) <= 0.3:
             th = r21t[1][1:5]
             th = th[np.isfinite(th).all(1)]
@@ -1122,7 +1132,7 @@ class GraspPoseNode(Node):
         # every gap rule passed): ranking only (the published score stays the evaluator's), the gripper's open fingers within
         # hand_far_m of the D455 skeleton (the tracker's 21 points, the thumb included) rank lower, linearly
         hf = getattr(self, 'hand_far', 0.0)
-        r21 = getattr(self, '_raw21', None)
+        r21 = hand_frame_at(self, stamp(depth_msg))
         if hf > 0.0 and r21 is not None and abs(r21[0] - stamp(depth_msg)) <= 0.3:
             kp = r21[1][np.isfinite(r21[1]).all(1)]
             ix = np.flatnonzero(ok)

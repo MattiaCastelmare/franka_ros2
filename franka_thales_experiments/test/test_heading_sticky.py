@@ -120,3 +120,22 @@ def test_camera_side_uses_the_measured_lens_height_when_enabled():
     assert flipped(b.camera_away(R, R, p), R)
     b.grasp_cam_locked = True
     assert np.allclose(b.camera_away(R, R, p), R)
+
+
+def test_search_limit_stays_on_first_confirmation_across_retries():
+    h = Brain(1.)
+    h.phase, h.grasp_on, h.grasp_search_start = 'FOLLOW', True, 10.
+    assert not h.grasp_search_expired(24.)
+    h.grasp_search_limit = 5.
+    assert not h.grasp_search_expired(14.99)
+    for h.phase in ('DESCEND', 'GRIP', 'LIFT', 'RETURN', 'CONFIRM'):
+        assert not h.grasp_search_expired(16.)
+    h.phase, h.phase_t = 'FOLLOW', 15.
+    assert h.grasp_search_expired(15.)
+    view = (np.array([.5, 0., .7]), rz(0.))
+    h.view_goal = lambda: view
+    p, R = h.follow_goal(15.)
+    np.testing.assert_array_equal(p, view[0])
+    np.testing.assert_array_equal(R, view[1])
+    h.grasp_search_start = 18.
+    assert not h.grasp_search_expired(18.)

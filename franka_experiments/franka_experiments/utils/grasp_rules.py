@@ -75,6 +75,80 @@ def _box_gaps(local, center, half, offsets):
     return dx, dy, dz - half[2]
 
 
+def multiview_hand(kp, palm, camera, wrist_camera, obj, skin):
+    """Repair impossible D455 finger depths only where the D405 sees both surfaces.
+
+    A landmark occluded in the D455 can have the depth of the object in
+    front. Keep the 2-D measurement and look for a compact patch of skin
+    behind the object on the same ray. Leave unsupported points untouched.
+    All points are from the current frame, in the robot base frame.
+    """
+    if kp.shape != (21, 3) or not np.isfinite(kp).all() or not len(obj) or not len(skin):
+        return kp
+    if not all(np.isfinite(a).all() for a in (camera, wrist_camera, palm, obj, skin)):
+        return kp
+    # Generous upper bounds in metres for adjacent knuckles and the three
+    # segments of a finger. Never fit the hand to a fixed object or posture.
+    knuckles = np.arange(5, 21, 4)
+    bad_knuckles = np.linalg.norm(np.diff(kp[knuckles], axis=0), axis=1) > .050
+    chains = kp[1:].reshape(5, 4, 3)
+    limits = np.array([.065, .050, .040])
+    bad = np.linalg.norm(np.diff(chains, axis=1), axis=2) > limits
+    if not (bad.any() or bad_knuckles.any()):
+        return kp
+    local = np.linalg.norm(skin - palm, axis=1) < .16
+    if local.sum() < 10:
+        return kp
+    out = kp.copy()
+    for i, point in enumerate(kp[1:], start=1):
+        finger, joint = divmod(i - 1, 4)
+        if joint == 0:
+            # Keep thumb base and wrist fixed. Move a knuckle only if the
+            # palm itself is inconsistent, never to fit a bad fingertip.
+            if not finger or not bad_knuckles[max(0, finger - 2):finger].any():
+                continue
+        elif not bad[finger, joint - 1:joint + 1].any():
+            continue
+        # The D405 must see an object surface here. A missing depth, an
+        # occluded surface or nearby skin cannot disprove a true obstacle.
+        if np.count_nonzero(np.linalg.norm(obj - point, axis=1) < .010) < 4:
+            continue
+        delta = skin - point
+        if np.any(np.linalg.norm(delta, axis=1) < .020):
+            continue
+        ray = point - camera
+        distance = np.linalg.norm(ray)
+        if distance < .10:
+            continue
+        ray /= distance
+        delta = delta[local]
+        depth = delta @ ray
+        radial = np.linalg.norm(delta - depth[:, None] * ray, axis=1)
+        support = depth[(radial < .015) & (depth > .025) & (depth < .16)]
+        if len(support) < 4 or np.ptp(support) > .024:
+            continue
+        candidate = point + np.median(support) * ray
+        # Both patches must be separately visible from the wrist. Reject
+        # nearly collinear views even in the presence of mask bleed.
+        v1, v2 = point - wrist_camera, candidate - wrist_camera
+        if np.linalg.norm(np.cross(v1, v2)) < .018 * max(np.linalg.norm(v1), np.linalg.norm(v2)):
+            continue
+        out[i] = candidate
+    # Every affected chain must be plausible, including the neighbours
+    # of a corrected joint. Never carry a guessed palm into another frame.
+    changed = (out != kp).any(axis=1)
+    for finger in np.flatnonzero(changed[1:].reshape(5, 4).any(1)):
+        start = 1 + 4 * finger
+        length = np.linalg.norm(np.diff(out[start:start + 4], axis=0), axis=1)
+        if np.any((length < .006) | (length > limits)):
+            out[start:start + 4] = kp[start:start + 4]
+    if changed[knuckles].any():
+        span = np.linalg.norm(np.diff(out[knuckles], axis=0), axis=1)
+        if np.any((span < .006) | (span > .050)):
+            return kp
+    return out if np.any(out != kp) else kp
+
+
 def release_sweep(kp, normal):
     """Sample the space swept by the tracked fingers as the giver opens the hand.
 
@@ -138,6 +212,78 @@ def release_clear(p, R, sweep, radius):
         if np.any(dx * dx + dy * dy + dz * dz <= radius ** 2):
             return False
     return True
+
+
+def lift_clear(p, R, hand, radii, margin, rise=0.12):
+    """Check the finger sweep and vertical return against a static hand cloud.
+
+    In tool coordinates each hand point travels a segment opposite the lift.
+    Intersect its time interval in all three box slabs. Expanding each face by
+    the point radius is conservative near edges and corners.
+    """
+    if not len(hand) or not np.isfinite(hand).all() or not np.isfinite(radii).all():
+        return False
+    local = (hand - p) @ R
+    delta = rise * R[2]
+    body, finger, _, camera = boxes(.08)
+    center, half = finger
+    jaws = ((0., 0., center[2]), (half[0], center[1] + half[1], half[2]))
+    return _sweep_clear(local, (body, jaws, camera), delta, radii, margin)
+
+
+def _sweep_clear(local, geometry, delta, radii, margin):
+    """Sweep each box by delta in the TCP frame, including both endpoints."""
+    for c, h in geometry:
+        first, last = 0., 1.
+        for axis, step in enumerate(delta):
+            gap = local[:, axis] - c[axis]
+            extent = h[axis] + radii + margin
+            if abs(step) < 1e-12:
+                last = np.where(np.abs(gap) <= extent, last, -1.)
+            else:
+                mid, span = gap / step, extent / abs(step)
+                first = np.maximum(first, mid - span)
+                last = np.minimum(last, mid + span)
+        if np.any(first <= last):
+            return False
+    return True
+
+
+def path_clear(p, R, hand, radii, obj, margin):
+    """Straight final approach and vertical exits, at a fixed wrist heading.
+
+    The hand must clear every aperture on closure, reopening and lift.
+    The object may contact the pads during closure. If the grasp fails it
+    stays in place while the open gripper retreats. A held object moves
+    with the gripper, keeping its clearance from the camera and housing.
+    """
+    if (hand is None or obj is None or not len(obj) or not np.isfinite(obj).all()
+            or not np.isfinite(R).all() or not np.isfinite(p).all()
+            or not np.isfinite(margin) or margin < 0. or np.any(np.asarray(radii) < 0.)):
+        return False
+    if not lift_clear(p, R, hand, radii, margin):
+        return False
+    # Sweep backwards from the grasp to the standoff. This covers the
+    # entire descent, including gaps between the old sampled offsets.
+    approach = (0., 0., -max(BACK))
+    opened = boxes(.08)
+    if not _sweep_clear((hand - p) @ R, opened, approach, radii, margin):
+        return False
+    # Retain object_free's 8 mm around the D405 and housing in addition
+    # to the path margin. The failed-close retreat starts after reopening.
+    guarded = [(c, np.asarray(h) + (.008 if i in (0, 3) else 0.)) for i, (c, h) in enumerate(opened)]
+    local = (obj - p) @ R
+    return (_sweep_clear(local, guarded, approach, 0., margin)
+            and _sweep_clear(local, guarded, .075 * R[2], 0., margin))
+
+
+def closing_clearance(p, R, H, radii):
+    """Gap to the observed hand as both fingers sweep from fully open to closed."""
+    center, half = boxes(.08)[1]
+    local = (H - p) @ R
+    local[:, 2] -= center[2]
+    outside = np.maximum(np.abs(local) - [half[0], center[1] + half[1], half[2]], 0.)
+    return float((np.linalg.norm(outside, axis=1) - radii).min(initial=np.inf))
 
 
 def hand_clearance(p, R, H, r, opening=0.08):
@@ -359,7 +505,7 @@ def face_approaches(y):
         yield np.cos(angle) * down + np.sin(angle) * side
 
 
-def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False, rim_reserve=0.):
+def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False, rim_reserve=0., rim_lean_deg=0., mid_tilt=False):
     """All the grasps that fit: list of dict(p, R, tilt, width, off, clear, ...). side = how far (deg) the approach is from the best
     one for this object: the cost's main term."""
     P = np.asarray(P, float)
@@ -394,6 +540,27 @@ def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False,
                     w = float(np.ptp(q[n] @ rad))
                     p = rim + 0.5 * ((q[n] @ rad).max() + (q[n] @ rad).min()) * rad - insertion * u
                     add(P, ctr, p, a, np.cross(rad, a), rad, w, insertion, H, r, reach, preopen, lean - 25.0, 'rim', w > 0.03, out)
+                    # A far rim can be unreachable vertically. Bring the wrist
+                    # towards the shoulder, keeping the jaw axis radial in
+                    # the plane perpendicular to the new approach.
+                    if lean == 0. and rim_lean_deg > 0. and not reachable(p, a):
+                        direction = p - SHOULDER
+                        direction -= (direction @ u) * u
+                        length = np.linalg.norm(direction)
+                        if length < 1e-6:
+                            continue
+                        angle = np.radians(min(rim_lean_deg, 20.))
+                        approach = -np.cos(angle) * u + np.sin(angle) * direction / length
+                        jaw = rad - (rad @ approach) * approach
+                        jaw /= np.linalg.norm(jaw)
+                        width = float(np.ptp(q[n] @ jaw))
+                        if width <= MAX_OPEN:
+                            # The gripper housing leans over the opposite wall.
+                            # Keep room for it by limiting the insertion.
+                            depth = min(insertion, .012)
+                            pad = p + (insertion - depth) * u
+                            add(P, ctr, pad, approach, np.cross(jaw, approach), jaw, width, depth,
+                                H, r, reach, preopen, np.degrees(angle) - 25., 'rim', width > .03, out)
     # a long object: square to its own axis, whatever its slope (the user: "perpendicular to the screwdriver itself, not to the table")
     if ext[0] >= 2.0 * ext[1]:
         l = A[0]
@@ -409,7 +576,9 @@ def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False,
     seen, up = [], standing(P, np.asarray(H, float) if H is not None else None)
     if upright and up and o is None:
         upright_grasps(P, mid, H, r, reach, preopen, out)
-    for tilt in TILTS:
+    # A low object near the reach limit can be unreachable at 15 degrees,
+    # while the 30 degree approach puts an open finger on the palm.
+    for tilt in (sorted((*TILTS, 22.5)) if mid_tilt else TILTS):
         for az in (AZIMUTHS if tilt > 0 else (0.0,)):
             t, f = np.radians(tilt), to_obj + np.radians(az)          # az 0: coming from the robot's side
             a = np.array([np.sin(t) * np.cos(f), np.sin(t) * np.sin(f), -np.cos(t)])
@@ -520,11 +689,77 @@ def shortlist(ordered, limit, unique=False):
     return pick
 
 
-def accepted_grasps(scores, minimum, rule_count, previous=None, quality_weight=0.):
+def ad_weights(weights):
+    """AD's face and contact preferences with exactly the same safety constraints as CE."""
+    return dict(weights, face=.25, pad_offset=.25)
+
+
+def pad_support(candidate, clouds):
+    """Count distinct registered views supporting the two expected jaw contacts."""
+    width = candidate['width']
+    if width <= 0. or width > MAX_OPEN:
+        return 0
+    votes = 0
+    for cloud in clouds:
+        x, y, z = ((cloud - candidate['p']) @ candidate['R']).T
+        near_pad = (np.abs(x) <= FINGER[0]) & (z >= -.015) & (z <= .010)
+        # Disjoint contact bands, also for thin objects. Missing support
+        # only affects ordering, since a surface may be hidden.
+        tolerance = min(.008, .35 * width)
+        if all(np.count_nonzero(near_pad & (np.abs(y - sign * width / 2) <= tolerance)) >= 3 for sign in (-1, 1)):
+            votes += 1
+    return votes
+
+
+def adaptive_order(pool, weights, clouds, limit):
+    """Compare the best remaining CE and AD grasps once per geometric decision."""
+    ce = ranked(pool, weights)
+    ad = ranked(pool, ad_weights(weights))
+    support = {id(c): pad_support(c, clouds) for c in pool}
+    selected = []
+    while ce and len(selected) < limit:
+        a, b = ce[0], ad[0]
+        # Never exchange a grasp for one in a worse clearance tier. A
+        # factor of 0.2 is the local IK failure sentinel, not a hard veto.
+        choice = a
+        if a is not b and (a['clear'] < HAND_PREFER) == (b['clear'] < HAND_PREFER):
+            sa, sb = support[id(a)], support[id(b)]
+            if ((b['reach'] > .2 >= a['reach'] and sb >= sa)
+                    or (b['reach'] >= a['reach'] - .05 and b['reach'] > .2 and sb >= 2 and sb > sa)):
+                choice = b
+        selected.append(choice)
+        ce = [c for c in ce if c is not choice]
+        ad = [c for c in ad if c is not choice]
+    return selected
+
+
+def rule_motion_cost(poses):
+    """Pairwise displacement of the pad, standoff and open jaws, in cm.
+    Symmetric jaws give the same cost. Camera clearance is checked separately.
+    """
+    p = np.array([c['p'] for c in poses])
+    R = np.array([c['R'] for c in poses])
+
+    def distance(x):
+        return np.linalg.norm(x[:, None] - x[None, :], axis=2)
+
+    y = R[:, :, 1]
+    jaw = .04 * np.minimum(distance(y), np.linalg.norm(y[:, None] + y[None, :], axis=2))
+    motion = 100. * (distance(p) + distance(p - .075 * R[:, :, 2]) + jaw)
+    return motion, np.array([c['clear'] < HAND_PREFER for c in poses])
+
+
+def accepted_grasps(scores, minimum, rule_count, previous=None, quality_weight=0., motion_cost=None, motion_weight=0.):
     """Keep the previous rule only while valid. Sampled poses have no stable index across views."""
     q = np.asarray(scores, dtype=float)
     accepted = np.flatnonzero(np.isfinite(q) & (q >= minimum)).tolist()
-    if quality_weight > 0.:
+    if motion_cost is not None and motion_weight > 0. and previous is not None and 0 <= previous < rule_count:
+        # Prefer nearby alternatives within the same clearance tier if the
+        # published rule fails GQ5 or one of the later live checks.
+        motion, close = motion_cost
+        accepted.sort(key=lambda i: (0, close[i], i - quality_weight * q[i] + motion_weight * motion[previous, i])
+                      if i < rule_count else (1, False, i))
+    elif quality_weight > 0.:
         # Only reorder geometric candidates. Preserve the fallback order and
         # keep a valid published grasp ahead of any new preference.
         accepted.sort(key=lambda i: (0, i - quality_weight * q[i]) if i < rule_count else (1, i))

@@ -109,6 +109,26 @@ def test_rule_shortlist_counts_finger_flips_only_once_when_requested():
     assert selected[0] is first and selected[1] is across and selected[2] is shifted
 
 
+def test_adaptive_grasps_use_independent_support_and_reach_without_lowering_clearance():
+    # CE favours the well aligned face, AD the more central contact.
+    a = dict(clear=.024, side=0., off=.020, width=.04, depth=.02, corner=False,
+             p=np.array([.04, 0., 0.]), R=np.eye(3), face_angle=0., reach=.8)
+    b = dict(a, p=np.zeros(3), face_angle=25., off=0.)
+    w = dict(G.W, face=.85, middle=1.6, reach=.6)
+    points = np.array([[x, y, 0.] for x in (-.003, 0., .003) for y in (-.02, .02)])
+    assert G.pad_support(b, [points[:3]]) == 0
+    assert G.adaptive_order([a, b], w, [points], 1)[0] is a
+    assert G.adaptive_order([a, b], w, [points, points.copy()], 1)[0] is b
+    b['clear'] = G.HAND_PREFER / 2
+    assert G.adaptive_order([a, b], w, [points, points.copy()], 1)[0] is a
+    b.update(clear=.024, reach=.2)
+    assert G.adaptive_order([a, b], w, [points, points.copy()], 1)[0] is a
+    a.update(reach=.2)
+    b.update(reach=.6)
+    ordered = G.adaptive_order([a, b], w, [], 2)
+    assert len(ordered) == 2 and ordered[0] is b and ordered[1] is a
+
+
 def test_reach_preference_preserves_hand_clearance_priority():
     far = dict(clear=0.02, side=0., off=0., width=0.04, depth=0.02, corner=False, reach=0.2)
     easy = dict(far, reach=0.8)
@@ -267,9 +287,130 @@ def test_low_ring_reserves_space_below_the_pad_only_when_enabled():
                 np.testing.assert_allclose([c['depth'], c['p'][2]], [expected, .5 + height - expected], atol=1e-6)
 
 
+def test_motion_cost_keeps_clearance_veto_and_fallback_order():
+    poses = [dict(p=np.array([x, 0., 0.]), R=R, clear=gap) for x, R, gap in [
+        (.06, np.eye(3), .03), (.001, np.eye(3), .003), (.01, np.eye(3), .03),
+        (0., np.diag([-1., -1., 1.]), .03)]]
+    cost = G.rule_motion_cost(poses)
+    np.testing.assert_allclose(cost[0][3], [12., .2, 2., 0.])
+    scores = [.7, .8, .7, .1, .9, .92]
+    def order(previous):
+        return G.accepted_grasps(scores, .3, 4, previous=previous, motion_cost=cost, motion_weight=1.)[0]
+    assert order(None) == [0, 1, 2, 4, 5]
+    assert order(3) == [2, 0, 1, 4, 5]
+    scores[3] = .8
+    assert order(3) == [3, 2, 0, 1, 4, 5]
+    assert order(4) == [0, 1, 2, 3, 4, 5]
+
+
+def test_mid_tilt_adds_checked_poses_without_changing_the_default_grid():
+    P = _box((.055, .05, .055), c=(.52, -.14, .5))
+    H, r = _palm(.43, (.52, -.14))
+    def generate(**options):
+        return G.candidates(P, H, r, reach=True, preopen=False, **options)
+    extra = [c for c in generate(mid_tilt=True) if abs(c['tilt'] - 22.5) < 1e-5]
+    assert extra and not any(abs(c['tilt'] - 22.5) < 1e-5 for c in generate())
+    for c in extra:
+        assert G.reachable(c['p'], c['R'][:, 2])
+        assert G.object_free(c['p'], c['R'], P)
+        assert G.hand_clearance(c['p'], c['R'], H, r) >= G.HAND_MIN
+
+
 def test_quality_weight_keeps_vetoes_published_grasp_and_fallback_order():
     scores = [.4, .9, .1, np.nan, .99, .98]
     ids, values = G.accepted_grasps(scores, .3, 4, quality_weight=4.)
     assert ids == [1, 0, 4, 5]
     assert np.all(values <= np.array(scores)[ids]) and np.all(np.diff(values) < 0)
     assert G.accepted_grasps(scores, .3, 4, previous=0, quality_weight=4.)[0] == [0, 1, 4, 5]
+
+
+def test_rim_lean_reaches_far_wall_with_orthonormal_collision_free_poses():
+    t = np.linspace(0., 2 * np.pi, 120, endpoint=False)
+    points = np.vstack([np.c_[.56 + r * np.cos(t), -.15 + r * np.sin(t), np.full_like(t, .5 + z)]
+                        for r in (.036, .04) for z in np.linspace(0., .09, 14)])
+    hand, radii = _palm(.46, (.49, -.15))
+    def far(lean):
+        return [c for c in G.candidates(points, hand, radii, reach=True, preopen=False, rim_lean_deg=lean)
+                if c['kind'] == 'rim' and c['p'][0] > .597 and c['tilt'] < 16.]
+    assert not far(0.)
+    poses = far(15.)
+    assert poses
+    for c in poses:
+        p, R = c['p'], c['R']
+        np.testing.assert_allclose(R.T @ R, np.eye(3), atol=1e-8)
+        np.testing.assert_allclose(np.linalg.det(R), 1.)
+        assert G.reachable(p, R[:, 2]) and G.object_free(p, R, points)
+        assert G.hand_clearance(p, R, hand, radii, .08) >= G.HAND_MIN
+
+
+def test_path_checks_the_camera_between_approach_samples_for_hand_and_object():
+    p = np.zeros(3)
+    R = np.array([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])
+    hand = np.array([[.144, -.002, .059]])
+    assert G.hand_clearance(p, R, hand, 0.) > .002
+    assert G.lift_clear(p, R, hand, 0., .002)
+    assert not G.path_clear(p, R, hand, 0., p[None], .002)
+    flipped = R * [-1., -1., 1.]
+    assert G.path_clear(p, flipped, hand, 0., p[None], .002)
+    obj = np.array([[0., 0., 0.], [.165, -.002, .059]])
+    assert G.object_free(p, R, obj)
+    assert not G.path_clear(p, R, hand + 1., 0., obj, .002)
+    assert G.path_clear(p, flipped, hand + 1., 0., obj, .002)
+
+
+def test_path_checks_open_retreat_and_distinguishes_pad_contact_from_hand_contact():
+    p = np.zeros(3)
+    R = np.array([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])
+    hand = np.array([[0., 0., -.2]])
+    obj = np.array([[0., .02, 0.]])
+    assert G.path_clear(p, R, hand, 0., obj, .002)
+    assert not G.path_clear(p, R, obj, 0., obj, .002)
+    assert not G.path_clear(p, R, hand + .31 * Z, 0., obj, .002)
+    # A stationary object catches a finger halfway through the failed exit.
+    snag = np.vstack([obj, [[0., .0495, .035]]])
+    assert G.object_free(p, R, snag) and G.object_free(p + .075 * Z, R, snag)
+    assert not G.path_clear(p, R, hand, 0., snag, .002)
+
+
+def test_path_checks_alignment_margin_bone_radii_and_missing_evidence():
+    p, R = np.zeros(3), np.diag([1., -1., -1.])
+    hand = np.array([[.021, 0., 0.]])
+    obj = np.array([[0., .0385, 0.]])
+    assert G.path_clear(p, R, hand, 0., obj, .001)
+    assert not G.path_clear(p, R, hand, 0., obj, .002)
+    assert not G.path_clear(p, R, hand, np.array([.010]), p[None], .002)
+    for bad in (None, np.empty((0, 3)), np.full((1, 3), np.nan)):
+        assert not G.path_clear(p, R, bad, 0., p[None], .002)
+        assert not G.path_clear(p, R, hand, 0., bad, .002)
+
+
+def test_lift_checks_the_continuous_vertical_path_and_closing_fingers():
+    p = np.array([.5, -.2, .4])
+    R = np.array([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])
+    hand = p + [[0., 0., .059]]
+    assert G.lift_clear(p, R, hand, 0., .002, rise=0.)
+    assert G.lift_clear(p + .12 * Z, R, hand, 0., .002, rise=0.)
+    assert not G.lift_clear(p, R, hand, 0., .002)
+    assert not G.lift_clear(p, R, p[None], 0., .002)
+    assert G.lift_clear(p, R, hand - .12 * Z, 0., .002)
+    assert not G.lift_clear(p, R, np.empty((0, 3)), 0., .002)
+
+
+def test_lift_checks_the_camera_side_and_per_point_radius():
+    p = np.zeros(3)
+    R = np.diag([1., -1., -1.])
+    hand = np.array([[.09, .002, .054]])
+    assert G.lift_clear(p, R, hand, 0., .002)
+    assert not G.lift_clear(p, R, hand, np.array([.01]), .002)
+    assert G.lift_clear(p, R * [-1., -1., 1.], hand, .01, .002)
+
+
+def test_closing_clearance_checks_skin_and_bones_between_open_jaws():
+    p = np.array([.5, -.2, .4])
+    R = np.array([[0., -1., 0.], [1., 0., 0.], [0., 0., 1.]])
+    hand = p + np.array([[0., .013, -.01], [.0295, .012, 0.]]) @ R.T
+    radii = np.array([0., .010])
+    assert G.hand_clearance(p, R, hand, radii) > .005
+    assert G.closing_clearance(p, R, hand, radii) == 0.
+    np.testing.assert_allclose(G.closing_clearance(p, R, hand[1:], radii[1:]), .009)
+    assert G.closing_clearance(p, R, hand[:0], radii[:0]) == np.inf
