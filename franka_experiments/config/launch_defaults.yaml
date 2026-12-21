@@ -71,7 +71,9 @@ camera_serial: "_318122300288"        # D455, scene camera -> /camera/camera/*
 # too, so that stack now also starts the D405 — driver only, it opens no window
 # (show_wrist_image is read by minimal.launch.py alone). Pass
 # start_wrist_camera:=false on the command line for a run you want stripped down.
-start_wrist_camera: true
+# OFF by default since 21 Dec 2026: the gripper and the D405 are dismounted.
+# Set it back to true (or pass start_wrist_camera:=true) once they are remounted.
+start_wrist_camera: false
 wrist_camera_serial: "_126122270738"
 wrist_camera_name: "d405"
 wrist_color_profile: "640x480x30"     # D405 colour rides on the depth module
