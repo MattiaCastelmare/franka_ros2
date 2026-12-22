@@ -69,7 +69,7 @@ def test_franka_wake_word():
 
 
 def test_named_poses():
-    for text, pose in (('Franka, go home.', 'home'), ('franka go to ready', 'ready'), ('Franca, go handover', 'handover')):
+    for text, pose in (('Franka, go home.', 'home'), ('franka go to ready', 'ready'), ('Franka, go work.', 'work'), ('Franka, go to work.', 'work'), ('Franca, go handover', 'handover')):
         intent, rest = parse(text)
         assert intent in ('pose', 'home') and pose_of(rest) == pose, text
     assert parse('go candle', require_wake=False)[0] is None
@@ -78,7 +78,8 @@ def test_named_poses():
 def test_lab_transcriptions_11_11():
     assert parse('Frank go home')[0] == 'home'
     assert parse('Okay, go home.', require_wake=False)[0] == 'home'
-    assert parse('franka go to work', require_wake=False)[0] == 'unknown'
+    assert parse('franka go to work', require_wake=False)[0] == 'pose'   # 22/12: the work pose
+    assert parse('franka it does not work', require_wake=False)[0] != 'pose'
     assert parse("I don't know if it's true or not", require_wake=False)[0] is None
     assert parse('So you can see, you can see, you', require_wake=False)[0] is None
 

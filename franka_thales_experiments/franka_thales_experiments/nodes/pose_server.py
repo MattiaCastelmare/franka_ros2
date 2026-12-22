@@ -64,6 +64,11 @@ class PoseServer(Node):
         self.declare_parameter("avg_speed", 0.3)
         self.declare_parameter("min_phase_time", 2.5)
         self.declare_parameter("phased", True)
+        # 22/12/2026 (the user: "go work takes ages"): when no joint moves more than this [rad], all of them together in one
+        # segment instead of one group after the other. 0 = off
+        self.declare_parameter("direct_max_rad", 0.0)
+        # 22/12/2026 (lab, the D405 taped to the flange): joint 7 stays where it is, whatever the pose asks (also the "no" shake)
+        self.declare_parameter("keep_joint7", False)
         self.declare_parameter("limit_margin_deg", 5.0)
         self.declare_parameter("switch_controllers", False)
         self.declare_parameter("velocity_controller", "rt_torque_controller")
@@ -200,11 +205,15 @@ class PoseServer(Node):
             return False, "Cannot activate the joint_trajectory_controller"
 
         start = self.joints.position.copy()
+        if p("keep_joint7").value:
+            target = np.array(target, dtype=float)
+            target[6] = start[6]
         if duration > 0.0:
             points = [(target, float(duration))]
         else:
+            near = float(np.max(np.abs(target - start))) <= p("direct_max_rad").value
             points = plan_phases(start, target, p("avg_speed").value,
-                                 p("min_phase_time").value, p("phased").value)
+                                 p("min_phase_time").value, p("phased").value and not near)
         if not points:
             return True, "Already at the pose"
         total = points[-1][1]

@@ -26,19 +26,23 @@ def features(palm, shoulders, hips, nose=None):
     sm = (np.asarray(shoulders[:3], float) + np.asarray(shoulders[3:6], float)) / 2.0
     hm = (np.asarray(hips[:3], float) + np.asarray(hips[3:6], float)) / 2.0
     to_base = -sm[:2] / max(float(np.linalg.norm(sm[:2])), 1e-6)
-    return dict(d_base=float(np.linalg.norm(p[:2])), fwd=float((p[:2] - sm[:2]) @ to_base),
+    return dict(reach=float(np.linalg.norm(p[:2] - sm[:2])), d_base=float(np.linalg.norm(p[:2])), fwd=float((p[:2] - sm[:2]) @ to_base),
                 h_rel=float((p[2] - hm[2]) / max(float(sm[2] - hm[2]), 0.05)),
                 d_face=float(np.linalg.norm(p - np.asarray(nose, float))) if nose is not None else float('inf'))
 
 
-def out_of_play(f, max_base_m=0.75, min_fwd_m=0.20, min_h_rel=0.25, min_face_m=0.25):
+def out_of_play(f, max_base_m=0.75, min_fwd_m=0.20, min_h_rel=0.25, min_face_m=0.25, min_reach_m=0.0):
     """The reasons the hand is out of play (empty: in play)."""
+    # 22/12/2026 (lab: the person standing at 90 degrees, the arm held out sideways in front of the robot: fwd 4-20 cm, 'not held forward'
+    # with the hand held out all the time): the hand min_reach_m away from the shoulders' middle, horizontally, in any direction, is held out
+    # (that run: 33-55 cm held out, 22-24 cm down along the body), unless it is well behind the shoulders seen from the robot. 0 = off
+    out = min_reach_m > 0.0 and f.get('reach', 0.0) >= min_reach_m and f['fwd'] > -0.10
     why = []
     if f['d_base'] > max_base_m:
         why.append('far')
-    if f['fwd'] < min_fwd_m:
+    if f['fwd'] < min_fwd_m and not out:
         why.append('not held forward')
-    if f['h_rel'] < min_h_rel:
+    if f['h_rel'] < min_h_rel and not out:
         why.append('down along the body')
     if f['d_face'] < min_face_m:
         why.append('at the face')

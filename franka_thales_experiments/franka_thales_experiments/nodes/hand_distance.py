@@ -103,8 +103,10 @@ class HandoverDistanceEstimator(Node):
                                                          'offer_back_v', 'offer_back_lead', 'offer_back_min', 'palm_min_cutoff', 'palm_beta',
                                                          'hold_s')},
             offer_back_frames=int(param('observer_offer_back_frames')),
-            limits={k: float(param(f'observer_{k}')) for k in ('max_base_m', 'min_fwd_m', 'min_h_rel', 'min_face_m')},
+            limits={k: float(param(f'observer_{k}')) for k in ('max_base_m', 'min_fwd_m', 'min_h_rel', 'min_face_m', 'min_reach_m')},
             log=lambda s: self.get_logger().info(s))
+        if os.environ.get('OBSERVER_MIN_REACH_M'):   # 22/12: the lab script's value (scripts/franka_voice.sh)
+            self.play.limits['min_reach_m'] = float(os.environ['OBSERVER_MIN_REACH_M'])
         if (min(self.approach + self.retreat) <= 0.0 or not 0.0 <= self.exit_fraction < 1.0
                 or self.confirm_frames < 1):
             raise ValueError('observer: need windows / displacements / speeds > 0, 0 <= exit_fraction < 1, '

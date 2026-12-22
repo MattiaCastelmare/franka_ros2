@@ -21,7 +21,7 @@ INTENTS = [  # the first that matches
     ('inspect', r'\b(inspect|inspects|inspected|inspection|inspector)\b'),
     ('status', r'\b(what are you doing|what is your (state|status)|status|state|mode|modality|what mode|which mode)\b'),  # 11/11: "franka, mode"
     ('no', r'\b((say|said|says|see|sea|so|si|set) ?(no|now|know)|sino|seno|saino|shake (your )?head|shake)\b'),  # 11/11 lab: "Who can see no?", "Kuga Sino"  # 11/11: the head shake of an offer out of reach
-    ('pose', r'\b(ready|handover|hand over)\b'),
+    ('pose', r'\b(ready|handover|hand over|go (to )?(the )?work|work (pose|position))\b'),   # 22/12: go work, as the KUKA
     # Moonshine may transcribe "home" as "come" at the end of the utterance.
     ('home', r'\b(go home|go back|come back|home|rest|park)\b|\bcome\W*$'),
     ('grasp_off', r"\b(stop|do not|don t|dont|no more|not)\b.*\b(grasp|grasping|grab|grabbing|take|taking|pick|picking)\b"),
@@ -66,7 +66,9 @@ def side_of(text):
 
 
 def pose_of(text):
-    """The named pose in "go home | go ready | go handover" (config/poses.yaml), or None."""
+    """The named pose in "go home | go work | go ready | go handover" (config/poses.yaml), or None."""
+    if re.search(r'\b(go (to )?(the )?work|work (pose|position))\b', text):
+        return 'work'
     m = re.search(r'\b(home|ready|handover|hand over)\b', text)  # "Hook up and go, Kendo."
     return None if m is None else {'hand over': 'handover'}.get(m.group(1), m.group(1))
 

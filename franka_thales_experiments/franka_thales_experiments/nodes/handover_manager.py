@@ -325,11 +325,24 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
         if not grasp and self.phase in ('DESCEND', 'PUSH', 'GRIP'):
             self.abort_grasp('command: ' + cmd)
         self.grasp_on, self.give_on = grasp, give
+        self.follow_style()
         self.enabled, self.frozen = True, None
         self.stop_on_arm, self.stop_gap = False, None
         if restart and self.phase != 'HOME':  # from a stop, or between take and give: through home, on the same smooth target
             self.descend, self.settle_since = None, None
             self.set_phase('RETURN', 'command ' + cmd)
+
+    def follow_style(self):
+        """22/12/2026 (FR3 lab, the user: "the follow has some problem compared with the KUKA"): with follow_alone_kuka a plain 'follow' (no
+        grasp asked) is the KUKA's: over the hand, the gripper vertical, no dead band. The grasp's settings (the goal at the standoff of the
+        oblique grasp, 7-10 cm behind the object; the 1 / 1.5 cm band: still, then a jump; the camera over the hand) come back with 'grasp'."""
+        if not getattr(self, 'follow_alone_kuka', False):
+            return
+        if not hasattr(self, '_style_grasp'):
+            self._style_grasp = {k: getattr(self, k) for k in ('standoff_goal', 'goal_band_xy', 'goal_band_z', 'cam_weight')}
+        self.follow_alone = not self.grasp_on and not self.give_on
+        for k, v in (dict(standoff_goal=False, goal_band_xy=0.0, goal_band_z=0.0, cam_weight=0.0) if self.follow_alone else self._style_grasp).items():
+            setattr(self, k, v)
 
     def step(self):
         if self.q is None or self.home is None:
@@ -342,7 +355,8 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
         self.update_world(now)
         self.decide_give_after_grasp(now)
         p_goal, R_goal = self.goal(now)
-        p_goal, R_goal = self.up_and_over(p_goal, R_goal, now)   # 11/12
+        if not getattr(self, 'follow_alone', False):   # 22/12: a plain follow as on the KUKA, which has no such rule
+            p_goal, R_goal = self.up_and_over(p_goal, R_goal, now)   # 11/12
         self._R_goal_dbg = R_goal   # 12/12 diag (grasp_cycle 'turning to its heading')
         bxy, bz = getattr(self, 'goal_band_xy', 0.0), getattr(self, 'goal_band_z', 0.0)
         if (bxy > 0.0 or bz > 0.0) and self.phase in ('CONFIRM', 'FOLLOW'):

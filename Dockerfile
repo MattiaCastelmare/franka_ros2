@@ -325,8 +325,9 @@ RUN python3 -m pip install --user --no-cache-dir \
         psutil \
         pyyaml \
         requests \
+        ruckig==0.19.4 \
  && python3 -c "\
-import torch, torchvision, ultralytics, mediapipe, rtmlib, google.protobuf as pb; \
+import torch, torchvision, ultralytics, mediapipe, rtmlib, ruckig, google.protobuf as pb; \
 print('torch', torch.__version__, '| torchvision', torchvision.__version__, '| ultralytics', ultralytics.__version__, '| protobuf', pb.__version__)"
 
 USER root

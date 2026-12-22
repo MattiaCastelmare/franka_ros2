@@ -316,6 +316,8 @@ class ParamsMixin:
         # 1/12: 'held out' from the observer (perception.offered; the tracker's utils/interaction_observer.py)
         self.observer_on = bool(par('observer_in_play'))
         self.gesture_ref_radius_m = float(par('gesture_ref_radius_m'))
+        self.gesture_ref_still_s = float(par('gesture_ref_still_s'))   # 22/12, see gesture_goal
+        self.gesture_max_target_acc = float(par('gesture_max_target_acc_m_s2'))   # 22/12, see gesture_goal_3d
         # 27/11: inspect (follow/inspect.py): the gripper this far over the pointed spot, at least this far from the fingertip
         self.inspect_standoff, self.inspect_finger = float(par('inspect_standoff_m')), float(par('inspect_finger_m'))
         self.inspect_wait_s = float(par('inspect_wait_s'))   # no pointing seen this long after the command: home
@@ -324,6 +326,8 @@ class ParamsMixin:
         self.inspect_scan_deg, self.inspect_scan_turn_s = float(par('inspect_scan_deg')), float(par('inspect_scan_turn_s'))
         self.inspect_scan_r, self.inspect_scan_circle_s = float(par('inspect_scan_r_m')), float(par('inspect_scan_circle_s'))   # the gripper never under this in inspect (the obstacle limit still on)   # 27/11: an axis under this x the largest stays still (0 off)
         self.min_radius = float(par('min_tcp_radius_m'))
+        self.grasp_keep_heading = bool(par('grasp_keep_heading'))   # 22/12, see grasp_cycle.on_grasp
+        self.follow_alone_kuka = bool(par('follow_alone_kuka'))   # 22/12, see handover_manager.follow_style
         self.view_m = float(par('view_m'))                 # TCP over the palm while no D405 grasp
         self.grasp_view_back = float(par('grasp_view_back_m'))
         self.grasp_search_limit = float(par('grasp_search_limit_s', 0.0))

@@ -53,6 +53,14 @@ def ik_step(J, err, w, q, lo, hi, damping=1e-3):
     return np.clip(q + dq, lo, hi)
 
 
+def tilt_task(F, J, err, w):
+    """The task with joint 7 locked (22/12/2026): the position and the tilt of the tool's axis (5 rows), not the turn about it; joint 7 out."""
+    A = F[:3, :2].T
+    J5 = np.vstack([J[:3], A @ J[3:]])
+    J5[:, 6] = 0.0
+    return J5, np.r_[err[:3], A @ err[3:]], np.r_[w[:3], w[3:5]]
+
+
 class RuckigFollower(Node):
     def __init__(self):
         super().__init__('ruckig_follower')
@@ -116,6 +124,11 @@ class RuckigFollower(Node):
         # joint 7 had the firmware reflexes in the twin replays of 1/12: their envelope brakes early)
         extra = np.array(par('joint_extra_margin_rad'), float)
         self.lo, self.hi = self.lo + extra, self.hi - extra
+        # 22/12/2026 (lab, the D405 taped to the flange: turning, the wrist pulled its cable with 7.8 Nm): joint 7 kept at this angle [rad] and
+        # the turn about the tool's axis left out of the task; over 9 = off
+        self.lock7 = float(par('lock_joint7_rad'))
+        if abs(self.lock7) < 9.0:
+            self.lo[6] = self.hi[6] = self.lock7
         # null space (7 joints, 6D task): the elbow pulled towards the rest posture, never against the task
         self.q_rest = np.array(par('null_space_posture'), float)
         self.k_null = float(par('null_space_gain'))
@@ -320,10 +333,13 @@ class RuckigFollower(Node):
             _time.sleep(self.ik_sleep)
             F, J = self.fk_jac(q)
             err = np.r_[T[:3, 3] - F[:3, 3], so3_log(T[:3, :3] @ F[:3, :3].T)]
+            w = self.ik_w
+            if abs(getattr(self, 'lock7', 99.0)) < 9.0:
+                J, err, w = tilt_task(F, J, np.r_[err[:3], np.cross(F[:3, 2], T[:3, 2])], self.ik_w)
             if np.linalg.norm(err[:3]) < 1e-3 and np.linalg.norm(err[3:]) < 5e-3:
                 break
             # The position comes first, the tool tilts as much as it has to (a rigid vertical tool stopped the arm at joint limits).
-            q_new = ik_step(J, err, self.ik_w, q, self.lo, self.hi)
+            q_new = ik_step(J, err, w, q, self.lo, self.hi)
             # Done when the position is reached and the joints no longer move (the best tilt the limits allow).
             if np.linalg.norm(err[:3]) < 2e-3 and float(np.max(np.abs(q_new - q))) < self.ik_dq_stop:
                 q = q_new
@@ -333,7 +349,9 @@ class RuckigFollower(Node):
             # null-space steps: (I - J+ J) g, the task unchanged to first order; g = the rest posture (as before) + the 8/12 terms
             for _ in range(max(1, self.ns_iters)):
                 F, J = self.fk_jac(q)
-                Jp = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.eye(6))
+                if abs(getattr(self, 'lock7', 99.0)) < 9.0:
+                    J = tilt_task(F, J, np.zeros(6), self.ik_w)[0]
+                Jp = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(len(J)), np.eye(len(J)))
                 q = np.clip(q + (np.eye(N) - Jp @ J) @ self.null_gradient(q, q0), self.lo, self.hi)
         if getattr(self, 'ik_restore', 0) > 0:
             q = self.restore_position(T, q)

@@ -47,3 +47,6 @@ risultati/
 
 # Local FR3 perception and speech runtimes, including model weights
 .fr3_assets/
+
+# This PC's own settings (container, robot address)
+scripts/pc_local.sh

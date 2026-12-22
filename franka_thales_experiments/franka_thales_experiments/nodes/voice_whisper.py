@@ -5,6 +5,7 @@ It announces itself on /voice/asr_backend every second; the Moonshine recogniser
 this node is missing. Runs with the image's CUDA torch."""
 
 import os
+import re
 import time
 import wave
 
@@ -14,9 +15,15 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from std_msgs.msg import String
 from franka_thales_experiments.utils.params import yaml_params
+from franka_thales_experiments.utils.voice_parsing import WAKE, normalise, parse
 
-PROMPT = ('Franka, follow. Franka, grasp. Franka, take it. Franka, go home. Franka, go ready. Franka, go handover. Franka, say no. '
+PROMPT = ('Franka, follow. Franka, grasp. Franka, take it. Franka, go home. Franka, go to work. Franka, go ready. Franka, go handover. Franka, say no. '
           'Franka, give it to me. Franka, release. Franka, gestures. Stop.')
+
+
+def named_command(text):
+    """The robot's name and a known command in it (not a lone command, not talk with the name)."""
+    return re.search(WAKE, normalise(text)) is not None and parse(text, bare_commands=False)[0] not in (None, 'wake', 'unknown')
 
 
 class VoiceWhisper(Node):
@@ -43,6 +50,8 @@ class VoiceWhisper(Node):
         self.drop_repeats = bool(par('drop_repeated'))
         self.quiet_dbfs = float(par('quiet_dbfs'))
         self.quiet_support = float(par('quiet_min_support'))
+        # 22/12 (FR3 lab: 'Franka, follow.' from farther away dropped at -40 dBFS, support -3.12): the same for the robot's name + a command
+        self.quiet_cmd_support = float(par('quiet_command_min_support'))
         tok = self.proc.tokenizer
         self.prefix = tok.convert_tokens_to_ids(['<|startoftranscript|>', '<|en|>', '<|transcribe|>', '<|notimestamps|>'])
         with torch.no_grad():  # the first run builds the kernels: here, not on the first command
@@ -107,7 +116,7 @@ class VoiceWhisper(Node):
             if self.drop_repeats and len(sents) != len(set(sents)):
                 self.get_logger().info(f'repeated, dropped (Whisper on noise): "{text}" (support {sup:.2f}, peak {peak} dBFS)')
                 return
-            if peak is not None and peak < self.quiet_dbfs and sup < self.quiet_support:
+            if peak is not None and peak < self.quiet_dbfs and sup < (self.quiet_cmd_support if named_command(text) else self.quiet_support):
                 self.get_logger().info(f'quiet and unclear, dropped: "{text}" (peak {peak:.0f} dBFS, support {sup:.2f})')
                 return
             self.get_logger().info(f'support {sup:.2f}' + (f', peak {peak:.0f} dBFS' if peak is not None else ''))

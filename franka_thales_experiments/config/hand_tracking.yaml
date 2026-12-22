@@ -153,6 +153,7 @@ hand_distance:
     observer_hold_s: 0.3
     observer_max_base_m: 0.90
     observer_min_fwd_m: 0.30
+    observer_min_reach_m: 0.0   # 22/12: > 0: a hand this far from the shoulders, any direction, is held out (OBSERVER_MIN_REACH_M in the lab)
     observer_min_h_rel: 0.25
     observer_min_face_m: 0.25
     # 1-sigma camera-robot calibration error [m], added to the palm covariance in distance_sigma

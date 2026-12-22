@@ -483,6 +483,8 @@ class TargetMixin:
         if not self.grasp_on or self.grasp_search_expired(now):
             return p, R_view
         R_view = self.early_yaw(now, R_view)
+        if getattr(self, 'follow_alone', False):   # 22/12: see handover_manager.follow_style
+            return p, R_view
         if self.gc_on:  # a committed grasp: towards its heading from now on, while approaching (the orientation filter makes it one smooth turn)
             c = self.gc.current(now, self.palm_raw if self.palm_raw is not None else self.palm)
             # The wrist turns only to a grasp kept for grasp_turn_stable_s with the hand slower than grasp_turn_speed; otherwise it

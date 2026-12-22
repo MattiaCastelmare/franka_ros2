@@ -64,6 +64,15 @@ class GraspCycleMixin:
             t_g, deadline = src * 1e-9, _time_ns(msg.valid_until) * 1e-9
             if now > deadline or now - t_g > self.grasp_max_age:
                 return
+        if getattr(self, 'grasp_keep_heading', False) and self.q is not None:
+            # 22/12/2026 (lab, the wrist locked: ruckig_follower lock_joint7_rad; the fake hand): the grasp's approach, the tool's own heading
+            q_ = msg.pose.orientation
+            z_ = Rotation.from_quat([q_.x, q_.y, q_.z, q_.w]).as_matrix()[:, 2]
+            x_ = self.fk(self.q)[:3, 0]
+            x_ = x_ - (x_ @ z_) * z_
+            if float(np.linalg.norm(x_)) > 0.1:
+                x_ = x_ / np.linalg.norm(x_)
+                q_.x, q_.y, q_.z, q_.w = map(float, Rotation.from_matrix(np.column_stack([x_, np.cross(z_, x_), z_])).as_quat())
         p, o = msg.pose.position, msg.pose.orientation
         point = np.array([p.x, p.y, p.z])
         if self.gc_on:

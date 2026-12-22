@@ -215,8 +215,19 @@ class GestureMixin:
         goal = g['goal3']
         step, dt = goal - g['last'], min(max(now - g['tt'], 0.0), 0.1)
         n, cap = float(np.linalg.norm(step)), self.gesture_max_target_v * dt
-        step = step * (cap / n) if n > cap else step
-        g['last'] = g['last'] + self.obstacle_limit(now, step)
+        acc = getattr(self, 'gesture_max_target_acc', 0.0)
+        if acc > 0.0 and dt > 0.0:   # 22/12: the speed grows and falls by at most this (0 = off), braking in time for the goal
+            want_v = step / n * min(self.gesture_max_target_v, float(np.sqrt(2.0 * acc * n)), n / dt) if n > 1e-6 else np.zeros(3)
+            v0 = np.asarray(g.get('vel', np.zeros(3)), float)
+            dv = want_v - v0
+            m = float(np.linalg.norm(dv))
+            vel = v0 + (dv * (acc * dt / m) if m > acc * dt else dv)
+            step = self.obstacle_limit(now, vel * dt)
+            g['vel'] = step / dt
+            g['last'] = g['last'] + step
+        else:
+            step = step * (cap / n) if n > cap else step
+            g['last'] = g['last'] + self.obstacle_limit(now, step)
         g['seen_t'], g['tt'] = now, now
         self.get_logger().info(f'gesture 3D: left {100 * cmd[0]:+.1f} cm, forward {100 * cmd[1]:+.1f} cm, up {100 * cmd[2]:+.1f} cm',
                                throttle_duration_sec=1.0)
@@ -446,7 +457,13 @@ class GestureMixin:
                     # gesture_ref_radius_m of it starts the gesture, measured from where the hand is then (no jump)
                     ref = self.gesture_reference(g, now)
                     hand = np.asarray(self.palm, float) if getattr(self, 'palm', None) is not None else palm
-                    if measured and ref is not None and len(g['raw']) >= 5 and float(np.linalg.norm(hand - ref)) <= self.gesture_ref_radius_m:
+                    # 22/12 (FR3 lab): and still there for gesture_ref_still_s (0 = off): a hand on its way up does not start it
+                    still_s = getattr(self, 'gesture_ref_still_s', 0.0)
+                    g['wait'] = [w for w in g.get('wait', []) if ts - w[0] <= still_s + 0.05] + [(ts, hand.copy())]
+                    W = np.array([w[1] for w in g['wait']])
+                    still = still_s <= 0.0 or (ts - g['wait'][0][0] >= still_s - 0.05 and float(np.ptp(W, axis=0).max()) <= 0.04)
+                    if (measured and still and ref is not None and len(g['raw']) >= 5
+                            and float(np.linalg.norm(hand - ref)) <= self.gesture_ref_radius_m):
                         g['palm0'], g['ref_ok'], g['hist'] = hand.copy(), True, [(ts, palm)]
                         self.get_logger().info(f'gesture: your hand at the reference point ({100 * float(np.linalg.norm(hand - ref)):.0f} cm '
                                                f'from it): gesture on')
@@ -461,6 +478,12 @@ class GestureMixin:
                     self.get_logger().warn('gesture mode stopped: the hand jumped')
                     return self.frozen
                 g['hist'] = [h for h in g['hist'] if ts - h[0] <= 0.5] + [(ts, palm)]
+            if not g.get('ref_ok', False):
+                # 22/12 (FR3 lab, twice the red button): the goal runs at 100 Hz, the tracker at 60: in the cycles without a new sample the
+                # wait above was skipped and the gripper moved before the hand was at the reference point; the start never being
+                # declared, the jump and speed stops did not run either (the arm went after the other hand, 47 cm away)
+                g['tt'] = now
+                return g['last'].copy(), g['R0'].copy()
             v = hand_speed(g['hist'], g['hist'][-1][0]) or 0.0
             # 27/11 (the user: "take the filtered palm state, so the noise does not bother it"): the follow's filtered palm (its
             # Kalman / One-Euro, follow params) for the target; the median of 5 raw samples only for the speed stop and without it

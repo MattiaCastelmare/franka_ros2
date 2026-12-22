@@ -64,6 +64,27 @@ def _pose_args(method):
     return (RL_POSE_ARGS if method == 'rl' else []) + extra
 
 
+def robot_mask_config(path):
+    """fr3_complete.yaml, or a copy with the D405 where FR3_D405_EXTRINSICS says it is (22/12/2026: taped to the flange): its 42 x 42 x 23 mm
+    body in the robot mask, 2 cm wider on every side for the tape and the plug. The free cable is not in it."""
+    ext = os.environ.get('FR3_D405_EXTRINSICS')
+    if not ext:
+        return path
+    import tempfile
+    import numpy as np
+    import yaml
+    from scipy.spatial.transform import Rotation
+    e, cfg = yaml.safe_load(open(ext)), yaml.safe_load(open(path))
+    R = Rotation.from_quat([e['rotation'][k] for k in 'xyzw']).as_matrix()
+    centre = np.array([e['translation'][k] for k in 'xyz']) + R @ np.array([0.009, 0.0, -0.0114])   # the optical frame -> the body's middle
+    size = np.abs(R) @ np.array([0.042, 0.042, 0.023]) + 0.04
+    cfg['meshes']['tool_shapes'] = [{'name': 'd405', 'type': 'box', 'center': [round(float(v), 4) for v in centre],
+                                     'size': [round(float(v), 4) for v in size]}]
+    with tempfile.NamedTemporaryFile('w', suffix='_fr3_complete.yaml', delete=False) as f:
+        yaml.safe_dump(cfg, f, sort_keys=False)
+    return f.name
+
+
 def _launch_setup(context):
     arg = lambda k: LaunchConfiguration(k).perform(context)
     # 20/11: sim_clock:=true, every node on /clock (scripts/replay_slow.sh: a bag played slower than real time, its clock published)
@@ -83,7 +104,9 @@ def _launch_setup(context):
         manager = {'use_sim_time': sim_time, 'grasp_enabled': arg('behavior') == 'grasp'}
         # The merged joint_states topic can repeat an old finger width if the gripper stops.
         # The twin and bag replay use their recorded combined joint stream.
-        if not sim_time:
+        # 22/12: not over the one in exec_args (scripts/franka_voice.sh NOGRIPPER=1: the fake hand; this one won and the brain saw the
+        # gripper closed, follow and grasp refused)
+        if not sim_time and 'hand_joint_states_topic:=' not in arg('exec_args'):
             manager['hand_joint_states_topic'] = '/NS_1/franka_gripper/joint_states'
         actions.append(Node(package='franka_thales_experiments', executable='handover_manager', name='handover_manager', additional_env=SOLVER_ENV,
                             output='screen', parameters=[manager],
@@ -153,7 +176,7 @@ def _launch_setup(context):
         pipeline_node('hand_distance', name='hand_distance', condition=UnlessCondition(LaunchConfiguration('start_tracker'))),
         # obstacle_distance: the arm's obstacle distances for the gesture's anti-collision.
         pipeline_node('obstacle_distance', {
-            'robot_config_path': os.path.join(get_package_share_directory('franka_thales_experiments'), 'config', 'fr3_complete.yaml'),
+            'robot_config_path': robot_mask_config(os.path.join(get_package_share_directory('franka_thales_experiments'), 'config', 'fr3_complete.yaml')),
             'camera_extrinsics_path': os.path.join(get_package_share_directory('franka_thales_experiments'), 'config', 'camera_extrinsics.yaml'),
             # Its overlay on /obstacle_distance/overlay_image (scripts/lab_views.py).
             'publish_overlay_image': as_bool(arg('rt_distance_overlay'))},
@@ -187,9 +210,9 @@ def generate_launch_description():
         DeclareLaunchArgument('d455_temporal', default_value='false', description='24/11: the D455 driver temporal depth filter'),
         DeclareLaunchArgument('d455_color_config', default_value=os.path.join(get_package_share_directory('franka_thales_experiments'), 'config', 'd455_color.yaml'),
                               description="D455 colour options (brightness), '' = the driver's defaults"),
-        DeclareLaunchArgument('camera_serial', default_value='_318122301442', description='D455 (main camera)'),
+        DeclareLaunchArgument('camera_serial', default_value='_318122300288', description='D455 (main camera; FR3 lab, 22/12/2026: was the KUKA one)'),
         DeclareLaunchArgument('d405', default_value='true', description='21/12: start the D405 driver (false: no wrist camera)'),
-        DeclareLaunchArgument('d405_serial', default_value='_126122270765', description='D405 (wrist camera)'),
+        DeclareLaunchArgument('d405_serial', default_value='_126122270738', description='D405 (wrist camera; FR3 lab)'),
         DeclareLaunchArgument('d405_exposure', default_value='5000', description='D405 manual exposure [us], 0 = auto'),
         DeclareLaunchArgument('d455_profile', default_value='', description="D455 colour + depth profile, e.g. 848x480x60; '' = driver default (1280x720x30)"),
         DeclareLaunchArgument('d405_res', default_value='640x480', description='D405 colour + depth resolution (480x270 on USB 2)'),

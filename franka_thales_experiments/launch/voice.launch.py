@@ -31,7 +31,8 @@ def voice_process(context):
         'voice_speaker': {'speak': on('speak'), 'output_device': v('output_device'), 'output_dir': v('output_dir')},
         'voice_commands': {'use_sim_time': on('sim_clock'),   # 20/11: replays on the bag's clock
                            'stop_without_wake': on('stop_without_wake'), 'gesture_commands': on('gestures'),
-                           'pose_server': on('poses'), 'require_wake': on('require_wake'), 'bare_commands': v('asr') != 'whisper'}}
+                           'pose_server': on('poses'), 'require_wake': on('require_wake'), 'bare_commands': v('asr') != 'whisper',
+                           **({} if on('gesture_rtd') else {'cbf_check': False, 'gesture_obstacle_margin_m': 0.0})}}
     f = tempfile.NamedTemporaryFile('w', suffix='_voice_params.yaml', delete=False)
     yaml.safe_dump({n: {'ros__parameters': p} for n, p in sections.items()}, f)
     f.close()
@@ -53,6 +54,7 @@ def generate_launch_description():
         DeclareLaunchArgument('model_path', default_value=f'{VOICE_ENV_DIR}/models/moonshine-small-streaming',
                              description='Local Small Streaming model directory; no runtime download'),
         DeclareLaunchArgument('stop_without_wake', default_value='true', description='a bare "stop" is obeyed'),
+        DeclareLaunchArgument('gesture_rtd', default_value='true', description='22/12: false: the gesture starts whatever the obstacle distances'),
         DeclareLaunchArgument('poses', default_value='false', description='true: "franka, go home | go ready" through pose_server'),
         # 17/11: Whisper large-v3-turbo on the GPU (voice_whisper) recognises; Moonshine (voice_speech) takes over by itself when Whisper is
         # not alive. asr:=moonshine: Moonshine only, as before. min_dbfs: utterances quieter than this (peak) are background, dropped

@@ -92,7 +92,7 @@ class Grasp(Node):
         t, q = ext['translation'], ext['rotation']
         self.t = np.array([t['x'], t['y'], t['z']])
         self.R = Rotation.from_quat([q['x'], q['y'], q['z'], q['w']]).as_matrix()  # camera -> base
-        e = yaml.safe_load(open(os.path.join(
+        e = yaml.safe_load(open(os.environ.get('FR3_D405_EXTRINSICS') or os.path.join(
             get_package_share_directory('franka_thales_experiments'), 'config', 'd405_extrinsics.yaml')))
         self.link = e['parent_frame']
         self.d405_on_link = (Rotation.from_quat([e['rotation'][k] for k in 'xyzw']).as_matrix(),

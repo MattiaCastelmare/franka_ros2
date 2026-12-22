@@ -4,6 +4,9 @@ poses:
   # The start of the FR3 lab handovers: the first joint state of the bag of 5/10/2026 (handover_20261005_160359), also the
   # twin's start pose (grasp_sim/scene.py Q_HOME). Gripper pointing down in front of the robot.
   home: [-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939]
+  # 22/12/2026 (the user: as the KUKA's 'work', a little further forward and lower than home): the KUKA's displacement, 13 cm forward and
+  # 10 cm down, the same tool direction (flange at x 0.458, z 0.461; on the way never under z 0.39)
+  work: [-0.0103, -0.2663, 0.0093, -2.2648, 0.0004, 1.9053, 0.6939]
   # The same, the D405 looking at the handover zone (as the KUKA's 'handover': here equal to home until measured on the robot)
   handover: [-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939]
   # Franka's "ready" pose (franka_description / Desk)

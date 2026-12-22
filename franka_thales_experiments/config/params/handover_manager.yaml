@@ -173,6 +173,10 @@ gesture_ref_forward_m: 0.21
 gesture_ref_side_m: 0.12
 gesture_ref_up_m: 0.06
 gesture_ref_radius_m: 0.12
+# 22/12 (FR3 lab): the hand still (within 4 cm) this long at the reference point before the gesture starts; 0 = off
+gesture_ref_still_s: 0.0
+# 22/12: the gesture target's speed changes by at most this [m/s2]; 0 = off
+gesture_max_target_acc_m_s2: 0.0
 # 27/11 "Franka, inspect there" (follow/inspect.py): the gripper straight down this far over the pointed spot (the tracker looks
 # for it within 20 cm of the fingertip along the index), never within inspect_finger_m of the fingertip (safety); no pointed
 # spot from the tracker within inspect_wait_s: back home
@@ -463,6 +467,8 @@ grasp_commit_abs_pad_s: 0.5       # 14/12: the committed pad = the median of the
 grasp_retry_grace_s: 0.0         # 12/12: after a missed grasp (gripper still armed) the object is not called gone for this long: the retry happens
 grasp_stop_short_m: 0.0          # 21/12: > 0: the descent stops this far before the grasp point (dry run without the hand, scripts/franka_voice.sh NOGRIPPER=1)
 grasp_heading_rare: false        # 12/12: the grasp's heading kept (the one nearer the tool), the other only if not feasible or clearly better
+grasp_keep_heading: false        # 22/12: true = the grasps take the tool's present heading (the wrist locked, the fake hand)
+follow_alone_kuka: false         # 22/12: true = a plain 'follow' as on the KUKA (over the hand, vertical, no dead band); 'grasp' as set
 follow_goal_band_xy_m: 0.0       # 12/12: > 0: soft dead band on the approach goal, sideways (the tracked palm's noise not followed)
 follow_goal_band_z_m: 0.0        # 12/12: the same, vertically
 grasp_standoff_reach_m: 0.0      # 10/12: > 0: the standoff shortened (to 4 cm) while farther than this from the FR3 shoulder

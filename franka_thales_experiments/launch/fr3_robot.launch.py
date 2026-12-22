@@ -55,6 +55,18 @@ def _setup(context):
     yaml_path = write_temp_yaml(trajectory_controllers_yaml(a('arm_id'), fake) if trajectory else generate_rt_controllers_yaml(
         is_real=not fake, arm_id=a('arm_id'), controller_type='torque', torque_command_topic='/NS_1/torque_cmd',
         accel_topic='/NS_1/qddot_nom'))
+    poses = not trajectory and context.launch_configurations.get('poses', 'false') == 'true'
+    if poses:   # 22/12 ("go home" / "go work" as on the KUKA): the trajectory controller loaded too, inactive (voice_commands switches)
+        import yaml
+        nodes = {}
+        with open(yaml_path) as f:   # the generated file repeats the '/**' key: its blocks merged
+            blocks = ['/**:' + part for part in f.read().split('\n/**:')[1:]]
+        for block in blocks + [trajectory_controllers_yaml(a('arm_id'), fake)]:
+            for node, content in yaml.safe_load(block)['/**'].items():
+                for key, value in content['ros__parameters'].items():   # the first block wins (the torque controller's own settings)
+                    nodes.setdefault(node, {'ros__parameters': {}})['ros__parameters'].setdefault(key, value)
+        both = {'/**': nodes}
+        yaml_path = write_temp_yaml(yaml.safe_dump(both, sort_keys=False))
     cm = resolve_controller_manager_name(a('namespace'))
     bringup = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(PathJoinSubstitution([FindPackageShare('franka_bringup'), 'launch', 'franka.launch.py']).perform(context)),
@@ -74,6 +86,10 @@ def _setup(context):
     spawner = Node(package='controller_manager', executable='spawner', output='screen',
                    arguments=['rt_torque_controller', '--controller-manager', cm, '--controller-manager-timeout', '30'])
     controllers = [spawner]
+    if poses:
+        controllers.append(Node(package='controller_manager', executable='spawner', output='screen',
+                                arguments=['joint_trajectory_controller', '--inactive', '--controller-manager', cm,
+                                           '--controller-manager-timeout', '30']))
     # The real hand exposes Move/Grasp actions. The manager uses the SetBool adapter.
     # Fake hardware only publishes finger joints and has no action servers.
     if not fake and a('load_gripper') == 'true':
@@ -97,6 +113,8 @@ def generate_launch_description():
         DeclareLaunchArgument('use_fake_hardware', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('controller', default_value='velocity',
                               description='velocity: the handover (rt_torque_controller); trajectory: the hand-eye calibration'),
+        DeclareLaunchArgument('poses', default_value='false', choices=['true', 'false'],
+                              description="22/12: with controller:=velocity, also the trajectory controller (inactive) for pose_server"),
         DeclareLaunchArgument('load_gripper', default_value='true', description='the Franka Hand (its gripper node and service)'),
         DeclareLaunchArgument('control_delay_s', default_value='4.0', description='the 1 kHz loop starts after the dynamics node'),
         OpaqueFunction(function=_setup),

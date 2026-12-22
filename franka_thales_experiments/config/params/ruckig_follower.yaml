@@ -13,6 +13,6 @@
   command_topic: /NS_1/qddot_nom, state_topic: /ruckig_follower/joint_states, target_topic: /handover/tcp_target, use_target_twist: False,
   max_joint_velocity: 1.2, jerk_factor: 5.0, euro_min_cutoff_hz: 2.0, euro_beta: 1.0, euro_d_cutoff_hz: 1.0, max_tcp_speed_m_s: 0.45,
   ik_backend: pinocchio, accel_adapt_v_lo_m_s: 0.05, accel_adapt_v_hi_m_s: 0.2, hold_exit_deg: 3.0, hold_exit_w_deg_s: 5.0, twist_topic:
-  /handover/tcp_target_twist, ik_orientation_weight: 0.1, ik_position_restore: 0, track_jerk_factor: 10.0, joint_states_topic: /NS_1/franka/joint_states, cart_points:
+  /handover/tcp_target_twist, ik_orientation_weight: 0.1, ik_position_restore: 0, lock_joint7_rad: 99.0, track_jerk_factor: 10.0, joint_states_topic: /NS_1/franka/joint_states, cart_points:
   [0.0, 0.04, 0.0, 0.0, -0.04, 0.0, 0.06, 0.0, -0.07], joint_extra_margin_rad: [0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.1], null_space_posture:
   [-0.0101, -0.6979, 0.0071, -2.3598, 0.0022, 1.5687, 0.6939], null_space_gain: 0.2, kp_ref: 100.0, kd_ref: 20.0}

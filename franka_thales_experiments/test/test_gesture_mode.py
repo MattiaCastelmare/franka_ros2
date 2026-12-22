@@ -270,3 +270,40 @@ def test_lab_114913_my_left_is_its_left():
     assert lat > 0.12
     assert np.dot(p - p0, gesture_frame(p0)) > 0.12   # along the robot's left (-x at home)
     assert p[0] < p0[0]
+
+
+def test_goal_faster_than_the_tracker_still_waits_and_still_stops():
+    # 22/12 lab: the goal at 100 Hz, the tracker at 60: the cycles without a new palm skipped the wait and moved the gripper
+    def drive2(f, palms):
+        for p in palms:
+            f.t += 1 / 120
+            f.palm_raw, f.tracked_t = np.asarray(p, float), f.t
+            f.gesture_goal(f.t)
+            f.t += 1 / 120
+            if f.phase == 'GESTURE':
+                f.gesture_goal(f.t)   # no new sample
+    f = Fake()
+    f.gesture_3d = True
+    f.start_gesture()
+    low = PALM0 + [0.0, 0.0, -0.45]                       # the hand on the table, then raised to 20 cm from the point
+    drive2(f, [low] * 20 + [low + [0.0, 0.0, 0.25 * k / 30] for k in range(31)] + [PALM0 + [0.0, 0.0, -0.20]] * 60)
+    assert np.allclose(f.gesture['last'], P0) and not f.gesture.get('ref_ok') and f.phase == 'GESTURE'
+    drive2(f, [PALM0] * 20)
+    assert f.gesture.get('ref_ok')
+    drive2(f, [PALM0 + [0.0, 0.0, -0.45]] * 10)           # the tracker on the other hand
+    assert f.phase == 'STOP' and np.linalg.norm(f.frozen[0] - P0) <= 0.04
+
+
+def test_waits_for_a_still_hand_and_starts_gently():
+    f = Fake()
+    f.gesture_3d, f.gesture_ref_still_s, f.gesture_max_target_acc = True, 0.4, 0.6
+    f.start_gesture()
+    drive(f, [PALM0 + [0.0, 0.0, -0.10 + 0.006 * k] for k in range(20)])   # crossing the point: not a start
+    assert not f.gesture.get('ref_ok')
+    drive(f, [PALM0] * 40)
+    assert f.gesture.get('ref_ok')
+    P = []
+    for k in range(120):
+        P.append(drive(f, [PALM0 + [0.0, 0.0, min(0.10, 0.0033 * k)]])[0])
+    v = np.linalg.norm(np.diff(P, axis=0), axis=1) * 60
+    assert np.abs(np.diff(v)).max() * 60 <= 0.65 and v.max() <= 0.251 and abs(P[-1][2] - P0[2] - 0.10) < 0.01

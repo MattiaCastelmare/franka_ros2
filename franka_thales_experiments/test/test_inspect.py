@@ -29,6 +29,7 @@ class Fake:
         # a camera 1.2 m over the table looking straight down (the base z up, the camera z down)
         self.fx = self.fy = 400.0; self.cx, self.cy = 212.0, 120.0
         self.camera_rotation = np.diag([1.0, -1.0, -1.0]); self.camera_translation = np.array([0.0, 0.0, 1.2])
+        self.INSPECT_ROBOT_CYL_R = 0.0   # 14/12/2026: this synthetic scene has no robot at the origin (the live filter leaves out its base)
 
     def get_logger(self):
         class L:

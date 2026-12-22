@@ -25,6 +25,15 @@ def _setup(context):
     ros = ['--ros-args', '-p', f'use_sim_time:={str(sim).lower()}']
     with open(os.path.join(SRC, 'franka_thales_experiments', 'urdf', 'fr3_virtual_tool.urdf')) as f:
         urdf = f.read()
+    ext = os.environ.get('FR3_D405_EXTRINSICS')
+    if ext:   # 22/12: the D405 drawn where it is taped, not on the real mount
+        import yaml
+        from scipy.spatial.transform import Rotation
+        with open(ext) as f:
+            e = yaml.safe_load(f)
+        rpy = Rotation.from_quat([e['rotation'][k] for k in 'xyzw']).as_euler('xyz')
+        urdf = urdf.replace('xyz="0.034203 -0.049547 0.061205" rpy="-0.0015959 -0.0064109 0.7588092"', 'xyz="%f %f %f" rpy="%f %f %f"' % (
+            *(e['translation'][k] for k in 'xyz'), *rpy))
     out = [
         Node(package='robot_state_publisher', executable='robot_state_publisher', name='virtual_tool', output='log',
              parameters=[{'robot_description': urdf, 'use_sim_time': sim}],

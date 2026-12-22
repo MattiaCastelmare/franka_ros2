@@ -159,7 +159,7 @@ class HumanHandTracker(Node):
         self._arm_anchor = None
         if bool(self.param('gripper_camera')):
             self.gripper = GripperCamera(
-                self, config_dir + 'd405_extrinsics.yaml',
+                self, os.environ.get('FR3_D405_EXTRINSICS') or config_dir + 'd405_extrinsics.yaml',
                 lambda link, stamp: self.selector.tf.lookup_best_effort([link], stamp).get(link),
                 str(self.param('gripper_camera_namespace')),
                 debug=self.publish_debug,
@@ -243,7 +243,74 @@ class HumanHandTracker(Node):
             out[i] = p * (z / p[2])
         return out
 
+    INSPECT_ROBOT_CYL_R = 0.20   # 14/12/2026: depth points this close to the base's axis (the robot) left out of the inspect search
+    INSPECT_ROBOT_R = 0.15   # 14/12/2026: no inspect target this close to the robot base's axis (horizontally)
     INSPECT_REACH_M = 0.20   # the pointed object within this of the fingertip (the user)
+
+    def _inspect_step(self, hand, shape, depth_image, encoding, result, image=None):
+        """27/11 "Franka, inspect there" (one frame of the ACTIVE hand): the pointed spot from its index (14/12/2026: out of the frame
+        loop, with the reasons of a failure counted for the log)."""
+        cam = [None if lm.visibility <= 0.3 else self.landmark_to_3d(lm, shape, depth_image, encoding) for lm in hand]
+        z = np.median([p[2] for p in cam if p is not None]) if any(p is not None for p in cam) else None
+        hand_points = [np.full(3, np.nan) if p is None
+                       else self.apply_transform(p if abs(p[2] - z) <= 0.10 else p * z / p[2]) for p in cam]
+        if self._inspect_pending is not None:
+            now_m = time.monotonic()
+            if now_m - self._inspect_pending > 4.0:
+                # 14/12/2026 (lab 11:50 and 11:51: two 'no steady pointing' on an object on the table): why, for the next look
+                why = getattr(self, '_inspect_why', {})
+                T_ = np.array([x[1] for x in getattr(self, '_inspect_seen', [])]) if getattr(self, '_inspect_seen', []) else np.zeros((0, 3))
+                spread = (f', the last second\'s targets {len(T_)} spread {100 * float(np.median(np.linalg.norm(T_ - np.median(T_, axis=0), axis=1))):.0f} cm'
+                          if len(T_) else '')
+                self._inspect_pending, self._inspect_seen, self._inspect_why = None, [], {}
+                self.get_logger().info(f'inspect: no steady pointing in 4 s (frames: {why or "none with the active hand"}{spread})')
+            else:
+                # the target once the finger points steadily (5 estimates within 3 cm in 0.6 s): not the hand still being raised
+                # 27/11 lab 174108: the pointing fingertip had no depth in 236 of 238 frames: for inspect, an index keypoint without
+                # depth is its 2D point at the hand's median depth
+                hp = [np.asarray(q, float) for q in hand_points]
+                hp_measured = [bool(np.isfinite(q).all()) for q in hp]
+                if z is not None:
+                    for k in (5, 6, 7, 8):
+                        if not np.isfinite(hp[k]).all() and hand[k].visibility > 0.1:
+                            h_, w_ = shape[:2]
+                            u, v = hand[k].x * (w_ - 1), hand[k].y * (h_ - 1)
+                            hp[k] = self.apply_transform(np.array([(u - self.cx) * z / self.fx, (v - self.cy) * z / self.fy, z]))
+                # the measured fingertip, else the measured joint before it (lab 174108, the first try: the tip measured in 2 of 238
+                # frames, joint 7 in 174), else the 2D estimates above
+                tip_k = 8 if hp_measured[8] else 7 if hp_measured[7] else 8
+                from franka_thales_experiments.follow.gesture import parse_body
+                b_ = parse_body(self.body_axes(result.pose_landmarks, shape, depth_image, encoding))
+                found = self.inspect_target(hp, depth_image, encoding, tip_k=tip_k, head=b_[2] if b_ is not None else None)
+                # 14/12/2026 (lab: 'no steady pointing' / the blue ball not found; scripts/inspect_replay.py on the 17 lab inspects
+                # 30/11-14/12 with the live 5-vote): the eye -> fingertip ray of 27/11 goes steeply past an object pointed at from close
+                # by (the fingertip 14 cm over the cart): when it finds NOTHING, the finger's own axis (knuckle -> tip) is tried; the
+                # inspects of 30/11-10/12 unchanged, 14/12: 11:50 / 12:04 found (before: nothing), 12:27 the blue ball. Never a target
+                # within INSPECT_ROBOT_R of the base's axis (1/12 18:03: the finger axis' 'object' was the robot's base)
+                if found is not None and float(np.hypot(found[0][0], found[0][1])) < self.INSPECT_ROBOT_R:
+                    found = None
+                if found is None:
+                    alt = self.inspect_target(hp, depth_image, encoding, tip_k=tip_k, head=None)
+                    if alt is not None and 'object' in alt[2] and float(np.hypot(alt[0][0], alt[0][1])) >= self.INSPECT_ROBOT_R:
+                        found = (alt[0], alt[1], alt[2] + ' (the finger axis)')
+                if found is not None and float(np.hypot(found[0][0], found[0][1])) < self.INSPECT_ROBOT_R:
+                    found = None
+                w_ = getattr(self, '_inspect_why', {})
+                k_ = ('no index knuckle/tip' if not (np.isfinite(hp[5]).all() and np.isfinite(hp[tip_k]).all()) else
+                      'no target' if found is None else 'target')
+                w_[k_] = w_.get(k_, 0) + 1
+                self._inspect_why = w_
+                seen = [x for x in getattr(self, '_inspect_seen', []) if now_m - x[0] <= 1.0] + ([(now_m, *found)] if found else [])
+                self._inspect_seen = seen
+                T = np.array([x[1] for x in seen]) if seen else np.zeros((0, 3))
+                # a vote (lab 174832: the estimates scattered 10-15 cm by a few noisy ones): the estimates of the last second within
+                # 5 cm of their median; 5 of them make the target, their median
+                agree = np.linalg.norm(T - np.median(T, axis=0), axis=1) <= 0.05 if len(T) else np.zeros(0, bool)
+                if agree.sum() >= 5:
+                    self._inspect_pending, self._inspect_seen = None, []
+                    t, tip, how = np.median(T[agree], axis=0), seen[-1][2], seen[-1][3]
+                    self.inspect_pub.publish(String(data='target=%.4f,%.4f,%.4f tip=%.4f,%.4f,%.4f' % (*t, *tip)))
+                    self.get_logger().info(f'inspect: {how}, target {np.round(100 * t, 1).tolist()} cm')
 
     def inspect_target(self, hand_points, depth_image, encoding, tip_k=8, head=None):
         """27/11 (the user: "inspect there, I point with the index finger; the object is within 20 cm of my finger; favour
@@ -265,11 +332,16 @@ class HumanHandTracker(Node):
             if head is not None and np.isfinite(head).all() and float(np.linalg.norm(tip - head)) > 0.2:
                 d = tip - np.asarray(head, float)
             d /= np.linalg.norm(d)
-            D = depth_image[::4, ::4].astype(float) * (1e-3 if encoding in ('16UC1', 'mono16') or depth_image.dtype == np.uint16 else 1.0)
-            vv, uu = np.mgrid[0:depth_image.shape[0]:4, 0:depth_image.shape[1]:4]
+            # 14/12/2026 (lab 13:09: the blue ball pointed at, 6 cm, ~1.6 m from the D455: 8 points at every 4th pixel, under the 20 an
+            # object needs, and the table around it with holes: nothing found): every 2nd pixel (4x the points)
+            D = depth_image[::2, ::2].astype(float) * (1e-3 if encoding in ('16UC1', 'mono16') or depth_image.dtype == np.uint16 else 1.0)
+            vv, uu = np.mgrid[0:depth_image.shape[0]:2, 0:depth_image.shape[1]:2]
             ok = (D > 0.1) & (D < 3.0)
             cam = np.stack([(uu[ok] - self.cx) * D[ok] / self.fx, (vv[ok] - self.cy) * D[ok] / self.fy, D[ok]], axis=1)
             P = cam @ self.camera_rotation.T + self.camera_translation
+            # 14/12/2026: the robot itself (its base and column, within INSPECT_ROBOT_CYL_R of the base's axis) is never the object:
+            # with every 2nd pixel its base became 'the object nearest the ray' in 4 of the 17 lab inspects
+            P = P[np.hypot(P[:, 0], P[:, 1]) > self.INSPECT_ROBOT_CYL_R]
             Hf = H[np.isfinite(H).all(axis=1)]
             # 27/11 lab 174832 (the banana 3-4 cm under the fingertip): only the finger's own thickness left out, not 6 cm around it
             P = P[np.min(np.linalg.norm(P[:, None, :] - Hf[None, :, :], axis=2), axis=1) > 0.025]
@@ -858,40 +930,7 @@ class HumanHandTracker(Node):
                        else self.apply_transform(p if abs(p[2] - z) <= 0.10 else p * z / p[2]) for p in cam]
         self.publish_tracking(stamp, state, points_base, types, start_time, handedness=int(active_side),
                               palm_plane_normal=plane, palm_anchor_cross=anchor, hand_points=hand_points)
-        if self._inspect_pending is not None:
-            now_m = time.monotonic()
-            if now_m - self._inspect_pending > 4.0:
-                self._inspect_pending, self._inspect_seen = None, []
-                self.get_logger().info('inspect: no steady pointing in 4 s')
-            else:
-                # the target once the finger points steadily (5 estimates within 3 cm in 0.6 s): not the hand still being raised
-                # 27/11 lab 174108: the pointing fingertip had no depth in 236 of 238 frames: for inspect, an index keypoint without
-                # depth is its 2D point at the hand's median depth
-                hp = [np.asarray(q, float) for q in hand_points]
-                hp_measured = [bool(np.isfinite(q).all()) for q in hp]
-                if z is not None:
-                    for k in (5, 6, 7, 8):
-                        if not np.isfinite(hp[k]).all() and hand[k].visibility > 0.1:
-                            h_, w_ = shape[:2]
-                            u, v = hand[k].x * (w_ - 1), hand[k].y * (h_ - 1)
-                            hp[k] = self.apply_transform(np.array([(u - self.cx) * z / self.fx, (v - self.cy) * z / self.fy, z]))
-                # the measured fingertip, else the measured joint before it (lab 174108, the first try: the tip measured in 2 of 238
-                # frames, joint 7 in 174), else the 2D estimates above
-                tip_k = 8 if hp_measured[8] else 7 if hp_measured[7] else 8
-                from franka_thales_experiments.follow.gesture import parse_body
-                b_ = parse_body(self.body_axes(result.pose_landmarks, shape, depth_image, encoding))
-                found = self.inspect_target(hp, depth_image, encoding, tip_k=tip_k, head=b_[2] if b_ is not None else None)
-                seen = [x for x in getattr(self, '_inspect_seen', []) if now_m - x[0] <= 1.0] + ([(now_m, *found)] if found else [])
-                self._inspect_seen = seen
-                T = np.array([x[1] for x in seen]) if seen else np.zeros((0, 3))
-                # a vote (lab 174832: the estimates scattered 10-15 cm by a few noisy ones): the estimates of the last second within
-                # 5 cm of their median; 5 of them make the target, their median
-                agree = np.linalg.norm(T - np.median(T, axis=0), axis=1) <= 0.05 if len(T) else np.zeros(0, bool)
-                if agree.sum() >= 5:
-                    self._inspect_pending, self._inspect_seen = None, []
-                    t, tip, how = np.median(T[agree], axis=0), seen[-1][2], seen[-1][3]
-                    self.inspect_pub.publish(String(data='target=%.4f,%.4f,%.4f tip=%.4f,%.4f,%.4f' % (*t, *tip)))
-                    self.get_logger().info(f'inspect: {how}, target {np.round(100 * t, 1).tolist()} cm')
+        self._inspect_step(hand, shape, depth_image, encoding, result, image)
         self._store_arm_anchor(result.pose_landmarks, int(active_side), points_camera, shape, depth_image,
                                encoding, stamp_s)
 
