@@ -9,6 +9,7 @@
 # It stops a lab run left alive (one driver at a time), runs handeye_calibration.launch.py in franka_ros2 and,
 # if the test error is under 10 mm, the launch writes config/camera_extrinsics.yaml (the old one is kept here as .bak).
 set -e
+[ -f "$(dirname "$0")/pc_local.sh" ] && . "$(dirname "$0")/pc_local.sh"   # this PC's container, robot address ... (not in git)
 C=${FR3_CONTAINER:-franka_ros2}
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(dirname "$HERE")
 EXT=$REPO/franka_thales_experiments/config/camera_extrinsics.yaml
@@ -21,6 +22,7 @@ sleep 2
 
 ARGS=("$@")
 [ -n "$ROBOT_IP" ] && ARGS+=("robot_ip:=$ROBOT_IP")
+[ -n "$LOAD_GRIPPER" ] && ARGS+=("load_gripper:=$LOAD_GRIPPER")
 cp "$EXT" "$EXT.bak"
 echo "== calibration: ${ARGS[*]}"
 echo "   (old extrinsics saved as $(basename "$EXT").bak)"

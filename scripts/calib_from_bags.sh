@@ -9,6 +9,7 @@
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); DAY=$1
 [ -n "$DAY" ] || { echo "usage: $0 <yyyymmdd> [--apply]"; exit 1; }
+[ -f "$(dirname "$0")/pc_local.sh" ] && . "$(dirname "$0")/pc_local.sh"   # this PC's container, robot address ... (not in git)
 C=${FR3_CONTAINER:-franka_ros2}; R="source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash && cd /tmp"; S=/ros2_ws/src/scripts/calib
 RUNS=$(ls "$HERE/../experiment_logs" | grep "^franka_voice_${DAY}_" | tr "\n" " ") || true
 [ -n "$RUNS" ] || { echo "no run of $DAY in experiment_logs (franka_voice_${DAY}_*)"; exit 1; }

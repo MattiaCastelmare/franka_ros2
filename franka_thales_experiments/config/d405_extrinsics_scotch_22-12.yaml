@@ -1,0 +1,14 @@
+# PROVISIONAL: D405 taped to the flange, no Franka Hand (lab 22/12/2026), tag 95 of 0.123 m, test error 1.6 mm.
+# Valid only for the recordings of that session. NOT the mount of the twin.
+# Hand-eye calibration of 2026-12-22 (handeye_calibration)
+parent_frame: fr3_link8
+child_frame: d405_color_optical_frame
+translation:
+  x: 0.051704
+  y: -0.071286
+  z: -0.001066
+rotation:
+  x: -0.018161
+  y: 0.051025
+  z: 0.369778
+  w: 0.92754

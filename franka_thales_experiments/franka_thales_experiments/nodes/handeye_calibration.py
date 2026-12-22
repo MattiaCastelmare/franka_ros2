@@ -283,9 +283,13 @@ class HandEyeCalibration(Node):
     def acquire(self):
         self.wait_ready()
         log = self.get_logger()
-        if not self.switcher.activate(self.par["trajectory_controller"],
-                                      [self.par["velocity_controller"]]):
-            raise RuntimeError("Cannot activate the joint_trajectory_controller")
+        # 22/12/2026 (lab, camera already up): the node got here before the spawner had loaded the controller
+        # (fr3_robot.launch.py spawns it a few seconds after the driver): retry for up to 30 s
+        deadline = time.monotonic() + 30.0
+        while not self.switcher.activate(self.par["trajectory_controller"], [self.par["velocity_controller"]]):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Cannot activate the joint_trajectory_controller")
+            time.sleep(1.0)
         start_q = self.joints.copy()
         self.status = "Checking the tag at the start pose"
         if self.wait_stable_tag() is None:

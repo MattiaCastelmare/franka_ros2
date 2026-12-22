@@ -80,6 +80,7 @@ def setup(context):
             "controller": "trajectory",
             "robot_ip": arg("robot_ip"),
             "use_fake_hardware": "true" if arg("mode") == "mock" else "false",
+            "load_gripper": arg("load_gripper"),   # 22/12/2026: false with the Franka Hand dismounted
         }))
     mode = arg("camera")
     if mode not in ("auto", "true", "false"):
@@ -135,6 +136,7 @@ def generate_launch_description():
         DeclareLaunchArgument("mode", default_value="hardware",
                               description="robot:=true: hardware or mock (a test without the robot)"),
         DeclareLaunchArgument("robot_ip", default_value="192.168.1.10"),
+        DeclareLaunchArgument("load_gripper", default_value="true", description="false: no Franka Hand mounted"),
         DeclareLaunchArgument("tag_size", default_value="0.0885",
                               description="side of the tag's black square [m]"),
         DeclareLaunchArgument("tag_id", default_value="0"),

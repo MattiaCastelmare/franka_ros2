@@ -9,6 +9,7 @@ error under 10 mm; the raw dataset is always saved and can be solved again with 
 
 import datetime
 import os
+import time
 
 import numpy as np
 import yaml
@@ -39,6 +40,11 @@ class HandEyeCalibrationD405(HandEyeCalibration):
         "min_tag_distance": 0.20,    # [m] camera - tag (KUKA 0.12): the fingertips are 14 cm nearer the table than the D405
         "max_tag_distance": 0.50,
         "extrinsics_file": "d405_extrinsics.yaml",
+        # 22/12/2026 (camera taped to the wrist, no Franka Hand): these joints (1-7) never move; the others are moved at
+        # random within free_joint_range and a pose is kept if the tag stays within max_tag_off_axis_deg of the optical axis
+        "frozen_joints": [0],        # [0] = none
+        "free_joint_range": 0.25,    # [rad] around the start, per free joint
+        "max_tag_off_axis_deg": 20.0,
     }
 
     def _par(self, name):
@@ -62,30 +68,38 @@ class HandEyeCalibrationD405(HandEyeCalibration):
             q = q + J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), err)
         return None
 
+    def _frozen(self):
+        return [int(j) - 1 for j in self._par("frozen_joints") if 1 <= int(j) <= len(JOINTS)]
+
+    def _sample_free(self, rng, q_start, X0, tag_base, c0):
+        """Joint-space sample with the frozen joints still: the tag must stay near the optical axis."""
+        free = [i for i in range(len(JOINTS)) if i not in self._frozen()]
+        q = q_start.copy()
+        q[free] += rng.uniform(-1, 1, len(free)) * self._par("free_joint_range")
+        T_C = self._fk(q) @ X0
+        if np.linalg.norm(T_C[:3, 3] - c0) > self._par("offset_m"):
+            return None
+        p = he.invert(T_C)[:3, :3] @ tag_base + he.invert(T_C)[:3, 3]
+        if p[2] <= 0 or np.degrees(np.arctan2(np.hypot(p[0], p[1]), p[2])) > self._par("max_tag_off_axis_deg"):
+            return None
+        if not self._par("min_tag_distance") <= np.linalg.norm(p) <= self._par("max_tag_distance"):
+            return None
+        return q
+
     def _plan(self, rng, q_start, q_now, X0, tag_base, lower, upper):
         """A valid pose (joints) or None."""
         T_E0 = self._fk(q_start)
         c0 = (T_E0 @ X0)[:3, 3]
         R_C0 = (T_E0 @ X0)[:3, :3]
         for _ in range(200):
-            d = rng.normal(size=3)
-            c = c0 + d / np.linalg.norm(d) * self._par("offset_m") * rng.uniform(0.3, 1.0) ** (1 / 3)
-            c[2] += self._par("z_bias_m")  # poses higher than the start (base z)
-            dist = np.linalg.norm(tag_base - c)
-            if not self._par("min_tag_distance") <= dist <= self._par("max_tag_distance"):
-                continue
-            z = (tag_base - c) / dist
-            jitter = Rotation.from_rotvec(rng.normal(size=3) * np.radians(self._par("aim_jitter_deg")) / np.sqrt(3))
-            z = jitter.apply(z)
-            roll = Rotation.from_rotvec(z * np.radians(rng.uniform(-1, 1) * self._par("roll_deg")))
-            R_C = roll.as_matrix() @ _look_at(z, R_C0[:, 0])
-            T_C = np.eye(4)
-            T_C[:3, :3], T_C[:3, 3] = R_C, c
-            q = self._ik(T_C @ he.invert(X0), q_now)
-            if q is None:
-                continue
-            if np.any(np.abs(q - q_start) > self._par("max_joint_delta")):
-                continue
+            if self._frozen():
+                q = self._sample_free(rng, q_start, X0, tag_base, c0)
+                if q is None:
+                    continue
+            else:
+                q = self._plan_ik(rng, q_start, q_now, X0, tag_base, c0, R_C0)
+                if q is None:
+                    continue
             if np.any(q < lower) or np.any(q > upper):
                 continue
             ok = True
@@ -103,14 +117,37 @@ class HandEyeCalibrationD405(HandEyeCalibration):
                 return q
         return None
 
+    def _plan_ik(self, rng, q_start, q_now, X0, tag_base, c0, R_C0):
+        """One IK sample aimed at the tag (all the joints), or None."""
+        if True:
+            d = rng.normal(size=3)
+            c = c0 + d / np.linalg.norm(d) * self._par("offset_m") * rng.uniform(0.3, 1.0) ** (1 / 3)
+            c[2] += self._par("z_bias_m")  # poses higher than the start (base z)
+            dist = np.linalg.norm(tag_base - c)
+            if not self._par("min_tag_distance") <= dist <= self._par("max_tag_distance"):
+                return None
+            z = (tag_base - c) / dist
+            jitter = Rotation.from_rotvec(rng.normal(size=3) * np.radians(self._par("aim_jitter_deg")) / np.sqrt(3))
+            z = jitter.apply(z)
+            roll = Rotation.from_rotvec(z * np.radians(rng.uniform(-1, 1) * self._par("roll_deg")))
+            R_C = roll.as_matrix() @ _look_at(z, R_C0[:, 0])
+            T_C = np.eye(4)
+            T_C[:3, :3], T_C[:3, 3] = R_C, c
+            q = self._ik(T_C @ he.invert(X0), q_now)
+            if q is None or np.any(np.abs(q - q_start) > self._par("max_joint_delta")):
+                return None
+            return q
+
     def acquire(self):
         self.wait_ready()
         log = self.get_logger()
         if self.chain is None:
             raise RuntimeError("URDF chain not received (/robot_description)")
-        if not self.switcher.activate(self.par["trajectory_controller"],
-                                      [self.par["velocity_controller"]]):
-            raise RuntimeError("Cannot activate the joint_trajectory_controller")
+        deadline = time.monotonic() + 30.0   # 22/12/2026: the spawner may not have loaded it yet
+        while not self.switcher.activate(self.par["trajectory_controller"], [self.par["velocity_controller"]]):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Cannot activate the joint_trajectory_controller")
+            time.sleep(1.0)
         start_q = self.joints.copy()
         self.check_start_height(start_q)
         self.status = "Checking the tag at the start pose"
