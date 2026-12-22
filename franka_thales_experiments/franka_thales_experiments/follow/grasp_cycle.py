@@ -75,6 +75,9 @@ class GraspCycleMixin:
                 q_.x, q_.y, q_.z, q_.w = map(float, Rotation.from_matrix(np.column_stack([x_, np.cross(z_, x_), z_])).as_quat())
         p, o = msg.pose.position, msg.pose.orientation
         point = np.array([p.x, p.y, p.z])
+        if getattr(self, 'grasp_deeper', 0.0) > 0.0:
+            # 22/12/2026 (twin, the user's offers: held with the object 0.3-3.7 cm between the fingers, empty with the tips at its surface or over it)
+            point = point + self.grasp_deeper * Rotation.from_quat([o.x, o.y, o.z, o.w]).as_matrix()[:, 2]
         if self.gc_on:
             if self.palm_raw is None or self.phase not in ('CONFIRM', 'FOLLOW', 'DESCEND'):
                 self.grasp = None
@@ -102,6 +105,8 @@ class GraspCycleMixin:
                 # Pad tracking still needs the D405, but the selected grasp's width
                 # and allowed camera side must not change under the closing fingers.
                 self.grasp = None
+                return
+            if getattr(self, 'wait_still_v', 0.0) > 0.0 and self.hand_moves_no_grasp(now):
                 return
             res = self.gc.add(t_g, point, rotation, self.palm_raw)
             if res in ('commit', 'switch'):
@@ -140,6 +145,37 @@ class GraspCycleMixin:
             e = float(np.clip(z_goal, -0.05, 0.15)) - self.z_off
             if abs(e) > self.grasp_z_band:
                 self.z_off += self.grasp_z_gain * (e - np.sign(e) * self.grasp_z_band)
+
+    def hand_moves_no_grasp(self, now):
+        """22/12/2026 (the user: "an early command must not be a problem: it stops at the pregrasp, finds the grasp, then goes down and closes"):
+        grasp_wait_still_m_s > 0: no grasp is chosen while the hand moves faster than this, or has moved grasp_wait_moved_m in the last
+        grasp_wait_still_s, and one chosen before is dropped: the arm waits over the hand, the camera on the object (view_goal), and chooses
+        on what it sees once the hand is still."""
+        v = getattr(self, 'wait_still_v', 0.0)
+        if v <= 0.0 or self.phase not in ('CONFIRM', 'FOLLOW') or self.palm_raw is None:
+            return False
+        T = self.wait_still_s
+        H = self._still_palms = [x for x in getattr(self, '_still_palms', []) if now - x[0] <= T] + [(now, self.palm_raw.copy())]
+        half = [np.median([x[1] for x in H if (now - x[0] > 0.5 * T) == old] or [self.palm_raw], axis=0) for old in (True, False)]
+        if self.gc.t_commit is not None and getattr(self, '_wait_palm', None) is not None:
+            # chosen: dropped only for a hand really gone from there (the tracked palm of a still hand wanders 2 cm behind the gripper)
+            moves = (float(np.linalg.norm(self.palm_raw - self._wait_palm)) > self.wait_drop_m)
+            if not moves:
+                return False
+        else:
+            # the medians of the two halves of the last T s: a real motion, not the tracked palm's noise (the ball: 30 s of grasps, none taken)
+            moves = float(np.linalg.norm(half[1] - half[0])) > v * 0.5 * T or now - H[0][0] < 0.6 * T
+        if moves:
+            self._moves_t = now
+        elif now - getattr(self, '_moves_t', -1e9) > T:
+            self._wait_palm = self.palm_raw.copy()
+            return False
+        if self.gc.t_commit is not None or self.gc.buf:
+            if self.gc.t_commit is not None:
+                self.get_logger().info('grasp: the hand moves: dropped, waiting over it')
+            self.gc.reset()
+        self.grasp = None
+        return True
 
     def ready_to_descend(self, now, p_goal):
         ok = False

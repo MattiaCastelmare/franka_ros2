@@ -14,6 +14,12 @@ from franka_thales_experiments.utils.params import yaml_params
 from franka_thales_experiments.utils.voice_parsing import (EVENTS, GUIDE, GUIDE_FIXED, PHASE_SAY, QUIET, SAY, gesture_command, parse,
                                                           pose_of, side_of, split_commands)
 
+def active_arm(active):
+    """'follow' (the torque controller active), 'poses' (the trajectory controller), None when neither or both are."""
+    a, b = 'rt_torque_controller' in active, 'joint_trajectory_controller' in active
+    return None if a == b else 'follow' if a else 'poses'
+
+
 def make_node():
     """The VoiceCommands node (class built here: ROS imports only when it starts)."""
     from rclpy.node import Node
@@ -44,6 +50,7 @@ def make_node():
             # only stop (follow also accepts grasp); see busy().
             self.busy_task = None
             self.just_grasped = False
+            self.switching = False
             self.arm, self.shake_queue, self.q, self.js_sub = 'poses', [], None, None  # 11/11: also without pose_server (the node died on "go work")
             if self.use_poses:
                 from rclpy.action import ActionClient
@@ -769,12 +776,21 @@ def make_node():
                 self.say('That is your right hand. Please use your left hand.')
 
         def check_controller(self):
-            if (self.busy_task not in ('follow', 'grasp', 'give', 'gesture', 'inspect') or self.pose_goal is not None or self.shake_queue
-                    or self.phase == 'STOP' or not self.lister.service_is_ready()):
+            # 22/12 (lab 16:44: asked at the start 0.5 s before the torque controller came up, 'poses' was believed for the whole run: 'go home'
+            # and 'grasp' refused by a controller that was not running): the active one is read every second, whatever the task
+            if self.pose_goal is not None or self.shake_queue or self.switching or not self.lister.service_is_ready():
                 return
 
             def listed(future):
                 active = {c.name for c in (future.result().controller if future.result() else []) if c.state == 'active'}
+                if self.switching or self.pose_goal is not None:
+                    return
+                real = active_arm(active)
+                if real is not None and real != self.arm:
+                    self.get_logger().info(f'active controller: {real} (it was thought {self.arm})')
+                    self.arm = real
+                if self.phase == 'STOP':
+                    return
                 if 'rt_torque_controller' not in active and 'joint_trajectory_controller' in active \
                         and self.busy_task in ('follow', 'grasp', 'give', 'gesture', 'inspect') and self.pose_goal is None:
                     self.get_logger().warn(f'{self.busy_task}: the trajectory controller is active, not the torque one: switching')
@@ -794,6 +810,7 @@ def make_node():
                                                 strictness=self.SwitchController.Request.STRICT)
 
             def done(future):
+                self.switching = False
                 ok = future.result() is not None and future.result().ok
                 self.get_logger().info(f'controller switch to {on}: {"ok" if ok else "FAILED"}')
                 if ok:
@@ -801,7 +818,16 @@ def make_node():
                     then()
                 else:
                     self.say('Controller switch failed.')
-            self.switch_client.call_async(req).add_done_callback(done)
+            def listed(future):
+                active = {c.name for c in (future.result().controller if future.result() else []) if c.state == 'active'}
+                if active_arm(active) == to:   # already so (a STRICT switch to it fails): nothing to switch
+                    self.switching = False
+                    self.arm = to
+                    then()
+                    return
+                self.switch_client.call_async(req).add_done_callback(done)
+            self.switching = True
+            self.lister.call_async(self.ListControllers.Request()).add_done_callback(listed)
 
         def to_poses(self, then):
             """Run then() with pose_server in charge: from the following, stop it, let the arm settle 0.5 s, switch."""

@@ -467,6 +467,11 @@ grasp_commit_abs_pad_s: 0.5       # 14/12: the committed pad = the median of the
 grasp_retry_grace_s: 0.0         # 12/12: after a missed grasp (gripper still armed) the object is not called gone for this long: the retry happens
 grasp_stop_short_m: 0.0          # 21/12: > 0: the descent stops this far before the grasp point (dry run without the hand, scripts/franka_voice.sh NOGRIPPER=1)
 grasp_heading_rare: false        # 12/12: the grasp's heading kept (the one nearer the tool), the other only if not feasible or clearly better
+grasp_wait_still_m_s: 0.0         # 22/12: > 0: no grasp chosen (and the chosen one dropped) while the hand is faster than this: the arm waits over it, looking
+grasp_wait_still_s: 0.3
+grasp_deeper_m: 0.0               # 22/12: every grasp this much deeper along its approach
+grasp_wait_drop_m: 0.05            # ... the grasp chosen on the still hand is dropped once the palm is this far from where it was
+grasp_relook_s: 0.0               # 22/12: > 0: a committed grasp with no new one for this long is dropped, the arm looks again from over the hand
 grasp_keep_heading: false        # 22/12: true = the grasps take the tool's present heading (the wrist locked, the fake hand)
 follow_alone_kuka: false         # 22/12: true = a plain 'follow' as on the KUKA (over the hand, vertical, no dead band); 'grasp' as set
 follow_goal_band_xy_m: 0.0       # 12/12: > 0: soft dead band on the approach goal, sideways (the tracked palm's noise not followed)
@@ -523,6 +528,7 @@ give_soft_weight_k: 4.0           # ... and never below this x the object's weig
 give_max_hold_s: 0.05             # a pull over give_max_n releases once it has lasted this long (0: at once, as before)
 give_yield_release_m: 0.03        # 14/12: the arm having followed a pull this far releases (0: never)
 give_lift_m: 0.03                 # 14/12: the object resting on the palm at the zero (reads up): up this much, a new zero (0: never)
+give_down_if_touch: false          # 22/12: true: ... unless the receiver's palm is within give_touch_m of the TCP (the user pulls down)
 give_down_reject_cos: 0.8         # 14/12: a force within ~37 deg of straight down is not a take (> 1: any)
 give_loosen_on_approach: false   # 13/12: true: in PRESENT the receiver's hand APPROACHING (observer) loosens the grip before the pull
 gripper_force_topic: ''           # 13/12: the twin: grip force / opening speed on this topic (Float64MultiArray [N, m/s]); '' = the Franka Hand actions

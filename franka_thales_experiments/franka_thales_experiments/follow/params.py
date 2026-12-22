@@ -326,6 +326,11 @@ class ParamsMixin:
         self.inspect_scan_deg, self.inspect_scan_turn_s = float(par('inspect_scan_deg')), float(par('inspect_scan_turn_s'))
         self.inspect_scan_r, self.inspect_scan_circle_s = float(par('inspect_scan_r_m')), float(par('inspect_scan_circle_s'))   # the gripper never under this in inspect (the obstacle limit still on)   # 27/11: an axis under this x the largest stays still (0 off)
         self.min_radius = float(par('min_tcp_radius_m'))
+        self.wait_still_v = float(par('grasp_wait_still_m_s'))   # 22/12, see grasp_cycle.hand_moves_no_grasp
+        self.wait_still_s = float(par('grasp_wait_still_s'))
+        self.wait_drop_m = float(par('grasp_wait_drop_m'))
+        self.grasp_deeper = float(par('grasp_deeper_m'))   # 22/12, see grasp_cycle.on_grasp
+        self.grasp_relook_s = float(par('grasp_relook_s'))   # 22/12, see targets.follow_goal
         self.grasp_keep_heading = bool(par('grasp_keep_heading'))   # 22/12, see grasp_cycle.on_grasp
         self.follow_alone_kuka = bool(par('follow_alone_kuka'))   # 22/12, see handover_manager.follow_style
         self.view_m = float(par('view_m'))                 # TCP over the palm while no D405 grasp

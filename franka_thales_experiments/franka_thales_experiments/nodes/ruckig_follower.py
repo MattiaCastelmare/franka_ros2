@@ -129,6 +129,15 @@ class RuckigFollower(Node):
         self.lock7 = float(par('lock_joint7_rad'))
         if abs(self.lock7) < 9.0:
             self.lo[6] = self.hi[6] = self.lock7
+        # 22/12/2026 (lab, the user: "a very wide and quick motion for some grasps, the base joints turning a lot"; 11 real grasps: joint 1
+        # turned 60-100 deg for 10 cm of the gripper; the elbow, joint 4, had reached its limit and the last degrees of tilt were taken by
+        # swinging the base): posture_penalty > 0: the IK weighs the joints' distance from the rest posture (joint 1's turned towards the
+        # target) against the tool's tilt: a few degrees of tilt are given up, the point is not (posture_ik). 0 = the IK as before
+        self.pp_mu, self.pp_tilt = float(par('posture_penalty')), float(par('posture_tilt_weight'))
+        self.pp_D = np.array(par('posture_joint_weights'), float)
+        self.pp_damp, self.pp_iters = float(par('posture_damping')), int(par('posture_iterations'))
+        if bool(par('joint4_low_margin_free')):   # joint_extra_margin_rad is for joint 4's upper limit: folded, only limit_margin_rad
+            self.lo[3] -= extra[3]
         # null space (7 joints, 6D task): the elbow pulled towards the rest posture, never against the task
         self.q_rest = np.array(par('null_space_posture'), float)
         self.k_null = float(par('null_space_gain'))
@@ -155,6 +164,10 @@ class RuckigFollower(Node):
             self.create_subscription(HandTrackingRaw, '/handover/hand_tracking_raw', self.on_skel, 5)
         # the acceleration command (torque controller): PD on the reference
         self.kp_ref, self.kd_ref = float(par('kp_ref')), float(par('kd_ref'))
+        # 22/12/2026 (lab: the shoulder shook at 24-36 Hz, 0.2 rad/s, at the starts and stops of the follow; none with the trajectory controller at
+        # the same speed: this feedback, on top of the torque controller's own, fed the arm's elastic mode): the feedback part of the
+        # acceleration through two first-order low-passes at this frequency [Hz]; 0 = off
+        self.fb_hz, self._fb1, self._fb2 = float(par('fb_lowpass_hz')), np.zeros(N), np.zeros(N)
         self.qd_meas = np.zeros(N)
         self.max_goal_jump = float(par('max_goal_jump_rad'))
         self.jump_n = 0
@@ -326,6 +339,8 @@ class RuckigFollower(Node):
         return self.chain.forward(qc), (self.chain.jacobian(qc)[:, self.cols] if jac else None)
 
     def ik(self, T, q0):
+        if getattr(self, 'pp_mu', 0.0) > 0.0:
+            return self.posture_ik(T, q0)
         q = q0.copy()
         for _ in range(self.ik_iters):
             # The IK runs in its own thread: sleep(0) gives the GIL away (~0.1 ms an iteration); a real sleep slept ~1.3 ms
@@ -357,6 +372,45 @@ class RuckigFollower(Node):
             q = self.restore_position(T, q)
         # Compare the previous goal with the actual candidate, including the
         # last IK iteration and any null-space or joint-limit correction.
+        final, _ = self.fk_jac(q, jac=False)
+        return q, float(np.linalg.norm(T[:3, 3] - final[:3, 3]))
+
+    def posture_ik(self, T, q0):
+        """The IK with the penalty on wide joint motions (posture_penalty). The point is a constraint; with the motion that leaves it where it is,
+        least squares of the tilt and of joints 1, 3, 5's distance from the rest posture (weights 0 for the joints that fold and stretch the
+        arm: pulled to the folded rest they jumped 40 deg a cycle with the arm stretched), damped; joints at a limit taken out."""
+        if getattr(self, '_rest_az', None) is None:
+            p0 = self.fk_jac(self.q_rest, jac=False)[0][:3, 3]
+            self._rest_az = float(np.arctan2(p0[1], p0[0]))
+        lock = abs(getattr(self, 'lock7', 99.0)) < 9.0
+        ref = self.q_rest.copy()
+        turn = float(np.arctan2(T[1, 3], T[0, 3])) - self._rest_az
+        ref[0] += float(np.arctan2(np.sin(turn), np.cos(turn)))
+        q, D = q0.copy(), self.pp_mu * self.pp_D
+        for _ in range(self.pp_iters):
+            _time.sleep(self.ik_sleep)
+            F, J = self.fk_jac(q)
+            ep = T[:3, 3] - F[:3, 3]
+            if lock:
+                J, err, _w = tilt_task(F, J, np.r_[ep, np.cross(F[:3, 2], T[:3, 2])], self.ik_w)
+            else:
+                err = np.r_[ep, so3_log(T[:3, :3] @ F[:3, :3].T)]
+            ep, et = np.clip(err[:3], -0.05, 0.05), np.clip(err[3:], -0.1, 0.1)
+            free = np.ones(N, bool)
+            free[6] = not lock
+            for _k in range(3):
+                Jp, Jt = J[:3] * free, J[3:] * free
+                pinv = Jp.T @ np.linalg.inv(Jp @ Jp.T + 1e-5 * np.eye(3))
+                d0 = pinv @ ep
+                Z = (np.eye(N) - pinv @ Jp) * free[:, None]                  # motions that keep the point
+                A = np.vstack([self.pp_tilt * Jt @ Z, D[:, None] * Z, self.pp_damp * np.eye(N)])
+                b = np.r_[self.pp_tilt * (et - Jt @ d0), D * (ref - q - d0), np.zeros(N)]
+                d = d0 + Z @ np.linalg.solve(A.T @ A, A.T @ b)
+                out = ((q + d < self.lo) & (d < 0.0) | (q + d > self.hi) & (d > 0.0)) & free
+                if not out.any():
+                    break
+                free &= ~out
+            q = np.clip(q + d * min(1.0, 0.08 / max(float(np.abs(d).max()), 1e-9)), self.lo, self.hi)   # one direction, only shorter
         final, _ = self.fk_jac(q, jac=False)
         return q, float(np.linalg.norm(T[:3, 3] - final[:3, 3]))
 
@@ -585,6 +639,7 @@ class RuckigFollower(Node):
             self.ref, self.q_goal = [self.q_meas.copy(), np.zeros(N), np.zeros(N)], None
             self.I_track[:], self.I_pos[:] = 0.0, 0.0
             self.hold_p, self.hold_t, self.hold_q = None, 0.0, None
+            self._fb1, self._fb2 = np.zeros(N), np.zeros(N)
             self.cmd.publish(Float64MultiArray(data=(-self.qd_meas / 0.2).tolist()))   # brake (no joints: no reference)
             return
         now = self.get_clock().now()
@@ -665,7 +720,13 @@ class RuckigFollower(Node):
                 self.cart_scaled += 1
         # FR3: the acceleration the torque controller integrates (see the module docstring); over the Cartesian cap the
         # reference velocity is scaled down and the acceleration brakes towards it
-        acc = self.ref[2] + self.kd_ref * (scale * self.ref[1] - self.qd_meas) + self.kp_ref * e_pos
+        fb = self.kd_ref * (scale * self.ref[1] - self.qd_meas) + self.kp_ref * e_pos
+        if self.fb_hz > 0.0:
+            a_fb = 1.0 - np.exp(-2.0 * np.pi * self.fb_hz / self.rate)
+            self._fb1 = self._fb1 + a_fb * (fb - self._fb1)
+            self._fb2 = self._fb2 + a_fb * (self._fb1 - self._fb2)
+            fb = self._fb2
+        acc = self.ref[2] + fb
         acc = np.clip(acc, -A_MAX, A_MAX)
         self.cmd.publish(Float64MultiArray(data=acc.tolist()))
 

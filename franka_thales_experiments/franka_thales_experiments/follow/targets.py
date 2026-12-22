@@ -491,6 +491,14 @@ class TargetMixin:
             # keeps its heading.
             pv = self.decision_velocity()   # 1/12: W75 with decision_velocity_w75
             slow = pv is None or float(np.linalg.norm(pv)) < self.turn_speed
+            rl = getattr(self, 'grasp_relook_s', 0.0)
+            if (rl > 0.0 and c is not None and self.phase == 'FOLLOW' and self.gc.t_commit is not None and now - self.gc.t_commit > rl
+                    and (self.grasp is None or now - self.grasp[2] > rl)):
+                # 22/12/2026 (twin, the user's offers: 5 of 10 'no grasp in 15 s'): the committed grasp without a new one for grasp_relook_s: the
+                # arm at its standoff no longer sees the object, so none can come: the commit dropped, back over the hand to look again
+                self.get_logger().info(f'grasp: no new one for {rl:.1f} s: back over the hand to look again')
+                self.gc.reset()
+                self.grasp = c = None
             if getattr(self, 'standoff_goal', False) and c is not None and self.gc.t_commit is not None:
                 # 10/12 v31: the committed grasp (moved with the palm, no jumps between candidates: v30's standoff jumped with each new
                 # grasp, 701 waits 'turning', 24 % no grasp) -> its standoff pose is the follow's goal

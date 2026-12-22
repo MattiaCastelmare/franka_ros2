@@ -116,7 +116,7 @@ if [ "${RECORD:-1}" != 0 ]; then
   /ruckig_follower/joint_states /NS_1/qddot_nom /NS_1/torque_cmd /handover/tcp_target /handover/tcp_target_twist /handover/grasp_phase /handover/follow_debug
   /handover/command /handover/hand_tracking_raw /handover/hand_state /handover/hand_tracking_filtered /handover/hand_object /handover/d455_object
   /handover/d455_hold /handover/d405_hold /handover/d405_object /handover/d405_hand /handover/grasp_pose /handover/gesture /handover/distance
-  /handover/world_state /handover/gripper_state /handover/fake_hand/joint_states /voice/transcription /voice/say /voice/recording /handover/gesture_mode
+  /handover/world_state /handover/gripper_state /NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame /handover/fake_hand/joint_states /voice/transcription /voice/say /voice/recording /handover/gesture_mode
   /camera/camera/color/camera_info /d405/d405/color/camera_info /tf /tf_static"
   # REC_IMAGES=1: also the raw D455 images, for scripts/calib_from_bags.sh
   [ "${REC_IMAGES:-0}" = 1 ] && TOPICS="$TOPICS /camera/camera/color/image_raw /camera/camera/aligned_depth_to_color/image_raw"
@@ -191,7 +191,14 @@ SAFE="$SAFE -p confirm_fraction:=${CONFIRM_FRACTION:-0.3} -p confirm_look_deg:=1
 # 22/12 (the user: "the follow is not smooth"; the last run replayed on the twin): the target softer (no hold-then-go band, slower turns) and
 # the joints quick enough for it: the arm 1 cm from its target instead of 3-6, half the acceleration peaks, +0.05-0.1 s of delay
 SAFE="$SAFE -p still_band_m:=0.0 -p target_pd_omega:=6.0 -p target_pd_acc_max_m_s2:=0.8 -p max_target_speed_m_s:=0.35"
-FOL_ARGS="-p k_track:=3.0 -p max_joint_acceleration:=5.0 $FOL_ARGS"
+# 22/12 (lab 16:44: the shoulder shook at 25 Hz): half the planner's feedback, low-passed: the torque controller has its own (old: 20, 100, 0)
+FOL_ARGS="-p k_track:=3.0 -p max_joint_acceleration:=5.0 -p kd_ref:=10.0 -p kp_ref:=50.0 -p fb_lowpass_hz:=15.0 $FOL_ARGS"
+# 22/12 (the user: "very wide and quick motions for some grasps"): wide joint motions penalised (the base turned 60-100 deg for 10 cm of the
+# gripper once the elbow was at its limit; the 5 replayed grasps: 3-14 deg)
+FOL_ARGS="-p posture_penalty:=${POSTURE_PENALTY:-0.2} -p joint4_low_margin_free:=true $FOL_ARGS"
+# 22/12: the give released by the FORCE of the pull (5.5 N for 0.1 s, any direction with the palm at the gripper), from the joint torques; no
+# compliance yet (give_adm_yield_m 0). GIVE_FORCE=0: as before, the hand still at the gripper opens it
+[ "${GIVE_FORCE:-1}" = 1 ] && SAFE="$SAFE -p give_force_release:=true -p ext_wrench_topic:=torques -p give_down_if_touch:=true -p give_pull_n:=5.5 -p give_adm_yield_m:=0.0"
 # 22/12 (the user): the D405 is taped to the flange and joint 7 pulled its cable with 7.8 Nm: the flange does not turn. FLANGE=1: free
 LOCK7=
 if [ "$NG" = 1 ] && [ "$WRIST" = 1 ] && [ "${FLANGE:-0}" != 1 ]; then

@@ -48,7 +48,12 @@ class GiveForceMixin:
         self.gf_in_flight, self.gf_flight_wait = bool(par('give_in_flight')), float(par('give_flight_wait_s'))
         self.F, self.F_t, self.F_hist, self.F_empty = None, -1e9, [], None
         self.gf, self.gf_flight_t, self.gf_hand_seen_t = None, None, -1e9
-        self.create_subscription(WrenchStamped, str(par('ext_wrench_topic')), self.on_wrench, qos_profile_sensor_data)
+        # 'torques' (22/12): the force from the joint torques, as the brain's own ext_force (the pulls of the lab were measured with it); the
+        # weight is not known then (its zero is taken at PRESENT)
+        topic = str(par('ext_wrench_topic'))
+        self.gf_torques = topic == 'torques'
+        if not self.gf_torques:
+            self.create_subscription(WrenchStamped, topic, self.on_wrench, qos_profile_sensor_data)
         # 13/12/2026: a push TOWARDS the robot (a bump into the gripper, the arm leaning on it) is not a take: a force whose share
         # towards the robot's base is over give_push_reject_cos is ignored for the release (false releases of the threshold rules on
         # bumps: Ortenzi et al. T-RO 2021 review). The receiver may pull sideways, up or away (twin R2A5: the person across the
@@ -73,6 +78,9 @@ class GiveForceMixin:
         self.gf_yield_rel = float(par('give_yield_release_m'))
         self.gf_lift_m = float(par('give_lift_m'))
         self.gf_down_cos = float(par('give_down_reject_cos'))
+        # 22/12/2026 (lab, 14 gives, 11 real pulls: 7 of them within 37 deg of straight down, all lost by the rule above): with the receiver's
+        # palm at the gripper (give_touch_m) a pull down is a take
+        self.gf_down_touch = bool(par('give_down_if_touch'))
         # the twin's Franka Hand (no franka_gripper action servers in the lockstep): grip force / opening speed on this topic, then the
         # gripper service closes / opens; '' = the Franka Hand's grasp / move actions (the real robot)
         from std_msgs.msg import Float64MultiArray
@@ -105,6 +113,15 @@ class GiveForceMixin:
         # the force with the hand open and still at home: the zero of the object's weight (see gf_start)
         if self.phase == 'HOME' and not getattr(self, 'hand_closed_cmd', False) and now - self.phase_t > 1.0:
             self.F_empty = self.F.copy() if self.F_empty is None else self.F_empty + 0.02 * (self.F - self.F_empty)
+
+    def gf_from_torques(self, now):
+        """ext_wrench_topic 'torques': the force of this cycle from the joint torques since the zero of PRESENT."""
+        if self.tau is None or self.tau0 is None:
+            return
+        f = self.ext_force()
+        self.F = f if self.F is None or now - self.F_t > 0.5 else self.F + (1.0 - np.exp(-max(now - self.F_t, 0.0) / max(self.gf_lp, 1e-4))) * (f - self.F)
+        self.F_t = now
+        self.F_hist = [x for x in self.F_hist if now - x[0] <= 2.0] + [(now, self.F.copy())]
 
     def force_fresh(self, now):
         return self.F is not None and now - self.F_t <= 0.3
@@ -185,6 +202,8 @@ class GiveForceMixin:
             if g['p0'] is None:
                 g['p0'] = self.p_t.copy()
         p0 = g['p0']
+        if getattr(self, 'gf_torques', False):
+            self.gf_from_torques(now)
         hand_near = self.gf_hand_near(now)
         # 13/12 give_loosen_on_approach: the receiver's hand coming (observer APPROACHING) loosens the grip before the pull, as a
         # giver adapts the grip to the receiver's reach (Controzzi et al., Exp Brain Res 2018)
@@ -259,7 +278,8 @@ class GiveForceMixin:
             if -float(dF @ out) / f >= self.gf_push_cos:
                 f_rel = 0.0                                                            # pushed towards the robot: not a take
         # 14/12 (R2L7 t21): a force (nearly) straight down is a push on the object or a support taken away, not a take
-        if self.gf_down_cos <= 1.0 and f > 1e-6 and -float(dF[2]) / f >= self.gf_down_cos:
+        if (self.gf_down_cos <= 1.0 and f > 1e-6 and -float(dF[2]) / f >= self.gf_down_cos
+                and not (getattr(self, 'gf_down_touch', False) and self.gf_hand_touch(now))):
             f_rel = 0.0
         g['pull_t'] = (g['pull_t'] or now) if f_rel >= self.give_pull else None
         share = None
