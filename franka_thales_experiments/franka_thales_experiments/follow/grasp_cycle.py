@@ -5,7 +5,7 @@ Part of the handover_manager node: GraspCycleMixin is a base class of HandoverMa
 import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 from std_msgs.msg import Bool, String
-from franka_thales_experiments.utils.grasp_commit import d405_pad, align_flip
+from franka_thales_experiments.utils.grasp_commit import d405_pad, align_flip, grip_yield
 from franka_thales_experiments.follow.common import JOINTS, stamp
 
 
@@ -217,6 +217,10 @@ class GraspCycleMixin:
                         dg_ += ')'
                     except Exception as ex_:
                         dg_ = f' (diag {ex_})'
+                if 'not over it' in why:   # 21/12 diag: the target held back (speed factors) or its goal still moving?
+                    f_, g_ = getattr(self, 'debug_f', (1.0, 1.0))
+                    dg_ += (f' (goal {np.round(p_goal, 3).tolist()}, target {np.round(self.p_t, 3).tolist()}, speed {100 * float(np.linalg.norm(self.v_t)):.0f} cm/s, '
+                            f'factors out {f_:.2f} side {g_:.2f}, z_off {100 * float(self.z_off):.1f} cm, palm {np.round(self.palm, 3).tolist() if self.palm is not None else None})')
                 self.get_logger().info(f'grasp waits: {", ".join(why) or "turning to its heading"}{dg_}', throttle_duration_sec=1.0)
             self.settle_since = None
             return False
@@ -270,7 +274,11 @@ class GraspCycleMixin:
                 self.grasp = (np.asarray(q, float).copy(), self.grasp[1], self.grasp[2])
         if getattr(self, 'touch_shift', None) is None:
             self.touch_shift = np.zeros(3)
-        self.descend = dict(h0=float((self.grasp[0] - self.p_t) @ axis), g=self.grasp[0].copy() + self.touch_shift, palm=self.palm.copy(), R=R.copy(), s=0.0,
+        g0 = self.grasp[0].copy() + self.touch_shift
+        stop = getattr(self, 'stop_short', 0.0)
+        if stop > 0.0:   # 21/12: grasp_stop_short_m (a dry run without the hand): the whole descent ends this far before the grasp
+            g0 = g0 - stop * axis
+        self.descend = dict(h0=float((g0 - self.p_t) @ axis), g=g0, palm=self.palm.copy(), R=R.copy(), s=0.0,
                             t=self.now(), axis=axis)
         self.set_phase('DESCEND', f'grasp {np.round(self.grasp[0], 3).tolist()}')
 
@@ -400,6 +408,15 @@ class GraspCycleMixin:
                 if n_ > self.d455_track_max:
                     dl *= self.d455_track_max / n_
                 top = top + dl
+        if self.phase == 'GRIP' and getattr(self, 'grip_yield_v', 0.0) > 0.0 and getattr(self, 'gripper_active', False):
+            # 22/12 (twin, 235 closings on palm offers: held 94 % with the object within 5 mm of the middle of the fingers, 82 % at
+            # 5-10 mm, 64 % beyond: the first finger pushes the object out of the other's way): while closing, the arm yields to the
+            # side of the finger that is pushed; the soft slide of the descent is kept (it was dropped at the closing)
+            F = self.f_ext if (self.f_ext is not None and 0.0 <= now - self.f_ext_t < 0.1) else None
+            d['grip_off'] = grip_yield(d.get('grip_off', np.zeros(3)), F, np.asarray(d['R'], float),
+                                       None if self.palm is None else np.asarray(self.palm, float) - top,
+                                       self.grip_yield_v, self.grip_yield_n, self.grip_yield_max, dt)
+            top = top + d.get('soft_off', np.zeros(3)) + d['grip_off']
         if self.phase == 'DESCEND' and getattr(self, 'soft_n', 0.0) > 0.0 and getattr(self, 'gripper_active', False):
             # 13/12 soft contact (see franka_hand): a finger on the object's edge -> hold the descent, slide that finger off the edge
             top = top + d.get('soft_off', np.zeros(3))

@@ -149,7 +149,12 @@ def multiview_hand(kp, palm, camera, wrist_camera, obj, skin):
     return out if np.any(out != kp) else kp
 
 
-def release_sweep(kp, normal):
+# 22/12/2026 (twin: 120 of 120 waits 'for the thumb and palm landmarks' on fists had a fresh hand whose index and little finger do not
+# tell the thumb's side): True = then both sides are swept, so the grasp must clear the opening hand whichever it is. False = no sweep
+SWEEP_BOTH = False
+
+
+def release_sweep(kp, normal, side=0.0):
     """Sample the space swept by the tracked fingers as the giver opens the hand.
 
     The palm normal and the index-to-little-finger direction distinguish both
@@ -169,9 +174,12 @@ def release_sweep(kp, normal):
     x /= np.linalg.norm(x)
     y = np.cross(z, x)
     span = (kp[5] - kp[17]) @ y
-    if abs(span) < 0.025:
-        return None
-    y *= np.sign(span)
+    if side:
+        y *= side
+    elif abs(span) < 0.025:
+        return np.vstack([release_sweep(kp, normal, s) for s in (1., -1.)]) if SWEEP_BOTH else None
+    else:
+        y *= np.sign(span)
     az, el = np.radians([40., 20.])
     direction = np.cos(el) * (np.cos(az) * x + np.sin(az) * y) + np.sin(el) * z
     # The distal landmarks are noisy when the thumb is hidden by the object.
@@ -731,6 +739,26 @@ def adaptive_order(pool, weights, clouds, limit):
         ce = [c for c in ce if c is not choice]
         ad = [c for c in ad if c is not choice]
     return selected
+
+
+def pad_edge(points, p, R):
+    """Object on the shorter side of the pads' middle, across the fingers, and half its size there (m), in what the fingers close on."""
+    q = (np.asarray(points) - p) @ R
+    x = q[(np.abs(q[:, 1]) < 0.045) & (q[:, 2] > -0.03) & (q[:, 2] < 0.012), 0]
+    if len(x) < 15:
+        return None
+    lo, hi = np.percentile(x, (2, 98))
+    return float(min(-lo, hi)), 0.5 * float(hi - lo)
+
+
+def edges_last(poses, points, edge):
+    """22/12/2026 (twin, box on the right palm: 7 mm of box beside the pads' middle, squeezed out by the closing; 7 grasps with 2-5 cm
+    of box were in the same list): inside each hand-clearance tier, the grasps with less than edge (or 70 % of the half size, if
+    smaller) of object beside the pads' middle go after the others; the order is otherwise kept, no grasp is removed."""
+    def key(c):
+        e = pad_edge(points, c['p'], c['R']) if c.get('kind') in ('box', 'across') else None
+        return c['clear'] < HAND_PREFER, e is not None and e[0] < min(edge, 0.7 * e[1])
+    return sorted(poses, key=key)
 
 
 def rule_motion_cost(poses):

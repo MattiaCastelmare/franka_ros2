@@ -76,3 +76,23 @@ def test_ik_error_corresponds_to_the_returned_joints():
     target[0, 3] = 0.045
     q, error = RuckigFollower.ik(f, target, np.zeros(7))
     assert np.isclose(error, np.linalg.norm(target[:3, 3] - fk_jac(q)[0][:3, 3]))
+
+
+def test_position_restored_whatever_the_tilt_and_the_null_space_did():
+    """21/12: the point last, the tilt gives way; a joint at its limit stays there."""
+    A = np.eye(6, 7) + 0.3 * np.eye(6, 7, 1)
+
+    def fk_jac(q, jac=True):
+        pose = np.eye(4)
+        pose[:3, 3] = (A @ q)[:3]
+        return pose, A if jac else None
+
+    target = np.eye(4)
+    target[:3, 3] = 0.05, -0.02, 0.03
+    f = _fake(fk_jac=fk_jac, ik_iters=1, ik_sleep=0., ik_w=np.ones(6), k_null=0.2, q_rest=np.ones(7), ns_iters=1, ik_restore=4)
+    f.lo, f.hi = -4.0 * np.ones(7), 4.0 * np.ones(7)
+    f.lo[0] = f.hi[0] = 0.0
+    f.restore_position = lambda T, q: RuckigFollower.restore_position(f, T, q)
+    f.null_gradient = lambda q, q0: RuckigFollower.null_gradient(f, q, q0)
+    q, error = RuckigFollower.ik(f, target, np.zeros(7))
+    assert error < 6e-4 and q[0] == 0.0

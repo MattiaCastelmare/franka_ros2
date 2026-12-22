@@ -437,6 +437,9 @@ grasp_descend_on_hold: false     # 13/12: true: a descent starts only while the 
 grasp_d455_track: false          # 13/12: true: in the last grasp_d455_track_h_m the descent's target moves with the D455's object
 grasp_d455_track_h_m: 0.10       # ... (the D405 sees from 7 cm: the blind end of the descent)
 grasp_d455_track_max_m: 0.02     # ... at most this far
+grip_yield_v_m_s: 0.0            # 22/12: > 0: while the hand closes the arm yields to the side of the finger pushed by the object (0 = off)
+grip_yield_n: 3.0                # ... over this sideways force
+grip_yield_max_m: 0.015          # ... at most this far (half of it towards the giver's palm)
 hand_soft_first: false           # 21/12: true = the touch abort waits while the soft slide runs
 hand_soft_n: 0.0                 # 13/12: > 0: soft contact in the descent over this force (hold, slide the touching finger off the edge)
 hand_soft_v_m_s: 0.03            # ... sideways at this speed
@@ -458,6 +461,7 @@ grasp_standoff_keep: false       # 12/12: true = the standoff wait's clock is no
 grasp_commit_abs_pad: false      # 12/12: true = the committed grasp changes only with its heading, its pad the median of the newest poses (base frame), not palm + offset
 grasp_commit_abs_pad_s: 0.5       # 14/12: the committed pad = the median of the poses of this long (twin: ~8 D405 masks/s, ~1 cm per pose)
 grasp_retry_grace_s: 0.0         # 12/12: after a missed grasp (gripper still armed) the object is not called gone for this long: the retry happens
+grasp_stop_short_m: 0.0          # 21/12: > 0: the descent stops this far before the grasp point (dry run without the hand, scripts/franka_voice.sh NOGRIPPER=1)
 grasp_heading_rare: false        # 12/12: the grasp's heading kept (the one nearer the tool), the other only if not feasible or clearly better
 follow_goal_band_xy_m: 0.0       # 12/12: > 0: soft dead band on the approach goal, sideways (the tracked palm's noise not followed)
 follow_goal_band_z_m: 0.0        # 12/12: the same, vertically

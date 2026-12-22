@@ -164,6 +164,11 @@ R2H_TOUCH_N = 15.0   # 13/12 night (R2C7 t7: the reaching hand drove into the gr
 MULTI_PIECE = os.environ.get('GS_MULTI_PIECE', '0') == '1'  # object outline with all its pieces (see detect)
 PRESERVE_HOLES = os.environ.get('GS_PRESERVE_HOLES', '0') == '1'
 EMPTY_WIDTH_M = 0.002
+# 22/12: a 2 mm strip gripped by both fingers (1.9 mm) was 'closed on nothing' for the simulated person, who never let go while the arm
+# pulled (up to 70 N). A person feels the pull whatever the thickness. 1 = held when both fingers press the object >= PINCH_HELD_N,
+# or by the width as before; 0 = the width only
+CONTACT_HELD = os.environ.get('GRASP_SIM_CONTACT_HELD', '0') == '1'
+PINCH_HELD_N = 10.0
 ON_OBJECT_M = 0.01
 PAD_CENTRE_M = 0.0185  # Franka hand: TCP 0.1034 m from the flange, finger pads 0.058-0.112 m
 DRIFT_AGES = ((0.0, 1.0), (1.0, 2.0), (2.0, 3.0))
@@ -364,6 +369,7 @@ class GraspSim(Node):
             if self.trial.get('give_t') is not None and self.trial.get('close_s') is not None:
                 self.trial['lift_s'] = round(t - self.trial['give_t'], 3)
             self.trial['width_mm'] = round(1000 * float(self.fingers.sum()), 1)
+            self.trial['pinch_n'] = round(float(getattr(self, 'pinch_n', 0.0)), 1)
 
     def on_lock(self, msg):
         """10/11: the grasp the executor closes on (its lock at the CLOSE), in the object frame: tcp_obj against it = execution error."""
@@ -627,6 +633,8 @@ class GraspSim(Node):
             return   # no new D405 frame this time
         self._oih_det_t = self.detect_t
         in_view = self.in_d405(palm)
+        if os.environ.get('GRASP_SIM_NO_D405') == '1':
+            return   # 21/12: the FR3 without its hand and D405 (scripts/d455_grasp_finto.py stands in for the D405's nodes)
         det = self.detection is not None and held
         self.oih_pub['d405_hold'].publish(self._Int8(data=1 if det else 2 if in_view else 0))
         if det:
@@ -873,7 +881,7 @@ class GraspSim(Node):
                 tr['reoffers'] += 1
                 self.set_state('BACK')
             elif (self.phase == 'HOLD' or (self.phase == 'CLOSE' and RELEASE_ON_CLOSE_S > 0.0 and t - self.phase_t >= RELEASE_ON_CLOSE_S)) \
-                    and not (float(self.fingers.sum()) < HOLD_IF_EMPTY_M or self._fingers_moving(t)):
+                    and not ((float(self.fingers.sum()) < HOLD_IF_EMPTY_M and not self.pinched()) or self._fingers_moving(t)):
                 # 12/12 (twin RQ: after a closing on nothing the person had already let go, the retry found no object): GRASP_SIM_HOLD_IF_EMPTY=1
                 # the person lets go only when the gripper holds something (fingers stopped wider than HOLD_IF_EMPTY_M); closed on
                 # nothing she keeps offering it, as a person who feels no pull
@@ -919,7 +927,7 @@ class GraspSim(Node):
                 else:
                     slip = float(np.linalg.norm(tcp[1].T @ (obj[0] - tcp[0]) - tr['letgo']))
                     tr['slip_cm'] = round(100 * slip, 1)
-                    empty = tr['width_mm'] < 1000 * EMPTY_WIDTH_M
+                    empty = tr['width_mm'] < 1000 * EMPTY_WIDTH_M and not (CONTACT_HELD and tr.get('pinch_n', 0.0) >= PINCH_HELD_N)
                     if R2H and slip < SLIP_M and not empty:
                         self.r2h_start(t)
                     else:
@@ -977,6 +985,8 @@ class GraspSim(Node):
         pads = [(f[0] + f[1] @ [0.0, 0.0095, 0.005], f[0] + f[1] @ [0.0, 0.0095, 0.05]) for f in fingers]
         d = pad_clearance(pads, bones, p, R)
         tr['clearance_cm'] = round(100 * d, 1) if tr['clearance_cm'] is None else min(tr['clearance_cm'], round(100 * d, 1))
+        if self.state == 'GIVE':   # 22/12: clearance_cm goes on while the person opens the hand; this one stops before the let-go
+            tr['clear_take_cm'] = min(tr.get('clear_take_cm', 99.0), round(100 * d, 1))
 
     def on_reflex(self, msg):
         """The FR3 firmware's joint_velocity_violation (mujoco_world, GRASP_SIM_FR3_LIMITS=1): the real robot stops, the hand-over fails."""
@@ -993,7 +1003,12 @@ class GraspSim(Node):
         name = o.pop('object')
         scene.OFFER[name] = o
 
+    def pinched(self):
+        return CONTACT_HELD and float(getattr(self, 'pinch_n', 0.0)) >= PINCH_HELD_N
+
     def on_hand_force(self, msg):
+        if len(msg.data) > 4:
+            self.pinch_n = float(msg.data[4])
         tr = getattr(self, 'trial', None)
         # AWAY already has the next trial's scenario. Charge the measured
         # withdrawal to the preceding offer, even after an unsuccessful close.

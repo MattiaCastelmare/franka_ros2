@@ -327,6 +327,9 @@ class ParamsMixin:
         self.view_m = float(par('view_m'))                 # TCP over the palm while no D405 grasp
         self.grasp_view_back = float(par('grasp_view_back_m'))
         self.grasp_search_limit = float(par('grasp_search_limit_s', 0.0))
+        # 21/12/2026 (the FR3 without its hand, a dry run on the real robot): the descent stops this far before the grasp point, back
+        # along the approach; the hand closes there (scripts/fake_franka_hand.py). 0 = off
+        self.stop_short = float(par('grasp_stop_short_m'))
         self.pregrasp_m = float(par('pregrasp_m'))          # TCP back from the D405 grasp along its approach
         self.rise_m = float(par('approach_rise_m'))         # extra height while far from the goal (8/11: 0, the arc made the 'waves' of the user's notes; a direct path is the predictable one)
         self.look_tilt = np.radians(float(par('look_tilt_deg')))

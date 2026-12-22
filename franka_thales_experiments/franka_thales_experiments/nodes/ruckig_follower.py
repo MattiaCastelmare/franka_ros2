@@ -38,14 +38,14 @@ V_MAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])
 A_MAX = np.array([10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0])
 
 
-def ik_step(J, err, w, q, lo, hi):
+def ik_step(J, err, w, q, lo, hi, damping=1e-3):
     """One damped least-squares step, position first (w: task weights). A joint at its limit that would go further is taken out of
     the problem and the others are solved again: simply clipping it left a position error the others never took up."""
     Jw, ew = J * w[:, None], err * w
     free = np.ones(J.shape[1], bool)
     for _ in range(3):
         Ja = Jw * free
-        dq = Ja.T @ np.linalg.solve(Ja @ Ja.T + 1e-3 * np.eye(Ja.shape[0]), ew)
+        dq = Ja.T @ np.linalg.solve(Ja @ Ja.T + damping * np.eye(Ja.shape[0]), ew)
         stuck = free & (((q >= hi - 1e-6) & (dq > 0.0)) | ((q <= lo + 1e-6) & (dq < 0.0)))
         if not stuck.any():
             break
@@ -134,6 +134,7 @@ class RuckigFollower(Node):
         self.ns_wrist = float(par('null_wrist_gain', 0.0))
         self.ns_person, self.ns_person_m = float(par('null_person_gain', 0.0)), float(par('null_person_m', 0.25))
         self.ns_iters = int(par('null_iterations', 1))
+        self.ik_restore = int(par('ik_position_restore'))   # 21/12: see restore_position (0 = off)
         self.env_margin = float(par('firmware_envelope_margin', 0.0))
         self._skel = None
         if self.ns_person > 0.0:
@@ -334,10 +335,25 @@ class RuckigFollower(Node):
                 F, J = self.fk_jac(q)
                 Jp = J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), np.eye(6))
                 q = np.clip(q + (np.eye(N) - Jp @ J) @ self.null_gradient(q, q0), self.lo, self.hi)
+        if getattr(self, 'ik_restore', 0) > 0:
+            q = self.restore_position(T, q)
         # Compare the previous goal with the actual candidate, including the
         # last IK iteration and any null-space or joint-limit correction.
         final, _ = self.fk_jac(q, jac=False)
         return q, float(np.linalg.norm(T[:3, 3] - final[:3, 3]))
+
+    def restore_position(self, T, q):
+        """21/12/2026: the point last, the tilt gives way. Position and tilt are traded in one weighted step and the null-space step comes
+        after it: with a near-vertical tool 60-70 cm out the solution stayed 11 mm from the point (p90 21), 22 mm at 70-76 cm, below the
+        2 cm of a 'miss'; the descents ended 1-2 cm aside, a finger on the edge of the 6 cm objects. Here steps of the position alone
+        (minimum joint change, joints at a limit taken out) after everything else."""
+        for _ in range(self.ik_restore):
+            F, J = self.fk_jac(q)
+            e = T[:3, 3] - F[:3, 3]
+            if float(np.linalg.norm(e)) < 5e-4:
+                break
+            q = ik_step(J[:3], e, np.ones(3), q, self.lo, self.hi, 1e-5)
+        return q
 
     def null_gradient(self, q, q0):
         g = self.k_null * (self.q_rest - q)

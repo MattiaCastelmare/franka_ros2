@@ -39,6 +39,8 @@ class FrankaHandMixin:
         # finger that touches (from the moment of the force) goes off the object's edge; still touching after hand_soft_hold_s:
         # up and again. 0 = off
         self.soft_n, self.soft_v = float(par('hand_soft_n')), float(par('hand_soft_v_m_s'))
+        self.grip_yield_v = float(par('grip_yield_v_m_s'))   # 22/12: see grasp_commit.grip_yield; 0 = off
+        self.grip_yield_n, self.grip_yield_max = float(par('grip_yield_n')), float(par('grip_yield_max_m'))
         self.soft_first = bool(par('hand_soft_first'))   # 21/12: the touch abort waits while the soft slide runs (see grasp_cycle)
         self.early_yaw_turns = int(par('grasp_early_yaw_turns'))   # 21/12: see targets.early_yaw
         # 13/12: grasp_d455_track: in the blind end of the descent the target follows the object as the D455 sees it (grasp_cycle)

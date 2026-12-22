@@ -165,3 +165,20 @@ def d405_pad(raw, now, R, ref, win_s=0.4, agree_rad=np.radians(20.0), max_m=0.06
         q25, q75 = np.percentile(P[ok, 2], [25, 75])
         return np.median(P[ok], axis=0) if q75 - q25 <= max_dz else None
     return np.median(P[ok, :2], axis=0)
+
+
+def grip_yield(off, F, R, to_palm, v, n0, max_m, dt):
+    """The closing gripper's sideways offset after dt: along the closing axis (R's y), the way the external force F on the gripper pushes,
+    faster with the force (v at 10 N over n0), nothing under n0 (both fingers on the object: their forces cancel). At most max_m, half of
+    it towards the giver's palm (to_palm: from the grasp point)."""
+    off = np.asarray(off, float)
+    if F is None:
+        return off
+    y = R[:, 1]
+    f = float(np.asarray(F, float) @ y)
+    if abs(f) <= n0:
+        return off
+    s = float(off @ y) + np.sign(f) * v * min(1.0, (abs(f) - n0) / 10.0) * dt
+    side = 0.0 if to_palm is None else float(np.asarray(to_palm, float) @ y)
+    lo, hi = (-max_m, 0.5 * max_m) if side > 0.0 else (-0.5 * max_m, max_m) if side < 0.0 else (-max_m, max_m)
+    return float(np.clip(s, lo, hi)) * y
