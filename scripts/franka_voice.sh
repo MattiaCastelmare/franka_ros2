@@ -3,11 +3,15 @@
 # --check checks local dependencies only. --stop stops the lab stack.
 # "Franka, follow" / "Franka, grasp" / "Franka, give it to me" / "Franka, stop"
 # FAKE=1 uses mock joints. The full gripper simulation is tools/fr3_twin/gemello.sh.
+# NOGRIPPER=1 (21/12/2026, the FR3 without its Franka Hand and D405): no gripper and no D405; a fake hand (scripts/fake_franka_hand.py),
+# grasps on the D455 object (scripts/d455_grasp_finto.py), the descent stopped STOP_SHORT_M (default 0.10 m) before the grasp point and
+# the hand, D405 and support drawn on the robot in RViz (scripts/fr3_virtual_tool.launch.py; VIEWER=0: no RViz). Desk: end effector
+# 'none' (no hand mass). Checklist: report_handover/11_prove_in_laboratorio/checklist_FR3_senza_pinza_2026-12-22.md
 # The grasp profile exports POSE_ARGS, BRAIN_ARGS and HANDOVER_OBJ_CONF.
 C=${FR3_CONTAINER:-franka_ros2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 R="source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash"
-PAT='[r]os2 launch franka_thales_experiments|lib/franka_thales_experiment[s]/|franka_thales_experiments/scripts/[g]rasp_pose|[r]os2 bag record -o /ros2_ws/src/experiment_logs|ros2_control_nod[e]|[q]ddot_to_torque'
+PAT='[r]os2 launch franka_thales_experiments|lib/franka_thales_experiment[s]/|franka_thales_experiments/scripts/[g]rasp_pose|scripts/fake_franka_han[d]|scripts/d455_grasp_fint[o]|virtual_too[l]|[r]os2 bag record -o /ros2_ws/src/experiment_logs|ros2_control_nod[e]|[q]ddot_to_torque'
 stop_all() { docker exec $C bash -c "pkill -INT -f '$PAT'; sleep 3; pkill -9 -f '$PAT'; true" > /dev/null 2>&1
              [ -f "$HERE/../.voice_out/../.voice_player.pid" ] && kill "$(cat "$HERE/../.voice_out/../.voice_player.pid")" 2>/dev/null; }
 if [ "$1" = --stop ]; then stop_all; echo "stopped"; exit 0; fi
@@ -29,6 +33,14 @@ docker exec -e HANDOVER_MODELS_ROOT="$MODELS" -e FRANKA_VOICE_ENV="$VOICE" -e PO
 echo "Lab defaults: no CBF, descent contact stop and pinch threshold disabled. Hardware validation required."
 if [ "$1" = --check ]; then exit 0; fi
 case "${FAKE:-0}" in 0|1) ;; *) echo "FAKE must be 0 or 1" >&2; exit 2 ;; esac
+case "${NOGRIPPER:-0}" in 0|1) ;; *) echo "NOGRIPPER must be 0 or 1" >&2; exit 2 ;; esac
+NG=${NOGRIPPER:-0}
+if [ "$NG" = 1 ]; then
+  STOP_SHORT_M=${STOP_SHORT_M:-0.10}
+  awk -v s="$STOP_SHORT_M" 'BEGIN { exit !(s >= 0.05) }' || { echo "STOP_SHORT_M must be >= 0.05 m without the hand" >&2; exit 2; }
+  EXEC_ARGS="$EXEC_ARGS -p hand_joint_states_topic:=/handover/fake_hand/joint_states -p grasp_stop_short_m:=$STOP_SHORT_M"
+  echo "NOGRIPPER: no Franka Hand, no D405; fake hand, grasps on the D455 object, descent stopped $STOP_SHORT_M m before the grasp"
+fi
 if docker exec "$C" pgrep -f '[g]rasp_sim/mujoco_world.py' >/dev/null; then
   echo "The FR3 twin is running. Lab startup cancelled." >&2
   exit 1
@@ -40,13 +52,13 @@ echo "0/6 stopping what is left of a previous run ..."
 stop_all
 echo "1/6 perception (cameras, tracker, object in hand, grasp pose, obstacle distance) ..."
 CAM_ARGS="d455_profile:=${D455_PROFILE:-848x480x60} d405_res:=640x480 d405_fps:=30 ${D455_SERIAL:+camera_serial:=$D455_SERIAL} ${D405_SERIAL:+d405_serial:=$D405_SERIAL}"
-docker exec -d -e HANDOVER_MODELS_ROOT="$MODELS" -e HANDOVER_OBJ_CONF="${HANDOVER_OBJ_CONF:-0.3}" -e POSE_ARGS="$POSE_ARGS" $C bash -c "$R && setsid ros2 launch franka_thales_experiments handover.launch.py stack:=perception start_grasp:=true start_grasp_pose:=true grasp_method:=rl gesture_hand_model:=$([ -n "$GESTURES" ] && echo true || echo false) $CAM_ARGS > $LOG/perception.log 2>&1"
+docker exec -d -e HANDOVER_MODELS_ROOT="$MODELS" -e HANDOVER_OBJ_CONF="${HANDOVER_OBJ_CONF:-0.3}" -e POSE_ARGS="$POSE_ARGS" $C bash -c "$R && setsid ros2 launch franka_thales_experiments handover.launch.py stack:=perception start_grasp:=true start_grasp_pose:=$([ "$NG" = 1 ] && echo false || echo true) $([ "$NG" = 1 ] && echo "d405:=false gripper_camera:=false") grasp_method:=rl gesture_hand_model:=$([ -n "$GESTURES" ] && echo true || echo false) $CAM_ARGS > $LOG/perception.log 2>&1"
 if [ "${RECORD:-1}" != 0 ]; then
   TOPICS="/handover/observer /handover/end_effector_state /cbf/per_link_distances /handover/grasp_result /NS_1/joint_states /NS_1/franka/joint_states /NS_1/franka_gripper/joint_states
   /ruckig_follower/joint_states /NS_1/qddot_nom /NS_1/torque_cmd /handover/tcp_target /handover/tcp_target_twist /handover/grasp_phase /handover/follow_debug
   /handover/command /handover/hand_tracking_raw /handover/hand_state /handover/hand_tracking_filtered /handover/hand_object /handover/d455_object
   /handover/d455_hold /handover/d405_hold /handover/d405_object /handover/d405_hand /handover/grasp_pose /handover/gesture /handover/distance
-  /handover/world_state /handover/gripper_state /voice/transcription /voice/say /voice/recording /handover/gesture_mode
+  /handover/world_state /handover/gripper_state /handover/fake_hand/joint_states /voice/transcription /voice/say /voice/recording /handover/gesture_mode
   /camera/camera/color/camera_info /d405/d405/color/camera_info /tf /tf_static"
   # REC_IMAGES=1: also the raw D455 images, for scripts/calib_from_bags.sh
   [ "${REC_IMAGES:-0}" = 1 ] && TOPICS="$TOPICS /camera/camera/color/image_raw /camera/camera/aligned_depth_to_color/image_raw"
@@ -83,10 +95,13 @@ fi
 RW=true; [ "${WAKE:-1}" = 0 ] && RW=false
 docker exec -d -e FRANKA_VOICE_ENV="$VOICE" $C bash -c "$R && setsid ros2 launch franka_thales_experiments voice.launch.py mic:=true mic_device:=$MIC asr:=${ASR:-whisper} min_dbfs:=${MIC_MIN_DBFS:--48} speak:=true $OUT require_wake:=$RW poses:=false gestures:=$G $VOICE_ARGS > $LOG/voice.log 2>&1"
 echo "2/6 driver: fr3_robot.launch.py (rt_torque_controller 1 kHz on /NS_1/qddot_nom, qddot_to_torque; no CBF) ..."
-docker exec -d $C bash -c "$R && setsid ros2 launch franka_thales_experiments fr3_robot.launch.py ${ROBOT_IP:+robot_ip:=$ROBOT_IP} $([ "${FAKE:-0}" = 1 ] && echo use_fake_hardware:=true) > $LOG/driver.log 2>&1"
+docker exec -d $C bash -c "$R && setsid ros2 launch franka_thales_experiments fr3_robot.launch.py ${ROBOT_IP:+robot_ip:=$ROBOT_IP} $([ "${FAKE:-0}" = 1 ] && echo use_fake_hardware:=true) $([ "$NG" = 1 ] && echo load_gripper:=false) > $LOG/driver.log 2>&1"
+if [ "$NG" = 1 ]; then
+  docker exec -d -e DISPLAY="${DISPLAY:-:0}" $C bash -c "$R && setsid ros2 launch /ros2_ws/src/scripts/fr3_virtual_tool.launch.py rviz:=$([ "${VIEWER:-1}" = 1 ] && echo true || echo false) > $LOG/virtual_tool.log 2>&1"
+fi
 driver_ready() {
   docker exec "$C" grep -qaE 'Configured and activated .*rt_torque_controller' "$LOG/driver.log" || return 1
-  [ "${FAKE:-0}" = 1 ] || docker exec "$C" grep -qaE 'Configured and activated .*gripper_controller' "$LOG/driver.log"
+  [ "${FAKE:-0}" = 1 ] || [ "$NG" = 1 ] || docker exec "$C" grep -qaE 'Configured and activated .*gripper_controller' "$LOG/driver.log"
 }
 for i in $(seq 1 80); do sleep 0.5; driver_ready && break; done
 driver_ready || { echo "FR3 arm or gripper controller inactive: experiment_logs/$RUN/driver.log"; stop_all; exit 1; }
@@ -119,7 +134,8 @@ if [ "$VOK" = 0 ] && [ "${FORCE:-0}" != 1 ]; then
   echo "NOT STARTED: the voice is not working (FORCE=1 to run anyway). Stopping everything ..."; stop_all; exit 1
 fi
 for i in $(seq 1 60); do sleep 0.5; docker exec $C bash -c "grep -qa 'handover_manager ready' $LOG/follow.log 2>/dev/null" && break; done
-for check in 'follow:handover_manager ready' 'follow:ruckig_follower ready' 'perception:grasp backend: RL policy' 'perception:object detector:' 'perception:Human hand tracker:' 'perception:RealTimeDistance ready'; do
+GB='perception:grasp backend: RL policy'; [ "$NG" = 1 ] && GB='virtual_tool:fake Franka Hand ready'
+for check in 'follow:handover_manager ready' 'follow:ruckig_follower ready' "$GB" 'perception:object detector:' 'perception:Human hand tracker:' 'perception:RealTimeDistance ready'; do
   if ! docker exec "$C" grep -qa "${check#*:}" "$LOG/${check%%:*}.log"; then
     echo "Missing ${check#*:}. Check experiment_logs/$RUN/${check%%:*}.log"
     stop_all

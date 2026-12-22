@@ -58,7 +58,8 @@ def generate_launch_description():
         SetEnvironmentVariable('OPENBLAS_NUM_THREADS', '1'),
         # lockstep: every Python process patched by lockstep_site/sitecustomize.py; LOCKSTEP_PROCS = the participant processes
         SetEnvironmentVariable('PYTHONPATH', os.path.join(HERE, 'lockstep_site') + ':' + os.environ.get('PYTHONPATH', '')),
-        SetEnvironmentVariable('LOCKSTEP_PROCS', os.environ.get('LOCKSTEP_PROCS', '5')),
+        SetEnvironmentVariable('LOCKSTEP_PROCS', str(int(os.environ.get('LOCKSTEP_PROCS', '5'))
+                                                       + (os.environ.get('GRASP_SIM_FAKE_HAND') == '1'))),   # 21/12: + the fake hand
         SetEnvironmentVariable('CUBLAS_WORKSPACE_CONFIG', ':4096:8'), SetEnvironmentVariable('PYTHONHASHSEED', '0'),
         # world
         ExecuteProcess(cmd=['python3', os.path.join(HERE, 'mujoco_world.py'), '--ros-args', '-p', 'use_sim_time:=true',
@@ -72,8 +73,17 @@ def generate_launch_description():
         Node(package='franka_thales_experiments', executable='hand_tracker', output='screen',   # no name=: it would rename the distance stage (a 2nd node) too
              arguments=['--raw-input', '/handover/hand_tracking_raw'], parameters=[hand_yaml, sim_time]),
         # the grasp pose
-        ExecuteProcess(cmd=['python3', THALES + 'grasp_pose_rl.py', 'pose', '--ros-args', '-p', 'use_sim_time:=true',
-                            *os.environ.get('POSE_ARGS', '').split()], output='screen'),
+        *([ExecuteProcess(cmd=['python3', THALES + 'grasp_pose_rl.py', 'pose', '--ros-args', '-p', 'use_sim_time:=true',
+                               *os.environ.get('POSE_ARGS', '').split()], output='screen')]
+          if os.environ.get('GRASP_SIM_NO_D405') != '1' else
+          # 21/12: GRASP_SIM_NO_D405=1, the FR3 without its D405 (the lab of 22/12): grasps on the D455 object, the D405 says nothing
+          [ExecuteProcess(cmd=['python3', THALES + 'd455_grasp_finto.py', '--ros-args', '-p', 'use_sim_time:=true'], output='screen')]),
+        # 21/12: GRASP_SIM_FAKE_HAND=1, the brain's gripper is scripts/fake_franka_hand.py (the twin's hand stays open; with
+        # BRAIN_ARGS -p hand_service:=/fake_hand/set_gripper -p hand_joint_states_topic:=/handover/fake_hand/joint_states)
+        *([ExecuteProcess(cmd=['python3', THALES + 'fake_franka_hand.py', '--ros-args', '-p', 'use_sim_time:=true',
+                               '-p', 'service:=/fake_hand/set_gripper', '-p', 'joint_topic:=/handover/fake_hand/joint_states',
+                               '-p', 'empty_on_home:=true'],
+                          output='screen')] if os.environ.get('GRASP_SIM_FAKE_HAND') == '1' else []),
         # brain and planner
         Node(package='franka_thales_experiments', executable='handover_manager', output='screen',
              parameters=[{**sim_time, 'enabled': True, 'grasp_enabled': True}], arguments=ros_args('BRAIN_ARGS')),

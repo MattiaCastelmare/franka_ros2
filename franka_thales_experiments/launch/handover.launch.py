@@ -104,7 +104,8 @@ def _launch_setup(context):
         if arg('d455_color_config').strip():   # 1/12: the colour image levels (config/d455_color.yaml), no recalibration
             x455['config_file'] = arg('d455_color_config').strip()
         actions.append(_realsense(arg('camera_serial'), x455 or None))
-        actions.append(_realsense(arg('d405_serial'), {
+        if as_bool(arg('d405')):   # 21/12: d405:=false = no wrist camera (the FR3 without its hand, scripts/franka_voice.sh NOGRIPPER=1)
+          actions.append(_realsense(arg('d405_serial'), {
             'camera_namespace': 'd405', 'camera_name': 'd405', 'enable_infra1': 'false', 'enable_infra2': 'false',
             # 27/11: no hardware reset at start (it left the D405 busy, get_xu): the camera watchdog restarts / resets it if needed
             'initial_reset': 'false',
@@ -187,6 +188,7 @@ def generate_launch_description():
         DeclareLaunchArgument('d455_color_config', default_value=os.path.join(get_package_share_directory('franka_thales_experiments'), 'config', 'd455_color.yaml'),
                               description="D455 colour options (brightness), '' = the driver's defaults"),
         DeclareLaunchArgument('camera_serial', default_value='_318122301442', description='D455 (main camera)'),
+        DeclareLaunchArgument('d405', default_value='true', description='21/12: start the D405 driver (false: no wrist camera)'),
         DeclareLaunchArgument('d405_serial', default_value='_126122270765', description='D405 (wrist camera)'),
         DeclareLaunchArgument('d405_exposure', default_value='5000', description='D405 manual exposure [us], 0 = auto'),
         DeclareLaunchArgument('d455_profile', default_value='', description="D455 colour + depth profile, e.g. 848x480x60; '' = driver default (1280x720x30)"),

@@ -1,0 +1,86 @@
+<?xml version="1.0"?>
+<!-- 21/12/2026: the FR3 without its Franka Hand (left in Germany) and without the D405. This model is published by its own
+     robot_state_publisher (scripts/franka_voice.sh NOGRIPPER=1) from fr3_link8, which the arm's robot_state_publisher gives: the hand,
+     its fingers (fr3_finger_joint1/2 from scripts/fake_franka_hand.py), the TCP, the D405 and its support are drawn on the real robot
+     and move with it. The hand links keep the real names (fr3_hand, fr3_leftfinger, fr3_rightfinger, fr3_hand_tcp), so the nodes
+     that read them from TF (obstacle_distance) see the hand as if it were there. Never with the real hand (load_gripper:=true): the
+     same frames twice. Hand geometry: urdf/fr3.urdf. D405: config/d405_extrinsics.yaml (fr3_link8 -> d405_color_optical_frame);
+     its links have their own names (d405_virtual_*), the optical frame stays the calibration's. The support is a sketch (a block
+     between the hand's broad face and the camera), not the real part. -->
+<robot name="fr3_virtual_tool">
+  <material name="hand_white"><color rgba="0.92 0.92 0.92 1.0"/></material>
+  <material name="camera_grey"><color rgba="0.25 0.25 0.28 1.0"/></material>
+  <material name="support_orange"><color rgba="0.95 0.55 0.15 1.0"/></material>
+
+  <link name="fr3_link8"/>
+
+  <joint name="fr3_hand_joint" type="fixed">
+    <parent link="fr3_link8"/>
+    <child link="fr3_hand"/>
+    <origin rpy="0 0 -0.7853981633974483" xyz="0 0 0"/>
+  </joint>
+  <link name="fr3_hand">
+    <visual>
+      <geometry><mesh filename="package://franka_description/meshes/robot_ee/franka_hand_white/visual/hand.dae"/></geometry>
+    </visual>
+  </link>
+  <joint name="fr3_hand_tcp_joint" type="fixed">
+    <origin rpy="0 0 0" xyz="0 0 0.1034"/>
+    <parent link="fr3_hand"/>
+    <child link="fr3_hand_tcp"/>
+  </joint>
+  <link name="fr3_hand_tcp"/>
+
+  <joint name="fr3_finger_joint1" type="prismatic">
+    <parent link="fr3_hand"/>
+    <child link="fr3_leftfinger"/>
+    <origin rpy="0 0 0" xyz="0 0 0.0584"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="100" lower="0.0" upper="0.04" velocity="0.2"/>
+  </joint>
+  <link name="fr3_leftfinger">
+    <visual>
+      <geometry><mesh filename="package://franka_description/meshes/robot_ee/franka_hand_white/visual/finger.dae"/></geometry>
+    </visual>
+  </link>
+  <joint name="fr3_finger_joint2" type="prismatic">
+    <parent link="fr3_hand"/>
+    <child link="fr3_rightfinger"/>
+    <origin rpy="0 0 3.141592653589793" xyz="0 0 0.0584"/>
+    <axis xyz="0 1 0"/>
+    <limit effort="100" lower="0.0" upper="0.04" velocity="0.2"/>
+    <mimic joint="fr3_finger_joint1"/>
+  </joint>
+  <link name="fr3_rightfinger">
+    <visual>
+      <geometry><mesh filename="package://franka_description/meshes/robot_ee/franka_hand_white/visual/finger.dae"/></geometry>
+    </visual>
+  </link>
+
+  <!-- D405 (config/d405_extrinsics.yaml): the mesh's front plate at the optical frame, its body behind it (mesh z = viewing axis) -->
+  <joint name="d405_virtual_joint" type="fixed">
+    <parent link="fr3_link8"/>
+    <child link="d405_virtual_body"/>
+    <origin xyz="0.034203 -0.049547 0.061205" rpy="-0.0015959 -0.0064109 0.7588092"/>
+  </joint>
+  <link name="d405_virtual_body">
+    <visual>
+      <geometry><mesh filename="package://realsense2_description/meshes/d405.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="camera_grey"/>
+    </visual>
+  </link>
+
+  <!-- support: a block from the hand's broad face (3.5 cm from the flange axis) to the back of the camera (4.9 cm), on the camera's
+       side of the axis, as high as the camera body -->
+  <joint name="d405_virtual_support_joint" type="fixed">
+    <parent link="fr3_link8"/>
+    <child link="d405_virtual_support"/>
+    <origin xyz="0.0239 -0.0346 0.0497" rpy="0 0 -0.9666"/>
+  </joint>
+  <link name="d405_virtual_support">
+    <visual>
+      <geometry><box size="0.016 0.034 0.030"/></geometry>
+      <material name="support_orange"/>
+    </visual>
+  </link>
+</robot>
