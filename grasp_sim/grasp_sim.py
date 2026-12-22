@@ -57,6 +57,9 @@ HOLD_IF_EMPTY_M = 0.004   # finger joints' sum [m] (the opening): under it = clo
 RELEASE_ON_CLOSE_S = float(os.environ.get('GRASP_SIM_RELEASE_ON_CLOSE_S', '0.5'))   # 10/12: the person lets go this long into the closing (0 = at the lift)
 DROP_M, DROP_S = 0.06, 0.5  # let-go from an open palm: down 6 cm along -palm normal in 0.5 s, then away
 GIVE_TIMEOUT_S = float(os.environ.get('GRASP_SIM_GIVE_TIMEOUT_S', '25.0'))   # 10/12 evening (faster runs): 15 is enough, the grasp must come within 10 s
+# 22/12: GRASP_SIM_CMD_STILL=0.7,0.6,...: 'grasp' said this long after the hand is still at the offer, in turn (the lab: 10 of 11 commands with the hand
+# still for 0.6 s or more, measured on the runs of 22/12), instead of when the hand sets off
+CMD_STILL = [float(x) for x in os.environ.get('GRASP_SIM_CMD_STILL', '').split(',') if x]
 CMD_REPEAT_S = 0.5      # 10/12: GRASP_SIM_CMD_EACH_OFFER, the operator repeats "grasp" while the robot waits at HOME (3 s: the person had already withdrawn)
 REOFFER_S, BACK_M, BACK_S = 1.5, 0.25, 1.0
 STUCK_S = 40.0  # executor not back in HOME this long after a trial: the run ends (arm blocked)
@@ -353,6 +356,7 @@ class GraspSim(Node):
             self.trial.pop('width_mm', None)
             self.trial.pop('lift_s', None)
             self.trial['close_s'] = round(t - self.trial['give_t'], 2) if self.trial.get('give_t') else None
+            self.trial['close_cmd_s'] = round(t - self.trial['cmd_t'], 2) if self.trial.get('cmd_t') else None
             tcp, obj = self.pose('fr3_hand_tcp'), self.pose('grasp_sim_object')
             if tcp is not None and obj is not None:
                 self.trial['tcp_object_cm'] = round(100 * float(np.linalg.norm(tcp[0] - obj[0])), 1)
@@ -777,6 +781,14 @@ class GraspSim(Node):
                 # through links 6/7 (contacts of 6-16 kN), the wrist thrown, the reflex. A real person does not. GRASP_SIM_OFFER_AT_TAKE=1:
                 # the new offer goes to the world only when the hand takes the object (state TAKE: the executor is back HOME)
                 self._pending_offer = msg_
+        if name in getattr(scene, 'LAB_OFFERS', {}):   # 22/12: the user's own offer of this object, as in the lab
+            lo = scene.LAB_OFFERS[name]
+            lo = dict(lo[sum(1 for r_ in self.results if r_.get('object') == name) % len(lo)])
+            bag_pose = (lo.pop('give'), lo.pop('Rh'))
+            offer = lo
+            scene.OFFER[name] = {k: v for k, v in lo.items() if k != 'label'}
+            o = dict(o, palm=lo['palm'])
+            self._pending_offer = String(data=json.dumps(dict(offer, object=name)))
         # the hand as the person offers it (scene.hand_rotation_person), the hand of the offer when one is given
         R = scene.hand_rotation_person(o['palm'], palm, (offer or {}).get('side', 'r'), yaw, tilt)
         if bag_pose is not None:
@@ -823,6 +835,8 @@ class GraspSim(Node):
                 # grasp node up
                 self.get_logger().info('pipeline ready, no warm-up (standing person)')
                 self.new_trial()
+                if CMD_STILL and self.cmd_pub is not None:
+                    self.cmd_pub.publish(String(data='home'))   # the brain starts enabled: it waits for the first 'grasp' too
                 self.hand, self.counted = (self.trial['far'], self.trial['R']), self.trial['object']
                 self.set_state('AWAY')
             elif time.monotonic() - self.wait_logged > 10.0:
@@ -848,7 +862,8 @@ class GraspSim(Node):
             if getattr(self, '_pending_offer', None) is not None:   # GRASP_SIM_OFFER_AT_TAKE: now the person switches hands
                 self.offer_pub.publish(self._pending_offer)
                 self._pending_offer = None
-                self._say_grasp()
+                if not CMD_STILL:
+                    self._say_grasp()
             self.set_state('TAKE')
         elif self.state == 'TAKE' and elapsed >= TAKE_S:
             self.move(np.array(tr['give']), COME_S)
@@ -865,7 +880,11 @@ class GraspSim(Node):
             # is armed). The person's 'grasp' at the offer came 1-3 s BEFORE the re-arm of the previous grasp and was lost: half the
             # offers ended "no grasp in 25 s" (vis10, 9/12 val9b). With the robot at HOME in front of the offer, the person says it
             # again every CMD_REPEAT_S, as the operator does
-            if self.cmd_pub is not None and self.phase == 'HOME' and t - getattr(self, '_last_cmd_t', -1e9) >= CMD_REPEAT_S:
+            if CMD_STILL and tr.get('cmd_t') is None and self.state_t + CMD_STILL[tr['key'] % len(CMD_STILL)] <= t:
+                tr['cmd_t'] = round(t, 3)
+                self._say_grasp()
+            if (self.cmd_pub is not None and self.phase == 'HOME' and t - getattr(self, '_last_cmd_t', -1e9) >= CMD_REPEAT_S
+                    and (not CMD_STILL or tr.get('cmd_t') is not None)):
                 self._say_grasp()
             # 11/12 (the bottle offered 98 cm from the base, 'too far', offered again at the same place 3 times): after the robot's 'no'
             # (SHAKE: out of reach) the person comes 15 cm nearer the robot, once, as one does

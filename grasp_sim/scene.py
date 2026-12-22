@@ -26,7 +26,7 @@ FINGERS = ('fr3_finger_joint1', 'fr3_finger_joint2')
 FINGER_OPEN_M, GRASP_FORCE_N, GRIPPER_SPEED_M_S = 0.04, 40.0, 0.1  # gripper_controller.yaml: grasp_force 40 N
 
 TABLE = {'pos': (0.5, 0.0, -0.02), 'half': (1.0, 0.45, 0.02)}  # top at z = 0, the robot at its end
-FLOOR_Z = -0.75
+FLOOR_Z = float(__import__('os').environ.get('GRASP_SIM_FLOOR_Z', '-0.75'))   # 22/12: -0.95 the lab (the user's shoulders at 0.54 over the robot's base)
 PERSON_XY = (0.55, -0.85)  # where the user stands (palm in the 50 contours: x 0.26-0.71, y -0.53 - 0.0)
 
 
@@ -393,6 +393,22 @@ D_FIST = {'d_bar': 0.045, 'd_flask': 0.045}
 U_ON_PALM.update(D_ON_PALM), U_PINCH.update(D_PINCH), U_FIST.update(D_FIST)
 DEV = tuple(D_ON_PALM) + tuple(D_PINCH) + tuple(D_FIST)
 FLAT_ON_PALM = FLAT_ON_PALM + ('d_card', 'd_case')
+# 22/12: the user's own objects and offers of the lab (lab_objects.py, human/lab_offers.py), only when asked for
+LAB_OFFERS = {}
+if os.environ.get('GRASP_SIM_LAB_OFFERS'):
+    import json as _json_lab
+    import sys as _sys_lab
+    _sys_lab.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import lab_objects as _lab
+    LAB_OFFERS = _json_lab.load(open(os.environ['GRASP_SIM_LAB_OFFERS']))
+    OBJECTS.update(_lab.objects())
+    for _n, _o in _lab.objects().items():
+        if _o['posture'] == 'cup':
+            U_ON_PALM[_n] = (_o['dimensions'][2] / 2, False)
+        elif _o['posture'] == 'pinch':
+            U_PINCH[_n] = _o['dimensions'][2] / 2 - 0.010
+        else:
+            U_FIST[_n] = 0.045
 
 
 def hand_posture(name):

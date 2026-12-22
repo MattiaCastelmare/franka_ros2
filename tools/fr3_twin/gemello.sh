@@ -5,6 +5,7 @@
 # Results: risultati/LABEL.{log,json,jsonl}, joints_LABEL.npz, video/LABEL.mp4; analysis: tools/fr3_twin/analisi/
 # One twin at a time on a 13 GB PC (two twins + desktop work fill the RAM); two in parallel need different ROS domains.
 cd "$(dirname "$0")"
+[ -f ../../scripts/pc_local.sh ] && . ../../scripts/pc_local.sh   # this PC's container (not in git)
 LABEL=${1:?usage: gemello.sh LABEL [SEED] [ROS_DOMAIN] [CPUS]}
 export DOMINIO=${3:-89} FR3_CPUS=${4:-0-15}
 export VIEWER=false GIUNTI=${GIUNTI:-1} TIMEOUT_S=${TIMEOUT_S:-3000} DISPLAY=$DISPLAY \

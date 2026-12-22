@@ -277,12 +277,13 @@ def build_model():
     yaw = np.arctan2(u[1], u[0])
     qz = scene.matrix_quat(np.array([[np.cos(yaw), -np.sin(yaw), 0.0], [np.sin(yaw), np.cos(yaw), 0.0], [0.0, 0.0, 1.0]]))
     plate_r = r - 0.021 - 0.004
-    link7.add_geom(name='d405_mount_plate', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.004, 0.022, (z_cam - z_top) / 2 + 0.004],
-                   pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + plate_r * u + np.array([0.0, 0.0, (z_top + z_cam) / 2]),
-                   quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
-    link7.add_geom(name='d405_mount_shelf', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.016, 0.022, 0.003],
-                   pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + (plate_r + 0.012) * u + np.array([0.0, 0.0, z_cam]),
-                   quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
+    if z_cam > z_top:   # 22/12: not for a camera taped to the flange itself (FR3_D405_EXTRINSICS of the lab of 22/12): no mount
+        link7.add_geom(name='d405_mount_plate', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.004, 0.022, (z_cam - z_top) / 2 + 0.004],
+                       pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + plate_r * u + np.array([0.0, 0.0, (z_top + z_cam) / 2]),
+                       quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
+        link7.add_geom(name='d405_mount_shelf', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.016, 0.022, 0.003],
+                       pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + (plate_r + 0.012) * u + np.array([0.0, 0.0, z_cam]),
+                       quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
 
     names = {b.name for b in spec.bodies}
     for b2 in ('fr3_link6', 'fr3_link8', 'fr3_hand', 'fr3_leftfinger', 'fr3_rightfinger'):
@@ -477,7 +478,8 @@ class World(Node):
         self.hand_force_pub = self.create_publisher(Float64MultiArray, '/grasp_sim/hand_force', 10)
         self.hand_actual_pub = self.create_publisher(Float64MultiArray, '/grasp_sim/hand_actual', 10)
 
-        data.qpos[self.arm_q] = scene.Q_HOME
+        # 22/12: GRASP_SIM_Q0=j1,...,j7: the arm starts where the real one was (a lab run replayed)
+        data.qpos[self.arm_q] = [float(x) for x in os.environ['GRASP_SIM_Q0'].split(',')] if os.environ.get('GRASP_SIM_Q0') else scene.Q_HOME
         data.qpos[self.finger_q] = scene.FINGER_OPEN_M
         mujoco.mj_forward(model, data)
         self.q0 = data.qpos[self.arm_q].copy()
@@ -495,6 +497,9 @@ class World(Node):
 
         self.create_subscription(Float64MultiArray, '/NS_1/qddot_nom', self.on_qddot, 10)
         self.create_subscription(PoseStamped, '/grasp_sim/hand_target', self.on_hand, 10)
+        # 22/12: a person of the lab copied (human/lab_track.py, gemello/gesto_registrato.py human:=): [x, y, facing x, y, side (0 l, 1 r)]
+        self.person_cmd = None
+        self.create_subscription(Float64MultiArray, '/grasp_sim/person', lambda m: setattr(self, 'person_cmd', list(m.data)), 10)
         self.create_subscription(String, '/grasp_sim/held', lambda m: setattr(self, 'held', m.data), 10)
         self.create_subscription(String, '/grasp_sim/offer', self.on_offer, 10)   # 2/12: this trial's way of offering (scene.OFFER)
         # 2/12, 14:30 (the user: "put a timestamp on top of the run, so that from a screenshot you see when it did that"): the viewer's
@@ -1110,7 +1115,7 @@ class World(Node):
             return self.out_of_body(palm, R)
         v = wr - sh
         n = float(fnorm(v))
-        lim = 0.82 * (TB.L['upper'] + TB.L['fore'])   # the elbow bent, the upper arm near the body (the user, 2/12)
+        lim = (0.98 if getattr(self, 'person_cmd', None) is not None else 0.82) * (TB.L['upper'] + TB.L['fore'])   # the elbow bent, the upper arm near the body (the user, 2/12)
         if n > lim:
             palm = palm - (n - lim) * v / n
         return self.out_of_body(palm, R)
@@ -1536,6 +1541,14 @@ class World(Node):
             self.tb_next = d.time + 1.0 / 30.0
             # standing still: the point is chosen when the hand comes in and kept for the whole offer (the old person followed the hand's x)
             given_now = scene.OFFER.get(self.held or self.last_object, {}) if (self.held or self.last_object) else {}
+            if getattr(self, 'person_cmd', None) is not None:
+                c_ = self.person_cmd
+                given_now, sd_c = {}, 'r' if c_[4] > 0.5 else 'l'
+                if getattr(self.tb, 'force_side', None) != sd_c:
+                    self.tb.force_side, self.tb.side = sd_c, None
+                self.tb.sagittal, self.tb.no_step, self.tb.max_lean_deg = False, True, 8.0   # the user's elbow may leave the body
+                self.tb_torso, self.tb_facing = np.array(c_[:2]), np.array(c_[2:4])
+                self.tb_settled = self.tb_torso
             if self.tb_torso is not None and given_now.get('side') in ('l', 'r') and getattr(self.tb, 'force_side', None) != given_now['side']:
                 # 2/12, 13:00: the offering hand of THIS offer (it was chosen only when the person was first placed: once the person
                 # walked between the offers instead, a left-hand offer was made with the right arm, across the body: the humerus at its
