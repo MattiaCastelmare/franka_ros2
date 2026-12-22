@@ -38,13 +38,16 @@ jobs:
           run: |
             cd /ros
             . /opt/ros/humble/setup.sh
-            colcon build --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCHECK_TIDY=ON
+            # BUILD_TESTS is libfranka's own option: its tests are not run here and
+            # since 0.20 they need the GTest::gmock target, missing in this image.
+            colcon build --cmake-args -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCHECK_TIDY=ON -DBUILD_TESTS=OFF
 
       - name: Test
         uses: addnab/docker-run-action@v3
         with:
           image: franka_ros2:humble
-          options: -v ${{github.workspace}}/:/ros/
+          # CI=true: the timing tests use the wider budget of a shared runner
+          options: -v ${{github.workspace}}/:/ros/ -e CI=true
           run: |
             cd /ros
             . /opt/ros/humble/setup.sh
