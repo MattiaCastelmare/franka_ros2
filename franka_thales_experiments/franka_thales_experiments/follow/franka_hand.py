@@ -55,6 +55,7 @@ class FrankaHandMixin:
         self.touch_in_lift = bool(par('hand_touch_in_lift'))
         self.block_close, self.block_side = float(par('hand_block_close_m')), float(par('hand_block_side_m'))   # 12/12
         self.lateral_tol = float(par('hand_lateral_tol_m'))
+        self.lateral_room = float(par('hand_lateral_room_m'))   # 23/12: grasp_cycle.lateral_error
         self.descend_refine = bool(par('grasp_descend_refine'))
         self.standoff_tol, self.standoff_deg = float(par('grasp_standoff_tol_m')), float(par('grasp_standoff_deg'))
         self.standoff_goal = bool(par('grasp_standoff_goal'))

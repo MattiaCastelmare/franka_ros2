@@ -34,7 +34,8 @@ def _still_approaching(d, tcp, now):
 def lift_dir(self, d):
     """22/12/2026 (twin, lab offers QA: 7 of 22 trials held the object but touched the hand, mostly the thumb against the closed
     gripper's body on the way up): the unit direction of the lift. lift_back_frac of it back along the approach (out the way the
-    gripper came in), lift_palm_frac away from the giver's palm in the horizontal plane, the rest straight up; never downwards
+    gripper came in), lift_palm_frac away from the giver's palm in the horizontal plane (only with the palm at least lift_palm_min_m
+    to the side), the rest straight up; never downwards
     (z at least lift_min_up). Both 0 = straight up, as before."""
     up = np.array([0.0, 0.0, 1.0])
     a, b = float(getattr(self, 'lift_back', 0.0)), float(getattr(self, 'lift_palm', 0.0))
@@ -47,6 +48,8 @@ def lift_dir(self, d):
         h[2] = 0.0
         n = float(np.linalg.norm(h))
         away = h / n if n > 1e-3 else away
+        if n < float(getattr(self, 'lift_palm_min', 0.0)):   # an object on the palm: nothing beside the gripper to get away from
+            b, away = 0.0, np.zeros(3)
     v = max(0.0, 1.0 - a - b) * up + a * (-np.asarray(d['axis'], float)) + b * away
     n = float(np.linalg.norm(v))
     if n < 1e-6:
@@ -76,6 +79,18 @@ def sure_enough(self, scores, now):
         return False
     self.get_logger().info(f'grasp: no better score in {self.descend_sure_s:.1f} s, going down anyway', throttle_duration_sec=2.0)
     return True
+
+
+def lateral_error(e, y, width, tol, most, opening=0.08):
+    """hand_lateral_room_m: the TCP's sideways error e without what the open fingers forgive along their closing axis y: beside an object of this
+    width each one keeps (opening - width) / 2, less 7 mm, at most `most` in all (23/12, twin, 88 lab offers: 7 descents on the cards and the
+    stand given up for 0.8-1.3 cm, with 3 cm of room a side; none of them ever completed). Nothing for a wide object, nor across the pads."""
+    if most <= tol or not width:
+        return e
+    y = np.asarray(y, float)
+    along = float(e @ y)
+    room = float(np.clip(0.5 * (opening - width) - 0.007, tol, most)) - tol
+    return e - np.sign(along) * min(abs(along), room) * y
 
 
 class GraspCycleMixin:
@@ -693,7 +708,8 @@ class GraspCycleMixin:
             if lat_tol > 0.0 and self.q is not None and d['h0'] - s_next < self.descend_wait_m:
                 tcp_l = self.fk(self.q)[:3, 3]
                 e_ = top - tcp_l
-                lat = float(np.linalg.norm(e_ - (e_ @ d['axis']) * d['axis']))
+                e_ = lateral_error(e_ - (e_ @ d['axis']) * d['axis'], d['R'][:, 1], getattr(self, 'grasp_width', None), lat_tol, getattr(self, 'lateral_room', 0.0))
+                lat = float(np.linalg.norm(e_))
                 if lat > lat_tol and d.get('arriving'):
                     return self.abort_grasp('lost lateral alignment awaiting TCP arrival')
                 if lat > lat_tol and contact:

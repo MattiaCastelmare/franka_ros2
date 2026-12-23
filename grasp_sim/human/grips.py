@@ -488,7 +488,7 @@ def step_angles(cur, goal, step=1.5):
 # turned towards the person's forward, so every left-hand fist / pinch showed the robot the BACK of the hand with the object behind it
 # (palm normal . robot -0.9; the right hand +0.99). As a giver turns the object to present it to the receiver (Strabala et al. 2013),
 # the pose is now solved towards the robot (the wrist -> the FR3's base, horizontal), the forearm free to supinate within its ROM; a
-# container still kept upright by the world (keep_upright)
+# container upright in a vertical fist (pose_cost), what is left of the tilt taken off by the world (keep_upright)
 PRESENT = os.environ.get('GRASP_SIM_PRESENT', '0') == '1'
 
 
@@ -520,9 +520,8 @@ def pose_cost(pose, side, R, fwd, upright=False, to=None):
     if pose in FIST_END:   # 12/12: as the marker's fist
         pose, upright = 'fist', False
     if to is not None:
-        fwd = to
-        if PRESENT and pose == 'fist' and upright and side == 'l':
-            upright = False   # presented as the marker; the world keeps the container upright
+        fwd = to   # 23/12: a container keeps the fist's axis vertical, as the right hand does. Presented as the marker (19/12), the left fist was
+        # 36-53 deg off the cup it holds (60 deg at the closing; the right one 3): the world straightened the cup inside the fingers
     up = np.array([0.0, 0.0, 1.0])
     f = np.r_[np.asarray(fwd, float)[:2], 0.0]
     f /= fnorm(f)

@@ -118,6 +118,26 @@ def test_moved_pose_rechecks_the_new_hand_frame_in_tcp_axes():
     assert check(node, np.zeros(3), q, 1.2)
 
 
+@pytest.mark.parametrize('on, off_mm, found', [(True, 0., True), (False, 0., False), (True, 100., False)])
+def test_the_d455_bones_stand_in_for_an_upturned_hand_the_d405_does_not_see(on, off_mm, found):
+    """rules_cross_any: whatever way the palm faces, but only bones that lie on the hand seen by the D405."""
+    from grasp_pose_rl import RLPoseNode
+    palm = np.array([0.6, 0., 0.5])
+    kp = np.zeros((21, 3))
+    kp[:, 0] = np.arange(21) * 0.006
+    kp += palm
+    node = SimpleNamespace(
+        _raw21=(1., kp), rules_min_skin=10, rules_skin=0.012, rules_skel_palm=0.05, _hand_frame=kp + [0., 0., off_mm / 1000.],
+        _skeleton_now=None, rules_cross_view=False, rules_cross_any=on, _rules_seen_t=1., rules_gap=2.,
+        _rules_set=(1., palm, palm[None], np.eye(3)[None]), rules_redo=0.05,
+        _frame_palm=lambda: (1.05, palm, np.array([0., 0., 1.])),
+        _rules_unpublished=lambda *a: False, _rules_track=lambda *a: np.zeros(3),
+        get_logger=lambda: SimpleNamespace(info=lambda *a, **k: None))
+    node._cross_view_skeleton = lambda t, skin, p: RLPoseNode._cross_view_skeleton(node, t, skin, p)
+    RLPoseNode._rules_actions(node, kp, kp, palm, np.eye(3))
+    assert (node._skeleton_now is not None) == found
+
+
 def test_cached_rule_keeps_matching_bones_for_final_checks():
     from grasp_pose_rl import RLPoseNode
     kp = np.zeros((21, 3))
@@ -317,3 +337,85 @@ def test_release_vetoes_a_blocked_pose_and_locks_the_safe_camera_side(normal):
     node._raw21 = None
     check(node, free, tips, axes, np.ones(2), (1., np.zeros(7)))
     assert not free.any()
+
+
+@pytest.mark.parametrize('case', ['moved', 'joined', 'another', 'hand', 'near', 'same frame'])
+def test_decided_grasps_are_recentred_in_place_away_from_the_hand(case):
+    """23/12 rules_recentre_m: from five views after the decision; not onto the hand, not with the D405 near, not on the decision's own view."""
+    from grasp_pose_rl import RLPoseNode
+    from franka_experiments.utils import grasp_rules as G
+    rng = np.random.default_rng(1)
+    box = np.c_[rng.uniform(-.04, .04, 600), .008 + rng.uniform(-.025, .025, 600), rng.uniform(-.01, .01, 600)]
+    R = np.diag([1., -1., -1.])                                            # straight down, closing along -y
+    rs = (1., np.zeros(3), np.zeros((1, 3)), R[None].copy())
+    hand = np.array([[0., .058, 0.]]) if case == 'hand' else np.array([[0., 0., -.2]])
+    node = SimpleNamespace(GR=G, rules_recentre=.015, rules_recentre_min=.003, rules_recentre_n=5, rules_recentre_from=.13,
+                           _pose=(np.eye(3), np.array([0., 0., .10 if case == 'near' else .20])), _rc=(rs[0], hand, np.full(1, .005), []),
+                           get_logger=lambda: SimpleNamespace(info=lambda *a, **k: None))
+    if case in ('joined', 'another'):   # the policy's grasp added to the same decision; another decision
+        rs = (rs[0] + (case == 'another'), rs[1], np.vstack([rs[2], rs[2]]), np.concatenate([rs[3], rs[3]]))
+    for i in range(1, 6):
+        node._obj_frame, node._obj_frame_t = box, 1. if case == 'same frame' else 1. + .1 * i
+        RLPoseNode._recentre(node, node._obj_frame_t, rs)
+    expected = .008 if case in ('moved', 'joined') else 0.
+    np.testing.assert_allclose(rs[2], [[0., expected, 0.]] * len(rs[2]), atol=1.5e-3)
+
+
+def test_body_grasps_keep_a_score_unless_refused():
+    from grasp_pose_rl import RLPoseNode
+    turn = lambda d: np.array([[np.cos(d), -np.sin(d), 0.], [np.sin(d), np.cos(d), 0.], [0., 0., 1.]])
+    R = np.array([turn(v) for v in (0., .3, .6, .9)])
+    node = SimpleNamespace(_rules_n=4, _rules_set=(1., None, np.zeros((4, 3)), R), _body_R=R[[1, 2, 3]], rules_body_score=.5)
+    scores = np.array([.1, 0., .8, np.nan, .05])                  # a rule from above, three across the body, one of the policy
+    out = RLPoseNode._trust_body(node, scores)
+    np.testing.assert_allclose(out, [.1, .5, .8, np.nan, .05])
+    assert RLPoseNode._trust_body(node, [.1, -1., .2, .3, .05])[1] == -1. and scores[1] == 0.
+
+
+def test_only_the_body_grasps_are_taken_beyond_what_this_frame_shows():
+    from grasp_pose_base import GraspPoseNode
+    g = dict(score=np.zeros(3), src=np.array([4., 0., 2.], np.float32))
+    assert GraspPoseNode._known_place(SimpleNamespace(_known_src=np.array([0, 1])), g).tolist() == [False, True, False]
+    for me in (SimpleNamespace(), SimpleNamespace(_known_src=np.zeros(0, int))):
+        assert not GraspPoseNode._known_place(me, g).any()
+    assert not GraspPoseNode._known_place(SimpleNamespace(_known_src=np.array([0])), dict(score=np.zeros(3))).any()
+
+
+def test_the_body_grasps_keep_off_the_other_cameras_bones_as_at_publication(monkeypatch):
+    import grasp_pose_base as HG
+    import grasp_pose_rl
+    R = np.column_stack([[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]])            # level, closing along y
+    C = [dict(p=np.array([.5, 0., .4 + up]), R=R, width=.066) for up in (0., .06)]
+    bones = np.array([[.40, -.05, .37], [.60, -.05, .37]]), np.array([[.40, .05, .37], [.60, .05, .37]])      # a palm 3 cm under the first
+    a = np.radians(np.arange(0., 360., 6.))
+    can = np.array([[.5 + .033 * np.cos(v), .033 * np.sin(v), h] for v in a for h in np.arange(.34, .46, .005)])
+    H = np.array([[.5, y, .335] for y in np.arange(-.04, .04, .005)])
+    monkeypatch.setattr(HG, 'hand_frame_at', lambda me, t: (t, None))
+    monkeypatch.setattr(HG, 'skeleton_of', lambda k: bones)
+    lets = lambda gap, **k: grasp_pose_rl.RLPoseNode._body_lets(SimpleNamespace(d455_gap=gap, **k), C, 1., can, H, np.zeros(len(H))).tolist()
+    assert lets(.025) == [False, True] and lets(0.) == [True, True]
+    axes = np.stack([R[:, 2], R[:, 1], np.cross(R[:, 2], R[:, 1])], 1)[None]
+    assert not HG.skeleton_clear(C[0]['p'][None], axes, np.array([.066]), *bones, gap=.025)[0]              # the same verdict as the check itself
+    monkeypatch.setattr(HG, 'hand_frame_at', lambda me, t: (t - 1., None))                                   # an old hand says nothing
+    assert lets(.025) == [True, True]
+    C[:] = [dict(p=np.array([.5 - back, 0., .4]), R=R, width=.066) for back in (0., .009, .014)]             # pads at the axis: the hand's body on the can
+    assert lets(0., cam_check=True, camera_bounds=([9.] * 3, [9.1] * 3)) == [False, True, True]
+
+
+def test_a_grasp_across_a_round_body_is_never_made_shallower():
+    import grasp_pose_base as HG
+    x, y = np.array([1., 0., 0.]), np.array([0., 1., 0.])
+    R = np.column_stack([x, y, np.cross(x, y)])[None].repeat(2, 0)
+    a = np.radians(np.arange(0., 360., 6.))
+    can = np.array([[.5 + .033 * np.cos(v), .033 * np.sin(v), h] for v in a for h in np.arange(-.06, .06, .005)])
+    def run(known):
+        g = dict(score=np.array([.9, .8]), t=np.array([[.48, 0., 0.]] * 2), R=R.copy(), width=np.array([.07, .07]), depth=np.array([.02, .02]),
+                 height=np.array([.02, .02]), src=np.array([0., 1.]))
+        me = SimpleNamespace(crop_stride=1, cam_check=True, finger_out=.037, camera_bounds=([9.] * 3, [9.1] * 3), stats={}, last=None, _known_src=np.array(known))
+        me._known_place = lambda g_: HG.GraspPoseNode._known_place(me, g_)
+        tips = g['t'] + .02 * x
+        return HG.GraspPoseNode._collision_free(me, can, g, np.ones(2, bool), tips, R.copy()).tolist(), g['depth'].round(3).tolist()
+    free, depth = run([])
+    assert free == [True, True] and max(depth) < .02
+    free, depth = run([0])
+    assert free == [False, True] and depth[0] == .02 and depth[1] < .02

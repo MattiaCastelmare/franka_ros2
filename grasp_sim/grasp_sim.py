@@ -31,7 +31,9 @@ MSGS = os.environ.get('GRASP_SIM_MSGS', 'franka_msgs')
 _msg = importlib.import_module(MSGS + '.msg')
 GraspPose, HandObjectState, HandTrackingRaw = _msg.GraspPose, _msg.HandObjectState, _msg.HandTrackingRaw
 # the phases of handover_manager (the KUKA's brain) read as the FR3 executor's, which the scenario was written for
-PHASE_ALIAS = ({'CONFIRM': 'PREGRASP', 'FOLLOW': 'PREGRASP', 'DESCEND': 'APPROACH', 'GRIP': 'CLOSE', 'LIFT': 'HOLD'}
+# 23/12: the brain's own HOLD (the hand taken back: the robot waits) is not the executor's HOLD (the object held and lifted): read as that, the
+# person let go of the object with the robot still away (18 trials of 18 with a HOLD before the closing, never in the other 1932)
+PHASE_ALIAS = ({'CONFIRM': 'PREGRASP', 'FOLLOW': 'PREGRASP', 'DESCEND': 'APPROACH', 'GRIP': 'CLOSE', 'LIFT': 'HOLD', 'HOLD': 'WAIT'}
                if MSGS == 'franka_thales_msgs' else {})
 from geometry_msgs.msg import Point, PoseStamped, Vector3
 from rcl_interfaces.msg import Log

@@ -67,6 +67,32 @@ def box_axes(P):
     return A[np.argsort([-np.ptp(C @ x) for x in A])]
 
 
+def thin_side(P, thick=0.032, ratio=1.8, faces=0.5, near=0.004):
+    """The direction across a thin flat object (a deck of cards, a phone), or None: its two other sides at least `ratio` times the thin one, and most
+    of the points within `near` of its two faces (the half of a ball that a camera sees is short that way too, but has no faces)."""
+    P = np.asarray(P, float)
+    if len(P) < 60:
+        return None
+    A = box_axes(P)
+    L = (P - P.mean(0)) @ A.T
+    lo, hi = np.percentile(L, 2, axis=0), np.percentile(L, 98, axis=0)
+    e = hi - lo
+    k = int(np.argmin(e))
+    if e[k] > thick or np.delete(e, k).min() < ratio * e[k]:
+        return None
+    return A[k] if np.mean(np.minimum(L[:, k] - lo[k], hi[k] - L[:, k]) < near) >= faces else None
+
+
+def same_side(R, thin, n_rules, most=35.):
+    """Which grasps may go out on a thin flat object: the rules' own (the first n_rules), and of the others those that close across it within `most`
+    deg, as the rules do. All of them when no rule grasp closes across it (the object lies flat, taken by its other side)."""
+    along = np.abs(np.asarray(R)[:, :, 1] @ thin) >= np.cos(np.radians(most))
+    ok = np.ones(len(along), bool)
+    if along[:n_rules].any():
+        ok[n_rules:] = along[n_rules:]
+    return ok
+
+
 def _box_gaps(local, center, half, offsets):
     """Signed gaps along the box axes at the closest sampled approach offset.
 
@@ -553,6 +579,118 @@ def upright_grasps(P, mid, H, r, reach, preopen, out):
                         H, r, reach, preopen, 90. - tilt, 'upright', False, out)
 
 
+def round_body(P, most=40.):
+    """A standing round solid (can, bottle, spray) from the part of it that the cameras see: (axis up, a point of the axis, radius), or None.
+    The axis is the direction within `most` deg of the vertical to which the surface is parallel (the side) or square (the lid): from the
+    normals, right within 3 deg on 30 decisions of the twin, where the smallest footprint of the visible half was 17 off. Then the circle."""
+    from scipy.spatial import cKDTree
+    P = np.asarray(P, float)
+    if len(P) < 120:
+        return None
+    Q = P[::max(1, len(P) // 1500)]            # the lid is seen best: enough of them on the side too
+    dist, idx = cKDTree(P).query(Q, k=24, distance_upper_bound=0.012)
+    seen = np.isfinite(dist)
+    X = np.where(seen[..., None], P[np.minimum(idx, len(P) - 1)], 0.)
+    m = np.maximum(seen.sum(1), 1)
+    X = (X - (X.sum(1) / m[:, None])[:, None]) * seen[..., None]
+    val, vec = np.linalg.eigh(np.einsum('nki,nkj->nij', X, X) / m[:, None, None])
+    flat = (m >= 8) & (val[:, 0] < 0.15 * val[:, 1])
+    N, Q = vec[flat, :, 0], Q[flat]
+    if len(N) < 60:
+        return None
+    u, about, step = Z, np.array([Z, [1., 0., 0.], [0., 1., 0.]]), 4.
+    for wide in (most, 3.):                       # the whole cone, then round the best one
+        t, f = np.meshgrid(np.radians(np.arange(0., wide + 0.1, step)), np.radians(np.arange(0., 360., 20.)))
+        U = np.column_stack([np.cos(t.ravel()), np.sin(t.ravel()) * np.cos(f.ravel()), np.sin(t.ravel()) * np.sin(f.ravel())]) @ about
+        c = np.abs(N @ U.T)
+        off = np.minimum(np.minimum(c, np.sqrt(np.maximum(1. - c * c, 0.))), 0.35).mean(0)
+        u = U[int(off.argmin())]
+        x = np.cross(np.array([0., 1., 0.]), u)
+        x /= np.linalg.norm(x)
+        about, step = np.array([u, x, np.cross(u, x)]), 1.
+    E = about[1:].T
+    side = np.abs(N @ u) < 0.35
+    q = Q[side] @ E
+    ok = np.ones(len(q), bool)
+    for _ in range(4):                            # the circle through the side, the stray points left out
+        if ok.sum() < 30:
+            return None
+        b = np.linalg.lstsq(np.column_stack([2. * q[ok], np.ones(ok.sum())]), (q[ok] ** 2).sum(1), rcond=None)[0]
+        R = float(np.sqrt(max(b[2] + b[:2] @ b[:2], 0.)))
+        miss = np.abs(np.linalg.norm(q - b[:2], axis=1) - R)
+        ok = miss < max(0.003, 1.5 * float(np.median(miss)))
+    a = np.degrees(np.arctan2(*(q[ok] - b[:2]).T))
+    out = (q[ok] - b[:2]) / np.maximum(np.linalg.norm(q[ok] - b[:2], axis=1), 1e-9)[:, None]
+    n = N[side][ok] @ E
+    skew = np.median(np.abs(n[:, 0] * out[:, 1] - n[:, 1] * out[:, 0]))      # a flat side does not face away from the middle
+    if not (0.015 < R <= 0.5 * MAX_OPEN and np.median(miss) < 0.003 and ok.mean() > 0.7 and off.min() < 0.15 and skew < 0.2
+            and len(np.unique((a // 15.).astype(int))) >= 6):      # a round side, seen over at least a quarter of a turn; not a ball
+        return None
+    if np.mean(np.linalg.norm(P @ E - b[:2], axis=1) < R + 0.005) < 0.85:      # the circle holds the whole of it, not a part (a can read 4.1 cm wide)
+        return None
+    return u, E @ b[:2] + np.mean(P @ u) * u, R
+
+
+def body_grasps(P, H, r, base=None, reach=True):
+    """23/12/2026 (the user: "try the can from the side too, on its body"; twin, 43 side grasps of a can standing on the palm: within 8 mm of
+    its axis across held 20/20, farther 14/23; up to 3 cm over its middle 26/26, higher, near the lid, 8/17; from above 45-55 % complete): a
+    standing round solid (round_body, it may lean) taken across its body: coming level or up to 45 deg over, at the middle of its height or
+    up to 2 cm over it where the hand below asks for it, the pads 0.9 or 1.4 cm before its axis (R 3.3 cm). base = a point of the palm under it (its
+    lower part is hidden). [] when it is not round, not standing or too wide. Then the grasps from above through its axis ('lid')."""
+    P, out, body = np.asarray(P, float), [], round_body(P)
+    if body is None:
+        return out
+    u, c, R = body
+    k = P @ u
+    top, low = np.percentile(k, 98), np.percentile(k, 2)
+    if base is not None:
+        low = min(low, float(base @ u))
+    if top - low < max(0.08, 2.4 * R):
+        return out
+    mid = c + (0.5 * (top + low) - c @ u) * u
+    q = P - c
+    solid = P[np.linalg.norm(q - (q @ u)[:, None] * u, axis=1) < R + 0.004]      # without the few stray points round it
+    f0, near = np.arctan2(mid[1], mid[0]), max(0.005, R - 0.024)      # the Franka Hand's body starts 3.7 cm behind the pads: 1.3 cm off the front of the can (the live check wants 0.8, on 1 cm voxels)
+    for az in np.radians([0., -15., 15., -30., 30., -45., 45., -60., 60.]):
+        h = np.array([np.cos(f0 + az), np.sin(f0 + az), 0.])                     # coming from the robot's side
+        h -= (h @ u) * u
+        h /= np.linalg.norm(h)
+        y = np.cross(u, h)
+        for el in np.radians([15., 0., 30., 45.]):
+            a = np.cos(el) * h - np.sin(el) * u
+            for up in (0., 0.01, 0.02):
+                for back in (near, near + 0.005):
+                    add(solid, mid, mid + up * u - back * h, a, np.cross(y, a), y, 2. * R, R - back, H, r, reach, False,
+                        abs(np.degrees(el) - 15.) + 0.3 * abs(np.degrees(az)), 'body', False, out)
+        # where the hand is in the way: from above, the closing through the axis too (28 cans: from above 7 mm off it, 7 mm of room a side)
+        for el in np.radians([90., 75., 60.]):
+            a = np.cos(el) * h - np.sin(el) * u
+            for deep in (0.024, 0.018):
+                p = c + (top - deep - c @ u) * u
+                add(solid, p, p, a, np.cross(y, a), y, 2. * R, deep, H, r, reach, False, np.degrees(np.pi / 2 - el) + 0.3 * abs(np.degrees(az)), 'lid', False, out)
+    return out
+
+
+def body_first(ordered, clear=HAND_PREFER):
+    """The grasps through the axis of a standing round body before the others, across it first, then from above; the order kept; not those
+    nearer to the hand than `clear` or that the arm does not reach (its local IK failed: factor 0.2)."""
+    place = {'body': 0, 'lid': 1}
+    return sorted(ordered, key=lambda c: place.get(c['kind'], 2) if c['clear'] >= clear and c.get('reach', 1.) > 0.2 else 2)
+
+
+def varied(ordered, limit, apart_deg=25., apart_m=0.015):
+    """The first `limit` of the ordered grasps that come from another side (apart_deg) or are at another place (apart_m) than those taken before:
+    a list of near copies is refused all together by the live checks (23/12: the first two across a can were the same one with the fingers
+    swapped in 7 decisions of 7)."""
+    pick, c_ = [], np.cos(np.radians(apart_deg))
+    for c in ordered:
+        if len(pick) == limit:
+            break
+        if all(c['R'][:, 2] @ q['R'][:, 2] < c_ or np.linalg.norm(c['p'] - q['p']) > apart_m for q in pick):
+            pick.append(c)
+    return pick
+
+
 def face_approaches(y):
     """Approaches perpendicular to the closing axis, starting closest to vertical."""
     down = -Z + y[2] * y
@@ -864,6 +1002,24 @@ def lock_to_view(cloud, now, most=0.03, n=500, start=None):
     return e if np.linalg.norm(e - first) <= most and np.percentile(tree.query(B - e)[0], 75) < 0.006 else None
 
 
+def recentre(p, R, views, least, smallest, most):
+    """23/12/2026 (twin, known objects: 56 % of the lost trials began with an open finger on the object, the grasp about 1 cm off its middle:
+    decided on one partial view, then frozen): how far [m] along the closing the middle of what the last views saw between the fingers is from
+    the grasp. Each view gives its two sides, down to the fingertips; the sides are taken wide (20th and 80th percentile over the views), as a
+    view can miss a part, not add one. 0 = leave it: seen by fewer than least views, less than smallest, more than most, or too wide."""
+    S = []
+    for P in views:
+        q = (P - p) @ R
+        k = (np.abs(q[:, 0]) < 0.0105) & (q[:, 2] <= 0.012) & (np.abs(q[:, 1]) < 0.075)
+        if k.sum() >= 6:
+            S.append((q[k, 1].min(), q[k, 1].max()))
+    if len(S) < least:
+        return 0.0
+    lo, hi = np.percentile([a for a, _ in S], 20), np.percentile([b for _, b in S], 80)
+    c = 0.5 * float(lo + hi)
+    return c if smallest < abs(c) <= most and hi - lo <= MAX_OPEN else 0.0
+
+
 def still_shift(ref, now, last, dpalm, still=0.003, hand=0.03):
     """23/12/2026 (twin, 333 frames after a decision: the object had moved 0.3 cm in the median, 0.95 at the 90th percentile, the shift given
     to the decided grasps was 1.39 and 2.63 cm off: it started from the tracked palm, 1.5 cm of noise, and the nearest neighbours of a smooth
@@ -895,10 +1051,16 @@ def rule_motion_cost(poses):
     return motion, np.array([c['clear'] < HAND_PREFER for c in poses])
 
 
-def good_first(ids, scores, judged, rule_count, good, anyone=False):
-    """23/12/2026: the accepted grasps with the rules' ones judged at least `good` first (anyone: then the others judged so, then the rest),
-    the order kept within each group; the published score never rises down the list (as accepted_grasps)."""
-    out = sorted(ids, key=lambda i: (0 if i < rule_count else 1 if anyone else 2) if judged[i] >= good else 2)
+def good_first(ids, scores, judged, rule_count, good, anyone=False, rules_first=False):
+    """23/12/2026: the accepted grasps with the rules' ones judged at least `good` first (anyone: then the others judged so, then the rest;
+    rules_first: then the rest of the rules' own, then the others), the order kept within each group; the published score never rises down
+    the list (as accepted_grasps)."""
+    def group(i):
+        rule, fine = i < rule_count, judged[i] >= good
+        if rules_first:
+            return (0 if rule else 2) + (not fine)
+        return (0 if rule else 1 if anyone else 2) if fine else 2
+    out = sorted(ids, key=group)
     return out, np.minimum.accumulate(np.asarray(scores, float)[out]) - 1e-5 * np.arange(len(out))
 
 

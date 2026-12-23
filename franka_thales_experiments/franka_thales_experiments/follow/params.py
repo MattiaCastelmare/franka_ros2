@@ -358,6 +358,7 @@ class ParamsMixin:
         self.confirm_above = float(par('confirm_above_m'))
         # 11/12 (the user: "it bumped the object at the start"): see targets.up_and_over
         self.over_object, self.over_radius = float(par('over_object_m')), float(par('over_radius_m'))
+        self.over_lead = float(par('over_lead_s'))
         self.turn_clearance = bool(par('grasp_turn_clearance'))
         self.camera_3d = bool(par('grasp_camera_3d'))
         self.obj_box = None   # (time, centre, size of the object's box along the base axes) from the D455
@@ -481,6 +482,7 @@ class ParamsMixin:
         # 22/12: see grasp_cycle.lift_dir; both 0 = straight up
         self.lift_back, self.lift_palm = float(par('lift_back_frac')), float(par('lift_palm_frac'))
         self.lift_min_up = float(par('lift_min_up'))
+        self.lift_palm_min = float(par('lift_palm_min_m'))   # 23/12: lift_palm_frac only with the palm this far to the side
         self.abort_wait = float(par('grasp_abort_wait_s'))   # 24/11: an abort in the PUSH waits this long, still, for the gripper's firing
         self.abort_move = float(par('grasp_abort_move_m'))   # hand moved this far during the way down: back up
         self.descend_palm_deadband = float(par('grasp_descend_palm_deadband_m'))   # 11/12: see grasp_cycle.grasp_goal; 0 = off

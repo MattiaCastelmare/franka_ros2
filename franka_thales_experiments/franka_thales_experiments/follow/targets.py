@@ -248,6 +248,12 @@ class TargetMixin:
                 or (self.gc_on and self.gc.t_commit is not None):
             return p, R
         c, half = b[1], 0.5 * np.maximum(b[2], 0.0)
+        if self.over_lead > 0.0 and self.palm_v is not None and self.hand_fresh(now):
+            # 23/12/2026 (twin, two offers of the can hit at 100-300 N on the way to the standoff: the arm 9 cm over the lid went across it at
+            # 25 cm/s while the giver was still lifting it at 20-27 cm/s, the lid at the fingertips 0.6 s later): over and beside where the
+            # object will be in over_lead_s, never lower than where it is
+            v = self.palm_v * min(1.0, 0.4 / max(float(np.linalg.norm(self.palm_v)), 1e-9))
+            c = c + self.over_lead * np.array([v[0], v[1], max(float(v[2]), 0.0)])
         z_safe = float(c[2] + half[2] + self.over_object)
         # as high as the arm gets there with the tool down (grasp_rules: the point 33 cm behind the TCP within 78 cm of the shoulder)
         r = float(np.linalg.norm(p[:2]))

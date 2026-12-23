@@ -33,3 +33,13 @@ def test_last_stretch_slow_no_jump_and_it_arrives():
     assert V[S[:-1] >= 0.05].max() <= 0.04 + 1e-6 and V[S[:-1] < 0.04].max() > 0.07
     assert np.diff(V).min() > -0.06                                # braking, no dead stop
     assert S[-1] == pytest.approx(0.10, abs=1e-6) and 1.7 < len(V) * 0.02 < 2.6
+
+
+def test_a_narrow_object_forgives_the_error_along_the_closing_only():
+    from franka_thales_experiments.follow.grasp_cycle import lateral_error
+    y, x = np.array([0., 1., 0.]), np.array([1., 0., 0.])
+    size = lambda e, w, most=0.015: float(np.linalg.norm(lateral_error(e, y, w, 0.008, most)))
+    assert size(0.013 * y, 0.020) == pytest.approx(0.006) and size(-0.013 * y, 0.020) == pytest.approx(0.006)    # 2 cm thick: up to 1.5 cm aside
+    assert size(0.016 * y, 0.020) > 0.008 and size(0.013 * x, 0.020) == pytest.approx(0.013)                      # no more than that, nor across the pads
+    assert size(0.013 * y, 0.066) == pytest.approx(0.013)                                                         # a can: 7 mm a side, as before
+    assert size(0.013 * y, None) == size(0.013 * y, 0.020, 0.0) == pytest.approx(0.013)                           # width not known, or off

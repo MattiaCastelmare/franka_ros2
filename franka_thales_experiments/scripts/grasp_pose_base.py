@@ -112,13 +112,13 @@ def seg_dist(P, A, B):
     return np.sqrt(np.maximum(distance2 - 2 * t * dot + t * t * length2, 0))
 
 
-def skeleton_clear(tips, axes, width, A, B):
-    """Whole gripper (both fingers pad -> FINGER_L back, palm bar) >= BONE_R + HAND_GAP from the bones A -> B."""
+def skeleton_clear(tips, axes, width, A, B, gap=None):
+    """Whole gripper (both fingers pad -> FINGER_L back, palm bar) >= BONE_R + HAND_GAP (or gap) from the bones A -> B."""
     x, y, s = axes[:, :, 0], axes[:, :, 1], np.linspace(0, 1, 7)
     pts = [tips + side * 0.5 * width[:, None] * y - f * FINGER_L * x for side in (-1.0, 1.0) for f in s]
     pts += [tips - FINGER_L * x + f * 0.5 * width[:, None] * y for f in np.linspace(-1, 1, 7)]
     G = np.stack(pts, 1)
-    ok = seg_dist(G.reshape(-1, 3), A, B).min(1).reshape(len(tips), -1).min(1) >= BONE_R + HAND_GAP
+    ok = seg_dist(G.reshape(-1, 3), A, B).min(1).reshape(len(tips), -1).min(1) >= BONE_R + (HAND_GAP if gap is None else gap)
     if BODY_GAP > 0.0 and ok.any():
         # 10/12/2026 (v13: the Franka Hand's BODY on the person's thumb in GRIP, screwdriver / pen / hammer): its hull too (20.4 x
         # 6.4 cm, 3.7-12.9 cm behind the TCP, measured on the twin), sampled on a grid, >= BONE_R + BODY_GAP from the bones
@@ -847,8 +847,9 @@ class GraspPoseNode(Node):
                   if ee is not None and ee.valid else np.array([0.0, 0.0, 0.5]))
         approach = R.T @ (centre - source)
         approach /= max(np.linalg.norm(approach), 1e-9)
-        near = cKDTree(points[region]).query(g['t'], distance_upper_bound=0.02)[0] < 0.02
-        ok = (near & (g['R'][:, :, 0] @ approach > np.cos(self.approach_thresh))
+        known_gap = getattr(self, 'known_gap', 0.045)
+        gap = cKDTree(points[region]).query(g['t'], distance_upper_bound=max(0.045, known_gap))[0]
+        ok = (((gap < 0.02) & (g['R'][:, :, 0] @ approach > np.cos(self.approach_thresh)) | (gap < known_gap) & self._known_place(g))
               & (g['width'] <= self.max_width))
         g = {k: val[ok] for k, val in g.items()}
         if not len(g['score']):
@@ -910,6 +911,12 @@ class GraspPoseNode(Node):
         self._kp_now = cam @ R.T + t_cam   # 5/12: the 21 points themselves (base frame) for the hand-aware candidates
         return skeleton_of(self._kp_now)
 
+    def _known_place(self, g):
+        """The candidates whose place in the object comes from its surface over several views, not from the points of this frame (the level grasps
+        across a standing can, rules_body: at its middle, of which the D405 over it sees only the top): on the object within known_gap, no closer."""
+        known = getattr(self, '_known_src', None)
+        return np.isin(g['src'], known) if known is not None and len(known) and 'src' in g else np.zeros(len(g['score']), bool)
+
     def _collision_free(self, points, g, ok, tips, axes):
         """Free grasps among ok, checked in score order 64 at a time down to the first free one, plus the
         candidates that may keep the previous grasp: the same choice as checking them all."""
@@ -936,8 +943,9 @@ class GraspPoseNode(Node):
                     cb_ = camera_hits(points, g['t'][ix], g['R'][ix], dep, -1.0, self.camera_bounds)
                     return ~hb_ & ~(ca_ & cb_)
                 ok_now = clear(cb, g['depth'][cb])
+                fixed = self._known_place(g)[cb]     # 23/12: not across a round body: 2-3 cm before its axis the fingers squeeze it out
                 for back in (0.01, 0.02, 0.03):
-                    todo = cb[~ok_now]
+                    todo = cb[~ok_now & ~fixed]
                     if not len(todo):
                         break
                     dep = g['depth'][todo] - back
@@ -1055,8 +1063,8 @@ class GraspPoseNode(Node):
             obj = obj[seg_dist(obj, *skeleton).min(1) >= BONE_R + 0.005]  # region pixels on the fingers out
             obj = obj[::max(1, len(obj) // 1500)]
             idx = np.where(ok)[0]
-            ok[idx] = len(obj) > 0 and between_fingers(obj, g['t'][idx] @ R.T + t_cam, axes[idx], g['depth'][idx],
-                                                       g['width'][idx])
+            ok[idx] = (len(obj) > 0 and between_fingers(obj, g['t'][idx] @ R.T + t_cam, axes[idx], g['depth'][idx],
+                                                        g['width'][idx])) | self._known_place(g)[idx]
             mark(3)
             if not ok.any():
                 self.stats['off object'] += 1

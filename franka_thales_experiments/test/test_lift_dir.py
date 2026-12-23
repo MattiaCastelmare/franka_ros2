@@ -30,3 +30,13 @@ def test_never_downwards():
     d = dict(axis=np.array([0.0, 0.0, 1.0]), palm=None)   # an approach from below: backing out would go down
     v = _B(a=1.0).lift_dir(d)
     assert v[2] >= 0.5 - 1e-9
+
+
+def test_away_from_the_palm_only_when_it_is_to_the_side():
+    down = np.array([0.0, 0.0, -1.0])
+    b = _B(b=0.5)
+    b.lift_palm_min = 0.08
+    v = b.lift_dir(dict(axis=down, palm=np.array([0.5, 0.11, 0.28])))    # the pen in the fingers: the palm 11 cm to the side
+    assert v[1] < -0.6 and v[2] > 0.6
+    v = b.lift_dir(dict(axis=down, palm=np.array([0.5, 0.05, 0.25])))    # an object on the palm: straight up
+    assert np.allclose(v, [0, 0, 1])

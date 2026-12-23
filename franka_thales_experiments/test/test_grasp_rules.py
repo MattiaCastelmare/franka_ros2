@@ -1,5 +1,6 @@
 """11/12/2026: franka_experiments/utils/grasp_rules.py, the grasp from the user's rules."""
 import numpy as np
+import pytest
 from franka_experiments.utils import grasp_rules as G
 
 Z = np.array([0.0, 0.0, 1.0])
@@ -414,3 +415,160 @@ def test_closing_clearance_checks_skin_and_bones_between_open_jaws():
     assert G.closing_clearance(p, R, hand, radii) == 0.
     np.testing.assert_allclose(G.closing_clearance(p, R, hand[1:], radii[1:]), .009)
     assert G.closing_clearance(p, R, hand[:0], radii[:0]) == np.inf
+
+
+def _box_views(off, half=.03, n=5, seen=(-1., 1.)):
+    """n views of a box half wide along the closing (y), its middle off from the grasp (the origin); seen: the part of it in the last ones."""
+    rng = np.random.default_rng(0)
+    V = [np.c_[rng.uniform(-.04, .04, 400), off + half * rng.uniform(-1., 1., 400), rng.uniform(-.01, .01, 400)] for _ in range(n)]
+    V[-1] = V[-1][(V[-1][:, 1] - off >= seen[0] * half) & (V[-1][:, 1] - off <= seen[1] * half)]
+    return V
+
+
+@pytest.mark.parametrize('off', [-.008, .008])
+def test_recentre_finds_the_middle_even_when_a_view_is_partial(off):
+    p, R = np.zeros(3), np.eye(3)
+    assert abs(G.recentre(p, R, _box_views(off), 5, .003, .015) - off) < .001
+    assert abs(G.recentre(p, R, _box_views(off, seen=(-1., -.2)), 5, .003, .015) - off) < .002   # half the box missing in one view
+
+
+def test_recentre_leaves_the_grasp_when_in_doubt():
+    p, R = np.zeros(3), np.eye(3)
+    assert G.recentre(p, R, _box_views(.008, n=4), 5, .003, .015) == 0.       # too few views
+    assert G.recentre(p, R, _box_views(.002), 5, .003, .015) == 0.            # within the noise
+    assert G.recentre(p, R, _box_views(.020), 5, .003, .015) == 0.            # too far: something else
+    assert G.recentre(p, R, _box_views(.008, half=.042), 5, .003, .015) == 0. # wider than the gripper
+    assert G.recentre(p, R, [np.zeros((0, 3))] * 5, 5, .003, .015) == 0.
+
+
+def _seen_solid(shape, lean_deg=0., n=6000, noise=.0007):
+    """The half towards the robot and the top of a can 6.6 cm wide and 12 cm high (or a ball, a square post, a pipe 9 cm wide) on a palm,
+    leaning sideways about its foot, and its true axis and middle."""
+    rng = np.random.default_rng(3)
+    t, z, lid = rng.uniform(np.pi / 2, 3 * np.pi / 2, n), rng.uniform(.03, .12, n), rng.random(n) < .4
+    R = .045 if shape == 'pipe' else .033
+    if shape == 'ball':
+        v = rng.normal(size=(n, 3))
+        v /= np.linalg.norm(v, axis=1)[:, None]
+        P = .033 * v[(v[:, 0] < 0.) | (v[:, 2] > 0.)] + [0., 0., .033]
+    elif shape == 'post':
+        P = np.c_[np.where(lid, rng.uniform(-R, R, n), -R), rng.uniform(-R, R, n), np.where(lid, .12, z)]
+    else:
+        rad, a = np.where(lid, R * np.sqrt(rng.random(n)), R), np.where(lid, 2. * t, t)
+        P = np.c_[rad * np.cos(a), rad * np.sin(a), np.where(lid, .12, z)]
+    c, s_ = np.cos(np.radians(lean_deg)), np.sin(np.radians(lean_deg))
+    turn, foot = np.array([[1., 0., 0.], [0., c, -s_], [0., s_, c]]), np.array([.55, -.1, .45])
+    return (P + rng.normal(0., noise, P.shape)) @ turn.T + foot, turn[:, 2], turn @ [0., 0., .06] + foot
+
+
+@pytest.mark.parametrize('lean', [0., 12., 24.])
+def test_a_standing_can_is_taken_across_its_body_through_its_axis(lean):
+    P, axis, middle = _seen_solid('can', lean)
+    u, c, R = G.round_body(P)
+    off = (c - middle) - ((c - middle) @ axis) * axis
+    assert u @ axis > np.cos(np.radians(3.)) and np.linalg.norm(off) < .003 and abs(R - .033) < .002
+    palm, r = _palm(.44, (.55, -.1))
+    C = G.body_grasps(P, palm, r, base=np.array([.55, -.1, .45]))
+    assert {c['kind'] for c in C} == {'body', 'lid'} and all(c['clear'] >= G.HAND_MIN for c in C)
+    for c in C:
+        d = c['p'] - middle
+        assert abs(d @ c['R'][:, 1]) < .003 and abs(c['R'][:, 1] @ axis) < .06        # through the axis, square to it
+        if c['kind'] == 'body':
+            assert -.012 < d @ axis < .028 and c['R'][:, 2] @ [1., 0., 0.] > .2       # round its middle, from the robot's side
+        else:
+            assert .030 < d @ axis < .048 and c['R'][:, 2] @ axis < -.8               # 1.8-2.4 cm under its top, from above
+    order = [c['kind'] for c in G.body_first(G.ranked(C + G.candidates(P, palm, r))) if c['clear'] >= G.HAND_PREFER]
+    assert order[0] == 'body' and order.index('lid') > max(i for i, k in enumerate(order) if k == 'body')
+    for reach, first in ((.9, 'body'), (.2, 'box')):                                  # .2: the arm does not get there
+        assert G.body_first([dict(C[0], kind='box', reach=.9)] + [dict(c, reach=reach, clear=.02) for c in C])[0]['kind'] == first
+
+
+def test_the_axis_grasps_in_the_list_differ_from_each_other():
+    P, _, _ = _seen_solid('can')
+    C = [c for c in G.ranked(G.body_grasps(P, *_palm(.44, (.55, -.1)), base=np.array([.55, -.1, .45]))) if c['kind'] == 'body']
+    pick = G.varied(C, 4)
+    assert len(pick) == 4 and pick[0] is C[0] and len(G.varied(C[:1] * 5, 4)) == 1
+    for i, c in enumerate(pick):
+        for q in pick[:i]:                                                             # another side, or another height: never the fingers swapped
+            assert c['R'][:, 2] @ q['R'][:, 2] < np.cos(np.radians(25.)) or np.linalg.norm(c['p'] - q['p']) > .015
+
+
+def test_an_axis_grasp_a_little_nearer_to_the_hand_comes_first_when_asked():
+    C = [dict(kind='box', clear=.012), dict(kind='body', clear=.006), dict(kind='lid', clear=.02)]
+    assert [c['kind'] for c in G.body_first(C)] == ['lid', 'box', 'body'] and [c['kind'] for c in G.body_first(C, .005)] == ['body', 'lid', 'box']
+
+
+@pytest.mark.parametrize('shape', ['ball', 'post', 'pipe'])
+def test_only_a_standing_round_solid_that_fits_has_a_body_grasp(shape):
+    P, _, _ = _seen_solid(shape)
+    assert G.body_grasps(P, *_palm(.44, (.55, -.1)), base=np.array([.55, -.1, .45])) == []
+
+
+def test_a_lying_can_has_no_body_grasp():
+    P, _, _ = _seen_solid('can')
+    lying = (P - [.55, -.1, .45]) @ np.array([[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]]) + [.55, -.1, .49]
+    assert G.body_grasps(lying, *_palm(.44, (.55, -.1)), base=np.array([.55, -.1, .45])) == []
+
+
+def test_a_finger_of_the_giver_between_the_jaw_and_the_object_is_seen_only_while_closing():
+    p, R = np.array([.5, 0., .4]), np.diag([1., -1., -1.])                 # from above, closing along y on a deck 2 cm thick
+    finger = p + np.array([[0., .024, z] for z in np.linspace(-.01, .02, 7)])  # beside the deck, inside the open jaw
+    r = np.full(len(finger), .008)
+    assert G.hand_clearance(p, R, finger, r) > .003 and G.closing_clearance(p, R, finger, r) < 0.
+    assert G.closing_clearance(p, R, finger + [0., .06, 0.], r) > .015                 # outside the open jaw: 1.7 cm off its outer face
+
+
+def test_a_deck_held_from_the_side_has_square_closings_when_asked():
+    rng = np.random.default_rng(1)
+    n, half = 4000, np.array([.0315, .010, .026])                          # the 5 cm of a deck that are seen, turned 20 deg about the vertical
+    P = rng.uniform(-half, half, (n, 3))
+    k = rng.integers(0, 3, n)
+    P[np.arange(n), k] = np.sign(P[np.arange(n), k]) * half[k]
+    c, s_ = np.cos(np.radians(20.)), np.sin(np.radians(20.))
+    turn = np.array([[c, -s_, 0.], [s_, c, 0.], [0., 0., 1.]])
+    P = P @ turn.T + [.45, 0., .3]
+    hand, r = np.array([[.45, 0., .22]]), np.array([.01])
+    old, new = [G.ranked(G.candidates(P, hand, r, reach=True, preopen=False, aligned=a), dict(G.W, face=.85)) for a in (False, True)]
+    skew = lambda c_: np.degrees(np.arccos(np.clip(np.abs(turn.T @ c_['R'][:, 1]).max(), 0., 1.)))
+    assert new and skew(new[0]) < 3. and min(map(skew, new)) <= min(map(skew, old)) + 1e-6
+
+
+def _faces(size, seen, n=900, noise=0.0015, seed=0):
+    """Points on the faces of a box (sides in m) that a camera sees: seen = [(axis, sign), ...]."""
+    g, out = np.random.default_rng(seed), []
+    for k, s in seen:
+        q = g.uniform(-0.5, 0.5, (n // len(seen), 3)) * size
+        q[:, k] = 0.5 * s * size[k]
+        out.append(q)
+    return np.vstack(out) + g.normal(0., noise, (n // len(seen) * len(seen), 3))
+
+
+def test_thin_side_a_deck_and_a_phone_not_a_ball():
+    turn = np.linalg.qr(np.random.default_rng(3).normal(size=(3, 3)))[0]
+    for size in ([0.063, 0.020, 0.090], [0.070, 0.010, 0.145]):
+        P = _faces(np.array(size), [(1, 1), (0, 1), (1, -1)])
+        n = G.thin_side(P @ turn.T)
+        assert n is not None and abs(n @ turn[:, 1]) > np.cos(np.radians(8.))
+    g = np.random.default_rng(1)
+    u = g.normal(size=(1500, 3))
+    u /= np.linalg.norm(u, axis=1)[:, None]
+    assert G.thin_side(0.034 * u[u[:, 2] > 0.3]) is None                                  # the cap of a ball: short that way, but no faces
+    assert G.thin_side(_faces(np.array([0.05, 0.05, 0.05]), [(0, 1), (2, 1)])) is None    # a cube
+    assert G.thin_side(np.zeros((10, 3))) is None
+
+
+def test_same_side_only_across_the_thin_side_and_only_if_the_rules_do():
+    thin = np.array([0., 1., 0.])
+    across, along = np.eye(3), np.array([[0., 1., 0.], [1., 0., 0.], [0., 0., -1.]])      # closing on y, closing on x
+    t = np.radians(25.)
+    skewed = np.array([[np.cos(t), -np.sin(t), 0.], [np.sin(t), np.cos(t), 0.], [0., 0., 1.]])
+    assert G.same_side(np.stack([across, along, along, across, skewed]), thin, 2).tolist() == [True, True, False, True, True]
+    assert G.same_side(np.stack([along, along, across]), thin, 1).all()                   # taken by its other side: nothing refused
+
+
+def test_good_first_with_the_rules_own_before_the_others():
+    q = np.array([0.1, 0.5, 0.2, 0.9, 0.05])          # 0-2 the rules', 3-4 others
+    ids = [0, 1, 2, 3, 4]
+    assert G.good_first(ids, q, q, 3, 0.3, True)[0] == [1, 3, 0, 2, 4]            # as before: a good one of any origin first
+    out, s = G.good_first(ids, q, q, 3, 0.3, True, rules_first=True)
+    assert out == [1, 0, 2, 3, 4] and (np.diff(s) < 0.).all()

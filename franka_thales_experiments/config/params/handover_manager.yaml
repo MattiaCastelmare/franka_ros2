@@ -205,6 +205,7 @@ grasp_view_back_m: 0.0          # before the first grasp proposal, back up for a
 pregrasp_m: 0.12
 over_object_m: 0.0               # 11/12 FR3: > 0: to the standoff up and over the object, the TCP this much over its top (targets.up_and_over); 0 = off
 over_radius_m: 0.13              # ... this far from the object's side while lower (the gripper's half width 10 cm + 3)
+over_lead_s: 0.0                 # 23/12: > 0: ... of where the object will be in this time at the hand's speed (an object still being lifted); 0 = where it is
 approach_rise_m: 0.0
 confirm_fraction: 1.0              # 10/12 FR3 (KUKA lab: approach straightness 1.34, tool turn 18 deg; FR3 twin 2.43, 103 deg: to 30 % of the way, then tilting the D405 60 deg to the palm, then on): the look goes straight to the follow pose over the hand, the D405 framing it, the tool vertical; KUKA 0.3
 confirm_look_deg: 0.0            # 10/12 14:50: off again (it tilted the tool up to 60 deg; with confirm_fraction 1 the follow pose frames the hand); 13:00 60 (left hand not in the D405)
@@ -266,6 +267,7 @@ give_arm_max_m: 0.7
 lift_m: 0.12
 lift_back_frac: 0.0              # 22/12: > 0: this share of the lift goes back along the approach (out the way the gripper came), not straight up
 lift_palm_frac: 0.0              # ... and this share away from the giver's palm, horizontally (the thumb against the closed gripper)
+lift_palm_min_m: 0.0              # 23/12 (twin, the pen in the fingers: 23-48 N on the middle finger in 6 lifts of 6, the palm 11 cm to the side): only with the palm this far to the side
 lift_min_up: 0.5                 # ... the lift keeps at least this much upwards (unit vector z)
 grasp_abort_wait_s: 0.5
 grasp_abort_move_m: 0.05
@@ -466,6 +468,7 @@ hand_touch_in_lift: true         # 12/12 night: false = a touch while lifting do
 hand_block_close_m: 0.0          # 12/12: > 0: stopped short (contact) this near the grasp point, the miss across the fingers within hand_block_side_m and along the approach within the pads: close there (the user: "if it had closed it would have taken it")
 hand_block_side_m: 0.010         # 12/12: the miss across the closing direction (along the pads' width) allowed by hand_block_close_m
 hand_lateral_tol_m: 0.0           # 10/12 17:20 lean FR3 brain; was 0.008         # 10/12 (val11b: mouse, box closed 2-3 cm sideways): the last descend_wait_m of the descent only with the real TCP within this sideways of the grasp point (1.5 s at most); 0 = off
+hand_lateral_room_m: 0.0          # 23/12 (cards, stand: descents given up 0.8-1.3 cm aside with 3 cm of room a side): with hand_lateral_tol_m, the most the TCP may be aside along the closing on a narrow object; 0 = the same for every width
 grasp_descend_refine: false      # 10/12 17:20 lean FR3 brain; was true       # 10/12 (cube on its corners: the heading frozen at the descent's start, 32 deg off; the later grasps 7 deg): on the way down the heading follows the newest grasps on the same spot
 grasp_standoff_tol_m: 0.0        # 10/12 (the user): the descent only with the REAL TCP at the standoff (pregrasp_m back along the approach) within this ...
 grasp_standoff_deg: 10.0         # ... and turned within this; 0 m = off (as before: the target within grasp_align_m and grasp_descend_align_deg)

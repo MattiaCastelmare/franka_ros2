@@ -271,12 +271,33 @@ def update():
     if TRY or not os.path.exists(new):
         return
     same_code('prima del mio aggiornamento')
-    subprocess.run(['tar', 'xzf', new], check=True)
+    subprocess.run(['tar', 'xzf', new], check=True)   # no pull: the user does it at the end
     os.replace(new, new + '.messo')
     now = code()
     say('codice aggiornato da me tra due giri (tutto spento di default): ' + ', '.join(p for p in now if SEEN.get(p) != now[p]))
     SEEN.clear()
     SEEN.update(now)
+
+
+def put_back(remote='origin/tesi_federico_urbini'):
+    """At the end the lab folder goes back to its own commit, so that the user's pull finds nothing in its way: the files of update() that
+    are, to the byte, what the pull will bring, and this program's own files (copied to risultati/pilota_file first). Nobody else's."""
+    if TRY:
+        return
+    back, left = [], []
+    for f in out('git', 'diff', '--name-only').split():
+        if subprocess.run(['git', 'show', f'{remote}:{f}'], capture_output=True).stdout == open(f, 'rb').read():
+            back.append(f)
+        elif f.startswith(P):
+            os.makedirs(R + 'pilota_file', exist_ok=True)
+            shutil.copy2(f, R + 'pilota_file/')
+            back.append(f)
+        else:
+            left.append(f)
+    if back:
+        subprocess.run(['git', 'checkout', '-q', '--'] + back)
+    say(f'cartella pronta per il pull: {len(back)} file rimessi alla versione del commit locale (i miei cambiati sono in {R}pilota_file)'
+        + (f'; modificati da altri, non toccati: {", ".join(left)}' if left else ''))
 
 
 def control():
@@ -364,4 +385,12 @@ if TRY:
         p = {'alta': .80, 'media': .74, 'bassa': .68}[kind] + (.05 if i[-1] in 'BC' else 0)
         c = min(n, round(n * p + random.uniform(-1, 1)))
         return c, n, c + 3, 2, c - 1
-main()
+try:
+    main()
+finally:
+    MINE = {'RV3', 'RV4', 'SP3'} | {f'RV{k}' for k in 'FGHBCZD'}
+    for _ in range(20):   # the twins just stopped need some seconds to end
+        if TRY or not twins(MINE):
+            put_back()
+            break
+        time.sleep(4)
