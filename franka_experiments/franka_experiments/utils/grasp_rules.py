@@ -438,6 +438,48 @@ def opening_of(P, A, ctr):
     return None
 
 
+def find_opening(P):
+    """opening_of on the object's own axes: (axis out, radius, middle of the rim) or None."""
+    P = np.asarray(P, float)
+    if len(P) < 80:
+        return None
+    A, m = box_axes(P), P.mean(0)
+    q = (P - m) @ A.T
+    return opening_of(P, A, m + 0.5 * (q.max(0) + q.min(0)) @ A)
+
+
+def follow_opening(P, opening, tol=0.005, most=0.03):
+    """23/12/2026 (the cup: seen hollow in 75 decisions of 125, the others took it as a full box): a rim seen before, put on the points
+    of now, of which only a part may be there: its radius and axis kept, its height and middle fitted. None if they do not lie on it."""
+    u, R, c0 = opening
+    P = np.asarray(P, float)
+    if len(P) < 40:
+        return None
+    h = P @ u
+    top = float(np.percentile(h, 99.5))
+    c, q = c0 + (top - c0 @ u) * u, P[h > top - 0.012]
+    if len(q) < 25:
+        return None
+    for _ in range(40):
+        v = q - c
+        v -= (v @ u)[:, None] * u
+        d = np.maximum(np.linalg.norm(v, axis=1), 1e-6)
+        c = c + np.mean(((d - R) / d)[:, None] * v, axis=0)
+    v = q - c
+    d = np.linalg.norm(v - (v @ u)[:, None] * u, axis=1)
+    if float(np.median(np.abs(d - R))) > tol or float(np.linalg.norm(c - c0)) > most:
+        return None
+    return u, R, c
+
+
+def same_place(now, ref, tol):
+    """True when the points of now lie on the cloud ref where it is: the object has not moved, whatever the tracked palm says."""
+    if now is None or ref is None or len(now) < 60 or len(ref) < 60:
+        return False
+    from scipy.spatial import cKDTree
+    return float(np.median(cKDTree(ref).query(now[::max(1, len(now) // 400)])[0])) <= tol
+
+
 def sphere_fit(P):
     """Fit a partially visible sphere. Reject flat patches, long objects and poorly supported fits."""
     if len(P) < 80 or not np.isfinite(P).all():
@@ -522,7 +564,7 @@ def face_approaches(y):
         yield np.cos(angle) * down + np.sin(angle) * side
 
 
-def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False, rim_reserve=0., rim_lean_deg=0., mid_tilt=False):
+def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False, rim_reserve=0., rim_lean_deg=0., mid_tilt=False, opening=None):
     """All the grasps that fit: list of dict(p, R, tilt, width, off, clear, ...). side = how far (deg) the approach is from the best
     one for this object: the cost's main term."""
     P = np.asarray(P, float)
@@ -533,6 +575,8 @@ def candidates(P, H, r, reach=False, preopen=True, upright=False, aligned=False,
     behind = lambda a: a[:2] @ mid[:2] < -0.5 * np.linalg.norm(mid[:2]) * np.hypot(a[0], a[1]) - 1e-9     # from behind the hand
     # a container: on its rim, straight down its opening, one finger in and one out (the user: "perfect for the cup")
     o = opening_of(P, A, ctr)
+    if o is None:
+        o = opening   # seen before in this offer (follow_opening)
     if o is not None:
         u, R, rim = o
         # A fixed 22 mm insertion can put the fingertips through a low ring
@@ -849,6 +893,13 @@ def rule_motion_cost(poses):
     jaw = .04 * np.minimum(distance(y), np.linalg.norm(y[:, None] + y[None, :], axis=2))
     motion = 100. * (distance(p) + distance(p - .075 * R[:, :, 2]) + jaw)
     return motion, np.array([c['clear'] < HAND_PREFER for c in poses])
+
+
+def good_first(ids, scores, judged, rule_count, good):
+    """23/12/2026: the accepted grasps with the rules' ones judged at least `good` first, the order kept within each group; the published
+    score never rises down the list (as accepted_grasps)."""
+    out = sorted(ids, key=lambda i: not (i < rule_count and judged[i] >= good))
+    return out, np.minimum.accumulate(np.asarray(scores, float)[out]) - 1e-5 * np.arange(len(out))
 
 
 def accepted_grasps(scores, minimum, rule_count, previous=None, quality_weight=0., motion_cost=None, motion_weight=0.):

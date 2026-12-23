@@ -483,6 +483,7 @@ grasp_wait_still_m_s: 0.0         # 22/12: > 0: no grasp chosen (and the chosen 
 grasp_wait_still_s: 0.3
 grasp_deeper_m: 0.0               # 22/12: every grasp this much deeper along its approach
 grasp_wait_drop_m: 0.05            # ... the grasp chosen on the still hand is dropped once the palm is this far from where it was
+grasp_wait_object_still_m: 0.0     # 23/12: > 0: the hand counts as moving only if the object the D405 sees has moved this far too (the tracked palm of a still left hand on a cup jumped 6-7 cm); 0 = the palm alone
 grasp_relook_s: 0.0               # 22/12: > 0: a committed grasp with no new one for this long is dropped, the arm looks again from over the hand
 grasp_keep_heading: false        # 22/12: true = the grasps take the tool's present heading (the wrist locked, the fake hand)
 follow_alone_kuka: false         # 22/12: true = a plain 'follow' as on the KUKA (over the hand, vertical, no dead band); 'grasp' as set
@@ -511,6 +512,8 @@ grasp_camera_xy: [0.059, -0.011]  # 10/12: the D405 in the TCP frame (d405_extri
 grasp_camera_min_m: 0.08        # 10/12: the shorter wrist turn unless its D405 would come nearer the palm than this
 grasp_q7_max_rad: 2.5            # 10/12 (left-hand offers: joint 7 at -2.87 of +-2.90, the gripper 90 deg off the grasp): of the two symmetric headings the one keeping joint 7 within this
 hand_descend_time_s: 2.0         # 10/12: the descent as a minimum-jerk profile of 2 s (12 cm: peak 0.11 m/s; KUKA 1.86 s, 0.083 m/s); 0 = descend_speed_m_s
+grasp_descend_slow_m: 0.0        # 23/12: > 0: the last this many m of the descent ...
+grasp_descend_slow_v_m_s: 0.04   # ... at this speed (an open finger met the object at 9-10 cm/s: 20-75 N at once)
 hand_close_timeout_s: 2.0        # close anyway 2 s after the target reached the grasp point
 # 10/12/2026: FR3 give (robot to human) released by the external force, not by the cameras (follow/give_force.py). Off by default.
 give_force_release: false

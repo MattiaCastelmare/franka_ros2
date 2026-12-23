@@ -334,6 +334,7 @@ class ParamsMixin:
         self.wait_still_v = float(par('grasp_wait_still_m_s'))   # 22/12, see grasp_cycle.hand_moves_no_grasp
         self.wait_still_s = float(par('grasp_wait_still_s'))
         self.wait_drop_m = float(par('grasp_wait_drop_m'))
+        self.wait_object_still_m = float(par('grasp_wait_object_still_m'))   # 23/12, see grasp_cycle.object_stayed
         self.grasp_deeper = float(par('grasp_deeper_m'))   # 22/12, see grasp_cycle.on_grasp
         self.grasp_relook_s = float(par('grasp_relook_s'))   # 22/12, see targets.follow_goal
         self.grasp_keep_heading = bool(par('grasp_keep_heading'))   # 22/12, see grasp_cycle.on_grasp

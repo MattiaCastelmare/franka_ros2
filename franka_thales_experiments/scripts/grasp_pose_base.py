@@ -256,6 +256,7 @@ def camera_collision(x, y, z, bounds):
 
 CAM_MARGIN = float(os.environ.get('GRASP_CAM_MARGIN_M', '0.008'))
 CAM_MIN_PTS = 2
+REFUSED_BY = ('', 'the D405 skeleton', 'the D455 skeleton', 'no object between the fingers', 'the hand surface', 'the palm side', 'a collision', 'the closing path')
 MIN_DEPTH = float(os.environ.get('GRASP_MIN_DEPTH_M', '-0.01'))   # 10/12: a grasp made shallower: its depth (RL: 0.02 = the TCP the evaluator chose) at least this (-0.01: the TCP at most 3 cm back)
 
 
@@ -1021,11 +1022,17 @@ class GraspPoseNode(Node):
         scores = g['score']
 
         ok = np.ones(len(scores), bool)
+        why = self._why = np.zeros(len(scores), int)   # 23/12, for the log only: the first check (REFUSED_BY) that refused each candidate
+
+        def mark(stage):
+            why[(why == 0) & ~ok] = stage
+
         if skeleton is not None:  # whole gripper off the hand skeleton, the object between the fingers
             # 10/12/2026 (twin A/B, no feasibility: the Franka Hand closed on the person's fingers in GRIP, hammer 1055 N, screwdriver /
             # pen 31-64 N, clearance -0.6..1.1 cm though the TCP reached the grasp within 5 mm): the hand check with the fingers as they
             # come down, OPEN (hand_check_open_width_m, 0.08 = the Franka Hand open), not at the grasp's width (1-3 cm)
             ok = skeleton_clear(tips, axes, np.maximum(g['width'], self.check_open_w), *skeleton)
+            mark(1)
             r21 = hand_frame_at(self, stamp(depth_msg))
             if self.d455_gap > 0.0 and r21 is not None and abs(r21[0] - stamp(depth_msg)) <= 0.15 and ok.any():
                 sk = skeleton_of(r21[1])
@@ -1039,6 +1046,7 @@ class GraspPoseNode(Node):
                     finally:
                         HAND_GAP = g0
                     self.stats['d455 skeleton'] = self.stats.get('d455 skeleton', 0) + 1
+                    mark(2)
             if not ok.any():
                 self.stats['near hand'] += 1
                 return
@@ -1049,6 +1057,7 @@ class GraspPoseNode(Node):
             idx = np.where(ok)[0]
             ok[idx] = len(obj) > 0 and between_fingers(obj, g['t'][idx] @ R.T + t_cam, axes[idx], g['depth'][idx],
                                                        g['width'][idx])
+            mark(3)
             if not ok.any():
                 self.stats['off object'] += 1
                 return
@@ -1077,6 +1086,7 @@ class GraspPoseNode(Node):
                 dmin = tree.query(G.reshape(-1, 3))[0].reshape(len(ix), -1).min(1)
                 bad = dmin < sg
                 ok[ix[bad]] = False
+                mark(4)
                 self.stats['near hand surface'] = self.stats.get('near hand surface', 0) + int(bad.sum())
                 if not ok.any():
                     self.stats['near hand'] += 1
@@ -1104,11 +1114,13 @@ class GraspPoseNode(Node):
                 nn_ = palm[1] / max(np.linalg.norm(palm[1]), 1e-9)
                 ps_ |= np.abs(axes[:, :, 0] @ nn_) < np.sin(np.radians(25.))
             ok &= ps_
+            mark(5)
             if not ok.any():
                 self.stats['palm side'] += 1
                 return
         _tc = time.monotonic()
         ok = self._collision_free(points, g, ok, tips, axes)
+        mark(6)
         self.t_pub.setdefault('collision', []).append(1e3 * (time.monotonic() - _tc))
         if not ok.any():
             self.stats['collision'] += 1
@@ -1118,6 +1130,7 @@ class GraspPoseNode(Node):
             ix = np.flatnonzero(ok)
             tcp = tips[ix] - (1.0 - self.tcp_at_depth) * g['depth'][ix, None] * axes[ix, :, 0]
             ok[ix] = closing_clear(tcp, axes[ix], hand_frame_at(self, t), t, self.closing_wrist_radius, self.d455_gap)
+            mark(7)
             self.stats['closing path'] = self.stats.get('closing path', 0) + int((~ok[ix]).sum())
             if not ok.any():
                 return

@@ -193,6 +193,17 @@ class GraspCycleMixin:
             if abs(e) > self.grasp_z_band:
                 self.z_off += self.grasp_z_gain * (e - np.sign(e) * self.grasp_z_band)
 
+    def object_stayed(self, now, since=None):
+        """23/12/2026: grasp_wait_object_still_m > 0: True when the object the D405 sees is where it was (at `since`, a point, or over the last
+        grasp_wait_still_s), whatever the tracked palm does. False when it is not seen: the palm decides, as before."""
+        most = getattr(self, 'wait_object_still_m', 0.0)
+        P = [x for x in getattr(self, 'recent_objs', []) if now - x[0] <= self.wait_still_s]
+        if most <= 0.0 or len(P) < 4 or now - P[-1][0] > 0.3:
+            return False
+        new = np.median([x[1] for x in P[len(P) // 2:]], axis=0)
+        old = np.median([x[1] for x in P[:len(P) // 2]], axis=0) if since is None else since
+        return float(np.linalg.norm(new - old)) <= (most if since is not None else 0.5 * most)
+
     def hand_moves_no_grasp(self, now):
         """22/12/2026 (the user: "an early command must not be a problem: it stops at the pregrasp, finds the grasp, then goes down and closes"):
         grasp_wait_still_m_s > 0: no grasp is chosen while the hand moves faster than this, or has moved grasp_wait_moved_m in the last
@@ -206,16 +217,19 @@ class GraspCycleMixin:
         half = [np.median([x[1] for x in H if (now - x[0] > 0.5 * T) == old] or [self.palm_raw], axis=0) for old in (True, False)]
         if self.gc.t_commit is not None and getattr(self, '_wait_palm', None) is not None:
             # chosen: dropped only for a hand really gone from there (the tracked palm of a still hand wanders 2 cm behind the gripper)
-            moves = (float(np.linalg.norm(self.palm_raw - self._wait_palm)) > self.wait_drop_m)
+            moves = (float(np.linalg.norm(self.palm_raw - self._wait_palm)) > self.wait_drop_m
+                     and not (getattr(self, '_wait_obj', None) is not None and self.object_stayed(now, self._wait_obj)))
             if not moves:
                 return False
         else:
             # the medians of the two halves of the last T s: a real motion, not the tracked palm's noise (the ball: 30 s of grasps, none taken)
-            moves = float(np.linalg.norm(half[1] - half[0])) > v * 0.5 * T or now - H[0][0] < 0.6 * T
+            moves = (float(np.linalg.norm(half[1] - half[0])) > v * 0.5 * T and not self.object_stayed(now)) or now - H[0][0] < 0.6 * T
         if moves:
             self._moves_t = now
         elif now - getattr(self, '_moves_t', -1e9) > T:
             self._wait_palm = self.palm_raw.copy()
+            seen = [x[1] for x in getattr(self, 'recent_objs', []) if now - x[0] <= 0.5]
+            self._wait_obj = np.median(seen, axis=0) if seen else None
             return False
         if self.gc.t_commit is not None or self.gc.buf:
             if self.gc.t_commit is not None:
@@ -637,6 +651,17 @@ class GraspCycleMixin:
                 s_next = max(d['h0'], 0.0) * (10.0 * tau ** 3 - 15.0 * tau ** 4 + 6.0 * tau ** 5)
             else:
                 s_next = d['s'] + self.descend_v * dt
+            slow = getattr(self, 'descend_slow', 0.0)
+            if slow > 0.0:
+                # 23/12/2026 (twin, 263 trials: 82 % complete without a touch of the open gripper, 33 % with one; it touches at 9-10 cm/s,
+                # 20-75 N at the first instant, before the soft contact can act): the last grasp_descend_slow_m at grasp_descend_slow_v_m_s,
+                # braking at 0.5 m/s2 before it
+                v_ = float(np.sqrt(self.descend_slow_v ** 2 + 2.0 * 0.5 * max(d['h0'] - d['s'] - slow, 0.0)))
+                if s_next > d['s'] + v_ * dt:
+                    s_next = d['s'] + v_ * dt
+                    if T > 0.0 and d['h0'] > 0.0:   # the min-jerk phase of that height
+                        x_ = min(max(s_next / d['h0'], 0.0), 1.0)
+                        tau = float(np.interp(x_, [10 * v ** 3 - 15 * v ** 4 + 6 * v ** 5 for v in np.linspace(0, 1, 201)], np.linspace(0, 1, 201)))
             if d.get('free'):   # 23/12: up off the object, at 10 cm/s, while the sideways step is made
                 s_next, tau = max(d['s'] - 0.10 * dt, d['free']['s']), d.get('tau', 0.0)
                 if T > 0.0 and d['h0'] > 0.0:

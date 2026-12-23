@@ -90,6 +90,7 @@ class FrankaHandMixin:
         if self.descend_force > 0.0 or self.soft_n > 0.0 or self.grip_pinch_n > 0.0:
             self.create_subscription(WrenchStamped, str(par('hand_wrench_topic')), self.on_hand_wrench, qos_profile_sensor_data)
         self.descend_time = float(par('hand_descend_time_s'))
+        self.descend_slow, self.descend_slow_v = float(par('grasp_descend_slow_m')), float(par('grasp_descend_slow_v_m_s'))   # 23/12: see grasp_goal
         self.early_yaw_on = bool(par('grasp_early_yaw'))            # 10/12: the wrist turns towards the grasp while following (targets.early_yaw)
         self.early_yaw_tau = float(par('grasp_early_yaw_tau_s'))
         cxy = [float(v) for v in par('grasp_camera_xy')]          # 10/12: the D405 in the TCP frame (x y), for targets.camera_away; [] = off
