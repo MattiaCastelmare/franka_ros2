@@ -399,6 +399,14 @@ class RLPoseNode(HP.PriorPoseNode):
         # 23/12 (twin, 328 descents: a rules' grasp with the evaluator over 0.3 94 % complete, under it 74 %): rules_good_score > 0: at the
         # choice, the rules' grasps with at least this much from the evaluator come before the others, each group in the rules' own order
         self.rules_good = float(par('rules_good_score', 0.0))
+        # 23/12 (186 descents: published at >= 0.3 just before it 94 % complete, under it 68 %; of 62 under it, 59 had a grasp >= 0.3 at the
+        # decision, 15 of them not the rules'; and the published score was capped by the grasps before it in the list):
+        # rules_true_score: the message carries the evaluator's own score; rules_good_any: a good grasp of any origin comes before a bad
+        # one of the rules; rules_bad_s > 0: the published grasp under rules_good_score for so long gives way to a good one of the list,
+        # and with rules_redo_bad, when there is none, the rules decide again on the last views (at most every 0.8 s)
+        self.rules_true_score, self.rules_good_any = bool(par('rules_true_score', False)), bool(par('rules_good_any', False))
+        self.rules_bad_s, self.rules_redo_bad = float(par('rules_bad_s', 0.0)), bool(par('rules_redo_bad', False))
+        self._bad_since, self._redo_for = None, None
         self.rules_lead_s, self._lead, self._rules_sh = float(par('rules_lead_s', 0.0)), None, np.zeros(3)
         # 23/12 (the cup in the left hand, 15 of 31: the tracked palm 6-7 cm off a hand that moved 3, every jump a new decision, a cup
         # 'full' in 4 of 10): rules_hollow_s > 0: an object once seen hollow stays hollow for the offer, on its rim only, unless no rim
@@ -945,6 +953,27 @@ class RLPoseNode(HP.PriorPoseNode):
         distance = HG.seg_dist(skin, *bones).min(1)
         return np.count_nonzero(distance < HG.BONE_R + self.rules_skin) >= self.rules_min_skin
 
+    def _judge_published(self, own, t):
+        """rules_bad_s: since when the evaluator has been against the grasp that goes out (of this decision)."""
+        d = self._rules_set[0]
+        if own >= self.rules_good:
+            self._bad_since = None
+        elif self._bad_since is None or self._bad_since[0] != d or t - self._bad_since[2] > 0.5:
+            self._bad_since = (d, t, t)
+        else:
+            self._bad_since = (d, self._bad_since[1], t)
+
+    def _gives_way(self, ids, judged, t):
+        """The published grasp has been bad for rules_bad_s: True when the list has a good one; without one, a new decision is asked for."""
+        b, rs = self._bad_since, self._rules_set
+        if self.rules_bad_s <= 0. or b is None or b[0] != rs[0] or t - b[1] < self.rules_bad_s:
+            return False
+        if any(judged[i] >= self.rules_good for i in ids):
+            return True
+        if self.rules_redo_bad and t - rs[0] >= 0.8:
+            self._redo_for = rs[0]
+        return False
+
     def _lead_goes_on(self, kind, i, t):
         """rules_lead_s: the grasp just published leads from now; one that is not the rules' joins them, so that it has a place of its own."""
         rs = self._rules_set
@@ -1046,6 +1075,14 @@ class RLPoseNode(HP.PriorPoseNode):
         elif rs is not None and np.linalg.norm(palm - rs[1]) > self.rules_redo:
             self.get_logger().info(f'rules_mode: decided again: the palm moved {100 * float(np.linalg.norm(palm - rs[1])):.1f} cm')
             rs = self._rules_set = None
+        elif rs is not None and self.rules_redo_bad:
+            if self._redo_for == rs[0]:
+                self.get_logger().info(f'rules_mode: decided again: no grasp the evaluator approves for {self.rules_bad_s:.1f} s')
+                rs = self._rules_set = None
+            else:   # the last views, ready for a new decision
+                of = getattr(self, '_obj_frame', None)
+                if of is not None and len(of):
+                    self._rules_views = [v for v in getattr(self, '_rules_views', []) if 0.0 <= t - v[0] <= self.rules_settle] + [(t, palm.copy(), of, getattr(self, '_hand_frame', None))]
         if rs is None:
             # 12/12 night (RTb dumps: the box from one D405 view, gated, 11.0 x 6.1 cm = the true 11 x 6; the fused views 11.7 x 8.7:
             # fusion moves old points with the palm but does not turn them): the views of the last rules_settle_s, the decision on
@@ -2023,6 +2060,7 @@ class RLPoseNode(HP.PriorPoseNode):
                 gq_score[:] *= 0.5
                 gq_score[ids] = np.minimum(gq_score[ids] * 2.0, lower)
             q_eval = np.array(gq_score, dtype=np.float64)   # the evaluator alone, before the preferences below
+            own = None
             if self.side_bonus > 0.0 and len(kinds) == len(gq_score):
                 # 11/12 (the user's rule, as rim_bonus for the cup): a side_v2 grasp (or its CEM refinement) the evaluator does not
                 # reject (>= side_min_score) gets side_bonus: offline on the twin's can bag gq5d5 gave them 0.25-0.33, never the best
@@ -2144,8 +2182,10 @@ class RLPoseNode(HP.PriorPoseNode):
                 if self.rules_mix:
                     ids, gq_score = self._mix_arbitrate(ids, gq_score, q_all, acts, cv, A)
                 if self.rules_good > 0. and len(q_eval) == len(q_all):
-                    ids, gq_score = self.GR.good_first(ids, q_all, q_eval, n_r, self.rules_good)
+                    ids, gq_score = self.GR.good_first(ids, q_all, q_eval, n_r, self.rules_good, self.rules_good_any)
                 L_ = self._lead
+                if self.rules_bad_s > 0. and len(q_eval) == len(q_all) and self._gives_way(ids, q_eval, self._rules_seen_t):
+                    L_ = None
                 if (self.rules_lead_s > 0. and L_ is not None and L_[0] == self._rules_set[0] and L_[1] < n_r
                         and 0. <= self._rules_seen_t - L_[2] <= self.rules_lead_s):
                     k_ = ids.index(L_[1]) if L_[1] in ids else None
@@ -2154,6 +2194,8 @@ class RLPoseNode(HP.PriorPoseNode):
                     self._rules_pick_for, self._rules_pick = self._rules_set, ids[0]
                 kinds = [f'rule {i}' if i < n_r else k for i, k in enumerate(kinds)]
                 acts, widths, kinds = ([values[i] for i in ids] for values in (acts, widths, kinds))
+                if (self.rules_true_score or self.rules_bad_s > 0.) and len(q_eval) == len(q_all):
+                    own = np.asarray(q_eval, dtype=np.float64)[ids]
             threshold = self.min_quality
             if self.rules_mode and self.rules_wait and not self._rules_n:
                 threshold = max(threshold, self.rules_min)
@@ -2165,6 +2207,7 @@ class RLPoseNode(HP.PriorPoseNode):
                     return None
                 acts, widths, gq_score = [a for a, k in zip(acts, good) if k], [w for w, k in zip(widths, good) if k], gq_score[good]
                 kinds = [c for c, k in zip(kinds, good) if k]
+                own = own[good] if own is not None else None
                 if self._rules_n and self.rules_keep_published:
                     ids = np.asarray(ids)[good]
         if os.environ.get('RL_POSE_DEBUG') == '1':  # what the policy saw and chose (full-simulation diagnosis)
@@ -2225,6 +2268,8 @@ class RLPoseNode(HP.PriorPoseNode):
                 self._pending_kinds = list(kinds)   # 11/12: which generator made each candidate (dumped as 'kinds')
         self._pub_kinds, self._pub_poses = list(kinds), (pw, Rw)
         rows['src'] = np.arange(len(acts))   # which candidate, through every mask (publish logs whose grasp went out)
+        if gq_score is not None and own is not None and len(own) == len(acts):
+            rows['own'] = own
         if self._rules_n and self.rules_keep_published:
             # Follow the rule through every mask, including asynchronous publication.
             rows['rule'] = np.column_stack((np.full(len(ids), self._rules_set[0]), ids))
@@ -2299,6 +2344,8 @@ class RLPoseNode(HP.PriorPoseNode):
                 k_ = self._pub_kinds[int(g['src'][best])]
                 self._pub_n = getattr(self, '_pub_n', {})
                 self._pub_n[k_.split()[0]] = self._pub_n.get(k_.split()[0], 0) + 1
+                if self.rules_bad_s > 0. and 'own' in g and self._rules_n and self._rules_set is not None:
+                    self._judge_published(float(g['own'][best]), self._rules_seen_t)
                 if self.rules_lead_s > 0. and self._rules_n and self._rules_set is not None:
                     self._lead_goes_on(k_, int(g['src'][best]), self._rules_seen_t)
                 if k_ != getattr(self, '_pub_last', None):

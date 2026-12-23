@@ -895,10 +895,10 @@ def rule_motion_cost(poses):
     return motion, np.array([c['clear'] < HAND_PREFER for c in poses])
 
 
-def good_first(ids, scores, judged, rule_count, good):
-    """23/12/2026: the accepted grasps with the rules' ones judged at least `good` first, the order kept within each group; the published
-    score never rises down the list (as accepted_grasps)."""
-    out = sorted(ids, key=lambda i: not (i < rule_count and judged[i] >= good))
+def good_first(ids, scores, judged, rule_count, good, anyone=False):
+    """23/12/2026: the accepted grasps with the rules' ones judged at least `good` first (anyone: then the others judged so, then the rest),
+    the order kept within each group; the published score never rises down the list (as accepted_grasps)."""
+    out = sorted(ids, key=lambda i: (0 if i < rule_count else 1 if anyone else 2) if judged[i] >= good else 2)
     return out, np.minimum.accumulate(np.asarray(scores, float)[out]) - 1e-5 * np.arange(len(out))
 
 

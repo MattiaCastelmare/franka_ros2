@@ -1202,6 +1202,8 @@ class GraspPoseNode(Node):
         # 10/12/2026: gripper_camera False = only this heading keeps the D405 clear of the cloud (camera_hits): not to be turned 180 deg
         cam_free_both = int(best) not in getattr(self, '_cam_locked', set())
         sc_pub = float(g['score_eval'][best]) if 'score_eval' in g and len(g['score_eval']) > best else float(scores[best])
+        if 'own' in g and getattr(self, 'rules_true_score', False):   # 23/12: what the evaluator says of this grasp, not its place in the list
+            sc_pub = float(g['own'][best])
         out = GraspPose(width=float(g['width'][best]), score=sc_pub, gripper_camera=cam_free_both)
         self.best_pick = (tips[best].copy(), int(g['idx'][best])) if 'idx' in g else None  # for handover_grasp_rl (extent)
         out.header.stamp, out.header.frame_id = depth_msg.header.stamp, self.base_frame
