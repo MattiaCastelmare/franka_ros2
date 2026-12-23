@@ -145,7 +145,9 @@ def _launch_setup(context):
     # object_in_hand: its own process (27/11 on the KUKA: two networks in one Python process slowed each other down 5-10x).
     # 28/11: d455_object is a part of object_in_hand (nodes/d455_object.py, D455Part): its parameters there as d455.<name>, its
     # network in object_in_hand's worker after each of its frames (one inference thread); start_d455_object:=false leaves it out
-    d455 = {'d455_part': as_bool(arg('start_d455_object')), 'd455.zoom': float(arg('d455_zoom')), 'd455.zoom2': float(arg('d455_zoom2')),
+    # 23/12: d455_process:=true (franka_voice.sh): the part in a process of its own, as on the final KUKA, on every D455 frame
+    d455_apart = as_bool(arg('d455_process')) and as_bool(arg('start_d455_object')) and as_bool(arg('start_grasp'))
+    d455 = {'d455_part': as_bool(arg('start_d455_object')) and not d455_apart, 'd455.zoom': float(arg('d455_zoom')), 'd455.zoom2': float(arg('d455_zoom2')),
             'd455.obj_score': float(arg('d455_obj_score')), **({'d455.d405_skip_s': 0.0} if as_bool(arg('both_cameras')) else {})}
     sections = {
         'object_in_hand': {'yolo_tensorrt': True, 'both_cameras': as_bool(arg('both_cameras')),
@@ -159,6 +161,12 @@ def _launch_setup(context):
     pfile.close()
     perception_nodes = [Node(package='franka_thales_experiments', executable=n, name=n, output='screen', additional_env=PERCEPTION_ENV,
                              parameters=[pfile.name]) for n in wanted]
+    if d455_apart:   # python3 -m: no new executable to build
+        perception_nodes.append(ExecuteProcess(
+            cmd=['python3', '-m', 'franka_thales_experiments.nodes.d455_object', '--ros-args', '-p', f'use_sim_time:={str(sim_time).lower()}',
+                 '-p', f"d455.zoom:={d455['d455.zoom']}", '-p', f"d455.zoom2:={d455['d455.zoom2']}", '-p', f"d455.obj_score:={d455['d455.obj_score']}",
+                 '-p', 'd455.d405_skip_s:=0.0', '-p', 'd455.rate_hz:=120.0'],   # over the camera's 60: every frame
+            name='d455_object', output='screen', additional_env=PERCEPTION_ENV))
 
     actions.append(TimerAction(period=2.0, condition=IfCondition(str(perception).lower()), actions=[
         # 14/11: start_tracker:=false (scripts/decision_replay.sh): the hand state is replayed from a run bag (no D455 depth in it)
@@ -224,6 +232,7 @@ def generate_launch_description():
         DeclareLaunchArgument('grasp_method', default_value='rl',
                               description='grasp pose node: rl (the only one)'),
         DeclareLaunchArgument('start_d455_object', default_value='true'),
+        DeclareLaunchArgument('d455_process', default_value='false', description='23/12: the D455 object detector in a process of its own, on every frame (as the final KUKA)'),
         DeclareLaunchArgument('replay_arm_gate', default_value='false', description='20/11: bag replays: D405 frames only where the simulated arm is where the recorded one was'),
         DeclareLaunchArgument('sim_clock', default_value='false', description='20/11: true: every node on use_sim_time (/clock from a bag player, scripts/replay_slow.sh)'),
         DeclareLaunchArgument('both_cameras', default_value='false', description='19/11: the networks always on both cameras (grasp both_cameras, d455_object never paused)'),

@@ -16,7 +16,7 @@
 C=${FR3_CONTAINER:-franka_ros2}
 HERE=$(cd "$(dirname "$0")" && pwd)
 R="source /opt/ros/humble/setup.bash && source /ros2_ws/install/setup.bash"
-PAT='scripts/rec_d45[5]|[r]os2 launch franka_thales_experiments|lib/franka_thales_experiment[s]/|franka_thales_experiments/scripts/[g]rasp_pose|scripts/fake_franka_han[d]|scripts/d455_grasp_fint[o]|virtual_too[l]|scripts/lab_view[s]|[r]os2 bag record -o /ros2_ws/src/experiment_logs|ros2_control_nod[e]|[q]ddot_to_torque'
+PAT='scripts/rec_d45[5]|[r]os2 launch franka_thales_experiments|lib/franka_thales_experiment[s]/|franka_thales_experiments/scripts/[g]rasp_pose|scripts/fake_franka_han[d]|scripts/d455_grasp_fint[o]|virtual_too[l]|scripts/lab_view[s]|[r]os2 bag record -o /ros2_ws/src/experiment_logs|ros2_control_nod[e]|[q]ddot_to_torque|nodes[.]d455_objec[t]'
 stop_all() { docker exec $C bash -c "pkill -INT -f '$PAT'; sleep 3; pkill -9 -f '$PAT'; true" > /dev/null 2>&1
              [ -f "$HERE/../.voice_out/../.voice_player.pid" ] && kill "$(cat "$HERE/../.voice_out/../.voice_player.pid")" 2>/dev/null; }
 if [ "$1" = --stop ]; then stop_all; echo "stopped"; exit 0; fi
@@ -107,10 +107,11 @@ RUN=franka_voice_$(date +%Y%m%d_%H%M%S); LOG=/ros2_ws/src/experiment_logs/$RUN
 docker exec $C bash -c "mkdir -p $LOG"
 echo "0/6 stopping what is left of a previous run ..."
 stop_all
+# 23/12: the D455 object network in a process of its own, on every frame, as on the KUKA (21 -> 60 Hz); D455_PROCESS=false: as before
 echo "1/6 perception (cameras, tracker, object in hand, grasp pose, obstacle distance) ..."
 CAM_ARGS="d455_profile:=${D455_PROFILE:-848x480x60} d405_res:=640x480 d405_fps:=30 ${D455_SERIAL:+camera_serial:=$D455_SERIAL} ${D405_SERIAL:+d405_serial:=$D405_SERIAL}"
 [ "${VIEWS:-1}" = 1 ] && CAM_ARGS="$CAM_ARGS rt_distance_overlay:=true"
-docker exec -d "${D405_ENV[@]}" -e OBSERVER_MIN_REACH_M="${OBSERVER_MIN_REACH_M-0.30}" -e HANDOVER_MODELS_ROOT="$MODELS" -e HANDOVER_OBJ_CONF="${HANDOVER_OBJ_CONF:-0.3}" -e POSE_ARGS="$POSE_ARGS" $C bash -c "$R && setsid ros2 launch franka_thales_experiments handover.launch.py stack:=perception start_grasp:=true start_grasp_pose:=$([ "$WRIST" = 0 ] && echo false || echo true) $([ "$WRIST" = 0 ] && echo "d405:=false gripper_camera:=false") grasp_method:=rl gesture_hand_model:=$([ -n "$GESTURES" ] && echo true || echo false) $CAM_ARGS > $LOG/perception.log 2>&1"
+docker exec -d "${D405_ENV[@]}" -e OBSERVER_MIN_REACH_M="${OBSERVER_MIN_REACH_M-0.30}" -e HANDOVER_MODELS_ROOT="$MODELS" -e HANDOVER_OBJ_CONF="${HANDOVER_OBJ_CONF:-0.3}" -e POSE_ARGS="$POSE_ARGS" $C bash -c "$R && setsid ros2 launch franka_thales_experiments handover.launch.py stack:=perception d455_process:=${D455_PROCESS:-true} start_grasp:=true start_grasp_pose:=$([ "$WRIST" = 0 ] && echo false || echo true) $([ "$WRIST" = 0 ] && echo "d405:=false gripper_camera:=false") grasp_method:=rl gesture_hand_model:=$([ -n "$GESTURES" ] && echo true || echo false) $CAM_ARGS > $LOG/perception.log 2>&1"
 if [ "${RECORD:-1}" != 0 ]; then
   TOPICS="/handover/observer /handover/end_effector_state /cbf/per_link_distances /handover/grasp_result /NS_1/joint_states /NS_1/franka/joint_states /NS_1/franka_gripper/joint_states
   /ruckig_follower/joint_states /NS_1/qddot_nom /NS_1/torque_cmd /handover/tcp_target /handover/tcp_target_twist /handover/grasp_phase /handover/follow_debug

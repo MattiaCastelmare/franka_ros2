@@ -13,7 +13,12 @@ coordinates (utils/shared_inference.py) and submits the frame here, where this p
 runs right after, in the same thread (in a thread of its own it slowed object_in_hand: GIL). While object_in_hand is on the
 D405, poll() runs this part's network on its own D455 frames, in object_in_hand's worker. So there is only one thread (two in one Python process slowed each
 other 5-10x on 27/11). Both logics stay as they were: the 8 replays of 28/11 showed that each alone loses grasps the two
-together make."""
+together make.
+
+23/12/2026 (FR3 lab: 21 Hz on the D455 against the KUKA's 56): the part can also run in a process of its own again, as on the final KUKA
+(D455Object, handover.launch.py d455_process:=true). In object_in_hand it shares one thread with the D405, stops while the D405 sees the
+object and is held at rate_hz (30 Hz on a 60 Hz camera: every third frame). On the images of the real run 190023: 19 -> 60 Hz, every
+frame, the object seen 1.3 s earlier, the D405 as before."""
 import threading
 import time
 
@@ -24,6 +29,7 @@ import os
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
+from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.serialization import deserialize_message
 from scipy.spatial.transform import Rotation
@@ -416,3 +422,45 @@ class D455Part:
             self.n, self.n_pos, self.ms = 0, 0, []
         self.skipped = 0
 
+
+
+class D455Object(Node):
+    """D455Part in a node and a process of its own (23/12/2026): its parameters under d455., every D455 frame, never paused."""
+
+    def __init__(self):
+        super().__init__('d455_object')
+        self.shared = ()   # no inference shared with object_in_hand
+        self.stopping = threading.Event()
+        self.part = D455Part(self)
+        self.thread = threading.Thread(target=self.worker, daemon=True)
+        self.thread.start()
+
+    def worker(self):
+        while rclpy.ok() and not self.stopping.is_set():
+            last = self.part.done
+            self.part.poll()
+            if self.part.done is last:   # nothing new
+                time.sleep(0.001)
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    from franka_thales_experiments.utils import quiet_shutdown
+    quiet_shutdown.install()
+    node = D455Object()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    except Exception:
+        if quiet_shutdown.still_running():
+            raise
+    finally:
+        node.stopping.set()   # the CUDA work ends before the interpreter does
+        node.thread.join(timeout=2.0)
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()
