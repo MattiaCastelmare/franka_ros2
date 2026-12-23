@@ -506,5 +506,10 @@
 11,
 "l_palla"
 ]
-]
+],
+ "42duri": [["ref", 2, "mouse,cube"], ["ref", 3, "mouse,cube"], ["a", 4, "mouse,cube"], ["a", 5, "box,can,mouse"], ["a", 6, "cup,can"], ["b", 2, "banana_lab,tape_lab"], ["ref", 4, "mouse,can,cup"], ["a", 7, "ball"], ["b", 3, "tape_lab"]],
+ "42duri2": [["a", 5, "box,can"], ["a", 5, "mouse"], ["ref", 4, "mouse,can"], ["ref", 4, "cup"]],
+ "42duri3": [["ref", 2, "mouse,cube"], ["ref", 3, "mouse,cube"], ["a", 4, "mouse,cube"], ["a", 6, "cup,can"], ["b", 2, "banana_lab,tape_lab"], ["a", 7, "ball"], ["b", 3, "tape_lab"], ["a", 5, "box,can"], ["a", 5, "mouse"], ["ref", 4, "mouse,can"], ["ref", 4, "cup"]],
+ "42resto": [["ref", 2, "box,can"], ["ref", 3, "box,can"], ["ref", 3, "ball,cup"], ["a", 5, "cube"], ["a", 6, "ball,box"], ["a", 7, "mouse,cube"], ["a", 7, "cup"], ["a", 8, "mouse,cube"], ["b", 2, "phone_lab"], ["b", 3, "banana_lab,phone_lab"], ["ref", 4, "box,cube"], ["ref", 4, "ball"]],
+ "controllo": [["ref", 4, "cup"], ["a", 5, "mouse"]]
 }

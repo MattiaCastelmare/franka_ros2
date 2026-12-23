@@ -278,21 +278,31 @@ def build_model():
     link7.add_geom(name='d405_lens', type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.006, 0.001, 0.0],
                    pos=o + R5 @ np.array([0.0, 0.0, 0.0005]), quat=q5, rgba=[0.02, 0.02, 0.05, 1.0],
                    contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
-    # the mount: a plate from the flange down the hand's front face to the camera's back, and the shelf under the camera
-    radial = np.r_[o[:2] - scene.LINK8_IN_LINK7[:2], 0.0]
-    r = np.linalg.norm(radial)
-    u = radial / r                                  # from the flange axis towards the camera, in the flange plane
-    z_top, z_cam = scene.LINK8_IN_LINK7[2] + 0.004, o[2] - 0.023
-    yaw = np.arctan2(u[1], u[0])
-    qz = scene.matrix_quat(np.array([[np.cos(yaw), -np.sin(yaw), 0.0], [np.sin(yaw), np.cos(yaw), 0.0], [0.0, 0.0, 1.0]]))
-    plate_r = r - 0.021 - 0.004
-    if z_cam > z_top:   # 22/12: not for a camera taped to the flange itself (FR3_D405_EXTRINSICS of the lab of 22/12): no mount
-        link7.add_geom(name='d405_mount_plate', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.004, 0.022, (z_cam - z_top) / 2 + 0.004],
-                       pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + plate_r * u + np.array([0.0, 0.0, (z_top + z_cam) / 2]),
-                       quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
-        link7.add_geom(name='d405_mount_shelf', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.016, 0.022, 0.003],
-                       pos=np.r_[scene.LINK8_IN_LINK7[:2], 0.0] + (plate_r + 0.012) * u + np.array([0.0, 0.0, z_cam]),
-                       quat=qz, rgba=[0.2, 0.2, 0.22, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
+    # the mount. 23/12/2026, from the user's four photos of the real one (scale: the D405's 42 mm side): a printed bracket square with the
+    # hand, a 17 mm block between the hand and the camera, its lip in the recess of the hand's broad face, the shelf over the camera's
+    # back. With the camera where the hand-eye calibration of 23/12 puts it, the lip ends 1.7 cm from the flange axis = the bottom of the
+    # recess of the hand's mesh (before: an 8 mm plate, turned 12 deg from the hand, 1-2 cm short of the recess)
+    side = R5[:, 1] * np.array([1.0, 1.0, 0.0])
+    side = side / np.linalg.norm(side)
+    f0 = scene.LINK8_IN_LINK7
+    mid = o + R5 @ np.array([0.009, 0.0, 0.0])
+    side = side if side @ (mid - f0) > 0.0 else -side       # from the flange axis towards the camera
+    across = np.cross([0.0, 0.0, 1.0], side)
+    q_m = scene.matrix_quat(np.column_stack([side, across, [0.0, 0.0, 1.0]]))
+    inner, w0 = float(side @ (mid - f0)) - 0.021, float(across @ (mid - f0))   # the camera's side facing the hand
+    back = float(o[2] - f0[2]) - 0.023                                        # the camera's back, under the flange
+    if back > 0.0:   # 22/12: not for a camera taped to the flange itself (FR3_D405_EXTRINSICS of the lab of 22/12): no mount
+        for name, (a, b), half, (z0, z1) in (('block', (inner - 0.017, inner), 0.018, (0.0, back + 0.0075)),
+                                             ('top', (inner - 0.012, inner - 0.0035), 0.018, (-0.007, 0.0)),
+                                             ('lip', (inner - 0.022, inner - 0.017), 0.018, (0.0045, 0.0185)),
+                                             ('shelf', (inner, inner + 0.042), 0.021, (back - 0.009, back))):
+            link7.add_geom(name=f'd405_mount_{name}', type=mujoco.mjtGeom.mjGEOM_BOX, size=[(b - a) / 2, half, (z1 - z0) / 2],
+                           pos=f0 + (a + b) / 2 * side + w0 * across + np.array([0.0, 0.0, (z0 + z1) / 2]),
+                           quat=q_m, rgba=[0.06, 0.06, 0.07, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
+        # the plug and the cable's stiff end (utils/tool_geometry.D405_PLUG, 23/12, on the D455 images of the real arm)
+        link7.add_geom(name='d405_mount_plug', type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.0165, 0.008, 0.008],
+                       pos=o + R5 @ np.array([-0.0285, 0.0, -0.012]), quat=scene.matrix_quat(R5),
+                       rgba=[0.06, 0.06, 0.07, 1.0], contype=CAM_CT, conaffinity=CAM_CA, group=1, mass=0.0)
 
     names = {b.name for b in spec.bodies}
     for b2 in ('fr3_link6', 'fr3_link8', 'fr3_hand', 'fr3_leftfinger', 'fr3_rightfinger'):

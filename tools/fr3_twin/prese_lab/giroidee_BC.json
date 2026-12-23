@@ -1,0 +1,50 @@
+[
+ {
+  "id": "RWB",
+  "nome": "RW3 + piu aria attorno alle dita",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 -p hand_lateral_tol_m:=0.008 -p grasp_pad_track_max_m:=0.020 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.45 -p grasp_camera_3d:=true -p grasp_commit_abs_pad_s:=0.55 -p grasp_commit_n:=3 -p grasp_lock_remembers:=true  -p grasp_wait_object_still_m:=0.03  ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.0 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true -p rules_in_range:=true -p rules_track_freeze:=true -p republish_still_m:=0.06 -p republish_flow:=false  -p rules_shift_net:=/ros2_ws/src/franka_experiments/models/rl_grasp/shift1.pt -p rules_shift_max_m:=0.01   -p rules_others_min_score:=0.3  -p rules_hollow_s:=2.0 -p rules_object_still_m:=0.008  -p rules_lead_s:=0.6  -p rules_good_score:=0.3   -p rules_hand_prefer_m:=0.012 -p rules_margin_w:=0.5 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "set": "42duri3"
+ },
+ {
+  "id": "RWB",
+  "nome": "RW3 + piu aria attorno alle dita",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 -p hand_lateral_tol_m:=0.008 -p grasp_pad_track_max_m:=0.020 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.45 -p grasp_camera_3d:=true -p grasp_commit_abs_pad_s:=0.55 -p grasp_commit_n:=3 -p grasp_lock_remembers:=true  -p grasp_wait_object_still_m:=0.03  ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.0 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true -p rules_in_range:=true -p rules_track_freeze:=true -p republish_still_m:=0.06 -p republish_flow:=false  -p rules_shift_net:=/ros2_ws/src/franka_experiments/models/rl_grasp/shift1.pt -p rules_shift_max_m:=0.01   -p rules_others_min_score:=0.3  -p rules_hollow_s:=2.0 -p rules_object_still_m:=0.008  -p rules_lead_s:=0.6  -p rules_good_score:=0.3   -p rules_hand_prefer_m:=0.012 -p rules_margin_w:=0.5 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "set": "42resto"
+ },
+ {
+  "id": "RWC",
+  "nome": "RW3 + contatto morbido fermato a 15 N",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 -p hand_lateral_tol_m:=0.008 -p grasp_pad_track_max_m:=0.020 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.45 -p grasp_camera_3d:=true -p grasp_commit_abs_pad_s:=0.55 -p grasp_commit_n:=3 -p grasp_lock_remembers:=true  -p grasp_wait_object_still_m:=0.03   -p hand_soft_stop_n:=15.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.0 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true -p rules_in_range:=true -p rules_track_freeze:=true -p republish_still_m:=0.06 -p republish_flow:=false  -p rules_shift_net:=/ros2_ws/src/franka_experiments/models/rl_grasp/shift1.pt -p rules_shift_max_m:=0.01   -p rules_others_min_score:=0.3  -p rules_hollow_s:=2.0 -p rules_object_still_m:=0.008  -p rules_lead_s:=0.6  -p rules_good_score:=0.3  ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "set": "42duri3"
+ },
+ {
+  "id": "RWC",
+  "nome": "RW3 + contatto morbido fermato a 15 N",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 -p hand_lateral_tol_m:=0.008 -p grasp_pad_track_max_m:=0.020 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.45 -p grasp_camera_3d:=true -p grasp_commit_abs_pad_s:=0.55 -p grasp_commit_n:=3 -p grasp_lock_remembers:=true  -p grasp_wait_object_still_m:=0.03   -p hand_soft_stop_n:=15.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.0 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true -p rules_in_range:=true -p rules_track_freeze:=true -p republish_still_m:=0.06 -p republish_flow:=false  -p rules_shift_net:=/ros2_ws/src/franka_experiments/models/rl_grasp/shift1.pt -p rules_shift_max_m:=0.01   -p rules_others_min_score:=0.3  -p rules_hollow_s:=2.0 -p rules_object_still_m:=0.008  -p rules_lead_s:=0.6  -p rules_good_score:=0.3  ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "set": "42resto"
+ }
+]
