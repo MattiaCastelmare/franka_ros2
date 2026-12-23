@@ -57,13 +57,15 @@ robot:
 meshes:
   package: franka_description
   sample_points_per_link: 3000
-  # The Franka Hand has its own mesh (fr3_link8 -> hand.stl); the tool shapes are only the D405 on its mount (d405_extrinsics.yaml:
-  # the D405 on fr3_link8). Estimate of the mount, to be measured on the real one.
+  # The Franka Hand has its own mesh (fr3_link8 -> hand.stl); the tool shapes are the D405, its support and its plug, on fr3_link8.
+  # 23/12/2026: from the calibration of the real mount (d405_extrinsics.yaml, utils/tool_geometry.d405_shapes, 1 cm of margin), no more
+  # the September estimate; handover.launch.py computes them again from the calibration in use. A test keeps the two equal.
   tool_link: fr3_link8
   tool_points_per_shape: 1000
   tool_shapes:
-    # Axis-aligned bounds of the 42 x 42 x 23 mm body transformed into fr3_link8.
-    - {name: d405, type: box, center: [0.0408, -0.0433, 0.0498], size: [0.0596, 0.0596, 0.0234]}
+    - {name: d405, type: box, center: [0.0396, -0.0448, 0.0401], size: [0.062, 0.062, 0.043], quat: [0.000265, 0.002631, 0.386168, 0.922425]}
+    - {name: d405_support, type: box, center: [0.036, -0.0413, 0.0143], size: [0.062, 0.072, 0.0486], quat: [0.000265, 0.002631, 0.386168, 0.922425]}
+    - {name: d405_plug, type: box, center: [0.0133, -0.0715, 0.0397], size: [0.053, 0.036, 0.036], quat: [0.000265, 0.002631, 0.386168, 0.922425]}
   files:
     fr3_link0: meshes/robot_arms/fr3/collision/link0.stl
     fr3_link1: meshes/robot_arms/fr3/collision/link1.stl

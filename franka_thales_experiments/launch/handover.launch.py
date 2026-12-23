@@ -65,21 +65,16 @@ def _pose_args(method):
 
 
 def robot_mask_config(path):
-    """fr3_complete.yaml, or a copy with the D405 where FR3_D405_EXTRINSICS says it is (22/12/2026: taped to the flange): its 42 x 42 x 23 mm
-    body in the robot mask, 2 cm wider on every side for the tape and the plug. The free cable is not in it."""
-    ext = os.environ.get('FR3_D405_EXTRINSICS')
-    if not ext:
-        return path
+    """fr3_complete.yaml with the D405 where its calibration says it is (utils/tool_geometry.d405_shapes): FR3_D405_EXTRINSICS, else
+    d405_extrinsics.yaml beside it. 23/12/2026: always, also without the wrist camera's node (gesture, inspect), where the shape was the
+    fixed one of September. The free cable is not in it."""
     import tempfile
-    import numpy as np
     import yaml
-    from scipy.spatial.transform import Rotation
+    from franka_thales_experiments.utils.tool_geometry import d405_shapes
+    real = os.path.join(os.path.dirname(path), 'd405_extrinsics.yaml')
+    ext = os.environ.get('FR3_D405_EXTRINSICS') or real
     e, cfg = yaml.safe_load(open(ext)), yaml.safe_load(open(path))
-    R = Rotation.from_quat([e['rotation'][k] for k in 'xyzw']).as_matrix()
-    centre = np.array([e['translation'][k] for k in 'xyz']) + R @ np.array([0.009, 0.0, -0.0114])   # the optical frame -> the body's middle
-    size = np.abs(R) @ np.array([0.042, 0.042, 0.023]) + 0.04
-    cfg['meshes']['tool_shapes'] = [{'name': 'd405', 'type': 'box', 'center': [round(float(v), 4) for v in centre],
-                                     'size': [round(float(v), 4) for v in size]}]
+    cfg['meshes']['tool_shapes'] = d405_shapes(e, taped='scotch' in os.path.basename(ext))
     with tempfile.NamedTemporaryFile('w', suffix='_fr3_complete.yaml', delete=False) as f:
         yaml.safe_dump(cfg, f, sort_keys=False)
     return f.name
