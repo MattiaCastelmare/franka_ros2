@@ -51,3 +51,16 @@ def test_held_by_what_the_evaluator_said_at_the_decision():
     me.rules_hold_n = 0
     me._rules_set = (7.0, None)
     assert not held([0.9, 0.9, 0.9])                    # off
+
+
+def test_reachable_keeps_only_what_the_arm_solves_there_and_back():
+    from franka_experiments.utils import grasp_rules as GR
+    solved = []
+
+    def solve(q, p, R):
+        solved.append(p[2])
+        return None if p[2] < 0. or p[1] < -0.5 else q
+    node = SimpleNamespace(GR=GR, _reach=SimpleNamespace(tcp_rotation=lambda q: np.eye(3), solve=solve))
+    level = _c(0)['R']
+    good, low, no_way_back = (dict(kind='box', p=np.array(p), R=level) for p in ([0., 0., .2], [0., 0., -.1], [0., -.45, .2]))
+    assert RLPoseNode._reachable(node, [low, no_way_back, good], np.zeros(9)) == [good]
