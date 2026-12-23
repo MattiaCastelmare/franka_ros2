@@ -1,0 +1,1 @@
+[{"id": "SA", "nome": "QA + corpo della pinza vero (mesh)", "brain": "-p grasp_wait_still_m_s:=0.10 ", "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true "}, {"id": "SB", "nome": "SA + prese prima a 1,2 cm dalla mano", "brain": "-p grasp_wait_still_m_s:=0.10 ", "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_hand_prefer_m:=0.012 "}]

@@ -1,0 +1,43 @@
+[
+ {
+  "id": "VC",
+  "nome": "UB + UC + limiti tolti + conferma 3 s",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "VA",
+  "nome": "UB + limiti tolti",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "VB",
+  "nome": "UB + UC + limiti tolti",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "VC",
+  "nome": "VC, secondo seme",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  },
+  "seed": 1
+ }
+]

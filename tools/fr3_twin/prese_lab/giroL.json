@@ -1,0 +1,94 @@
+[
+ {
+  "id": "LA",
+  "nome": "ZA, dita che evitano la pinza",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "LA",
+  "nome": "ZA, dita che evitano la pinza",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "seed": 1
+ },
+ {
+  "id": "LB",
+  "nome": "LA + bersaglio fermo in chiusura",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p grip_hold_target:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "LB",
+  "nome": "LA + bersaglio fermo in chiusura",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p grip_hold_target:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "seed": 1
+ },
+ {
+  "id": "LC",
+  "nome": "LA + policy in gara con le regole",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_mix:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "LC",
+  "nome": "LA + policy in gara con le regole",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_mix:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "seed": 1
+ },
+ {
+  "id": "LD",
+  "nome": "LA + policy dopo le regole se tutte scartate",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_policy_fill:=base ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "LD",
+  "nome": "LA + policy dopo le regole se tutte scartate",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_policy_fill:=base ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "seed": 1
+ }
+]

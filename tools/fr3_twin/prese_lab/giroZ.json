@@ -1,0 +1,76 @@
+[
+ {
+  "id": "ZC",
+  "nome": "XB + soglia 0.02 + bersaglio piu pronto",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p target_pd_omega:=10.0 -p target_pd_acc_max_m_s2:=2.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "ZC",
+  "nome": "XB + soglia 0.02 + bersaglio piu pronto, seme 1",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p target_pd_omega:=10.0 -p target_pd_acc_max_m_s2:=2.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  },
+  "seed": 1
+ },
+ {
+  "id": "UB",
+  "nome": "UB, seme 1",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  },
+  "seed": 1
+ },
+ {
+  "id": "ZA",
+  "nome": "XB + soglia della rete 0.02",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "ZA",
+  "nome": "XB + soglia della rete 0.02, seme 1",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  },
+  "seed": 1
+ },
+ {
+  "id": "ZB",
+  "nome": "XB + bersaglio piu pronto",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p target_pd_omega:=10.0 -p target_pd_acc_max_m_s2:=2.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "ZB",
+  "nome": "XB + bersaglio piu pronto, seme 1",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p target_pd_omega:=10.0 -p target_pd_acc_max_m_s2:=2.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  },
+  "seed": 1
+ }
+]

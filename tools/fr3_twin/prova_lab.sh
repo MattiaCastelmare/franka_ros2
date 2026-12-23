@@ -10,4 +10,7 @@ export BRAIN_PLUS="--params-file $P/fast7_follow.yaml $F" FOLLOWER_PLUS="--param
 [ $4 = lab ] && export GRASP_SIM_FAKE_HAND=1 BRAIN_PLUS="$BRAIN_PLUS -p hand_service:=/fake_hand/set_gripper -p hand_joint_states_topic:=/handover/fake_hand/joint_states -p grasp_stop_short_m:=0.10"
 [ "${SCOTCH:-0}" = 1 ] && export FR3_D405_EXTRINSICS=/ros2_ws/src/franka_thales_experiments/config/d405_extrinsics_scotch_22-12.yaml
 export BRAIN_PLUS="$BRAIN_PLUS $EXTRA"   # EXTRA: more brain arguments, for comparisons
-tools/fr3_twin/gemello.sh $1 0 $2 $3
+# NUDO=1: the twin's own motion settings, none of the lab's (fast7, slow target): what the lab settings cost
+[ "${NUDO:-0}" = 1 ] && export BRAIN_PLUS="$EXTRA" FOLLOWER_PLUS="$FOLLOWER_EXTRA"
+export FR3_PROFILE=${PROFILO:-$FR3_PROFILE}
+tools/fr3_twin/gemello.sh $1 ${SEME:-0} $2 $3

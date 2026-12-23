@@ -1,0 +1,27 @@
+[
+ {
+  "id": "BA3",
+  "nome": "SB + verso bloccato ricordato",
+  "set": "42",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 -p hand_lateral_tol_m:=0.008 -p grasp_pad_track_max_m:=0.020 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.45 -p grasp_camera_3d:=true -p grasp_commit_abs_pad_s:=0.55 -p grasp_commit_n:=3 -p grasp_lock_remembers:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true -p rules_in_range:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "BA3",
+  "nome": "SB + verso bloccato ricordato",
+  "set": "42",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 -p hand_lateral_tol_m:=0.008 -p grasp_pad_track_max_m:=0.020 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.45 -p grasp_camera_3d:=true -p grasp_commit_abs_pad_s:=0.55 -p grasp_commit_n:=3 -p grasp_lock_remembers:=true ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true -p rules_in_range:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "seed": 1
+ }
+]

@@ -1,0 +1,102 @@
+[
+ {
+  "id": "QA",
+  "nome": "AF1 come ieri, senza impostazioni lab",
+  "set": "42",
+  "nudo": true,
+  "brain": "-p confirm_fraction:=0.7 -p confirm_far_fraction:=0.7 -p confirm_look_deg:=20.0 -p confirm_above_m:=0.2 -p hand_empty_width_m:=0.0008 -p grip_pinch_n:=40.0 -p target_omega:=8.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p grasp_descend_wait_m:=0.055",
+  "follower": "-p ik_position_restore:=4",
+  "pose": "-p policy_antic_path:=/ros2_ws/src/franka_experiments/models/rl_grasp/policy_antic2.pt -p policy_antic_after_s:=1.5 -p rules_release_margin_m:=0.022 -p rules_keep_min_score:=0.05 -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01",
+  "env": {
+   "GRASP_SIM_STIFF_FINGERS": "1",
+   "GRASP_SIM_CONTACT_HELD": "1",
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1",
+   "NUDO": "1",
+   "PROFILO": "seconda_vista"
+  }
+ },
+ {
+  "id": "QB",
+  "nome": "KA + D455 vince sul falso allarme",
+  "set": "42",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p d405_veto_d455_hits:=15 ",
+  "pose": "-p rules_margin_w:=0.5 -p rules_hand_prefer_m:=0.012 -p rules_unique:=true -p rules_stand_from_palm:=true -p rules_settle_s:=0.2 -p rules_wait:=true -p rules_full_slice:=true -p rules_tilt_w:=1.2 -p rules_fingers_min_deg:=20.0 -p closing_wrist_radius_m:=0.033 -p rules_sphere:=true -p rules_retry_s:=0.55 -p rules_cross_view:=true -p rules_palm_filter:=true -p propagate_s:=0.20 -p rules_keep_published:=true -p rules_cross_delay_s:=1.0 -p rules_turn_w:=1.2 -p rules_reach_w:=0.6 -p rules_margin_w:=0.85 -p rules_settle_s:=0.18 -p rules_release_margin_m:=0.012 -p thumb_gap_m:=0.025 -p rules_hand_prefer_m:=0.015 -p rules_middle_w:=1.2 -p rules_tilt_w:=1.4 -p rules_live_guard:=true -p rules_k:=16 -p rules_retry_s:=0.4 -p rules_face_w:=0.25 -p rules_margin_w:=1.3 -p rules_pad_offset_w:=0.25 -p rules_turn_w:=0.8 -p rules_retry_s:=0.3 -p rules_track_prior:=true -p rules_bone_margin_m:=0.009 -p rules_still_m:=0.020 -p rules_cross_delay_s:=0.6 -p rules_hand_prefer_m:=0.018 -p rules_rim_reserve_m:=0.016 -p rules_retry_s:=0.25 -p rules_face_w:=0.85 -p rules_pad_offset_w:=0.55 -p rules_flat_tilt_deg:=45.0 -p palm_top_deg:=45.0 -p policy_antic_path:=/ros2_ws/src/franka_experiments/models/rl_grasp/policy_antic2.pt -p policy_antic_after_s:=1.5 -p rules_release_margin_m:=0.022 -p rules_keep_min_score:=0.05 -p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02  ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "QC",
+  "nome": "KA + voto nella scelta tra le regole",
+  "set": "42",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  ",
+  "pose": "-p rules_margin_w:=0.5 -p rules_hand_prefer_m:=0.012 -p rules_unique:=true -p rules_stand_from_palm:=true -p rules_settle_s:=0.2 -p rules_wait:=true -p rules_full_slice:=true -p rules_tilt_w:=1.2 -p rules_fingers_min_deg:=20.0 -p closing_wrist_radius_m:=0.033 -p rules_sphere:=true -p rules_retry_s:=0.55 -p rules_cross_view:=true -p rules_palm_filter:=true -p propagate_s:=0.20 -p rules_keep_published:=true -p rules_cross_delay_s:=1.0 -p rules_turn_w:=1.2 -p rules_reach_w:=0.6 -p rules_margin_w:=0.85 -p rules_settle_s:=0.18 -p rules_release_margin_m:=0.012 -p thumb_gap_m:=0.025 -p rules_hand_prefer_m:=0.015 -p rules_middle_w:=1.2 -p rules_tilt_w:=1.4 -p rules_live_guard:=true -p rules_k:=16 -p rules_retry_s:=0.4 -p rules_face_w:=0.25 -p rules_margin_w:=1.3 -p rules_pad_offset_w:=0.25 -p rules_turn_w:=0.8 -p rules_retry_s:=0.3 -p rules_track_prior:=true -p rules_bone_margin_m:=0.009 -p rules_still_m:=0.020 -p rules_cross_delay_s:=0.6 -p rules_hand_prefer_m:=0.018 -p rules_rim_reserve_m:=0.016 -p rules_retry_s:=0.25 -p rules_face_w:=0.85 -p rules_pad_offset_w:=0.55 -p rules_flat_tilt_deg:=45.0 -p palm_top_deg:=45.0 -p policy_antic_path:=/ros2_ws/src/franka_experiments/models/rl_grasp/policy_antic2.pt -p policy_antic_after_s:=1.5 -p rules_release_margin_m:=0.022 -p rules_keep_min_score:=0.05 -p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02  -p rules_quality_w:=8.0 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "QD",
+  "nome": "LD + facce e larghezza piena",
+  "set": "42",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_policy_fill:=base  -p rules_face_w:=0.85 -p rules_full_slice:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "QE",
+  "nome": "KA + non preme al contatto",
+  "set": "42",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true  -p hand_soft_stop_n:=15.0 ",
+  "pose": "-p rules_margin_w:=0.5 -p rules_hand_prefer_m:=0.012 -p rules_unique:=true -p rules_stand_from_palm:=true -p rules_settle_s:=0.2 -p rules_wait:=true -p rules_full_slice:=true -p rules_tilt_w:=1.2 -p rules_fingers_min_deg:=20.0 -p closing_wrist_radius_m:=0.033 -p rules_sphere:=true -p rules_retry_s:=0.55 -p rules_cross_view:=true -p rules_palm_filter:=true -p propagate_s:=0.20 -p rules_keep_published:=true -p rules_cross_delay_s:=1.0 -p rules_turn_w:=1.2 -p rules_reach_w:=0.6 -p rules_margin_w:=0.85 -p rules_settle_s:=0.18 -p rules_release_margin_m:=0.012 -p thumb_gap_m:=0.025 -p rules_hand_prefer_m:=0.015 -p rules_middle_w:=1.2 -p rules_tilt_w:=1.4 -p rules_live_guard:=true -p rules_k:=16 -p rules_retry_s:=0.4 -p rules_face_w:=0.25 -p rules_margin_w:=1.3 -p rules_pad_offset_w:=0.25 -p rules_turn_w:=0.8 -p rules_retry_s:=0.3 -p rules_track_prior:=true -p rules_bone_margin_m:=0.009 -p rules_still_m:=0.020 -p rules_cross_delay_s:=0.6 -p rules_hand_prefer_m:=0.018 -p rules_rim_reserve_m:=0.016 -p rules_retry_s:=0.25 -p rules_face_w:=0.85 -p rules_pad_offset_w:=0.55 -p rules_flat_tilt_deg:=45.0 -p palm_top_deg:=45.0 -p policy_antic_path:=/ros2_ws/src/franka_experiments/models/rl_grasp/policy_antic2.pt -p policy_antic_after_s:=1.5 -p rules_release_margin_m:=0.022 -p rules_keep_min_score:=0.05 -p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02  ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "MB",
+  "nome": "LD + non preme al contatto",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p hand_soft_stop_n:=15.0 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 -p rules_policy_fill:=base ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  },
+  "seed": 1
+ },
+ {
+  "id": "PW",
+  "nome": "WC, dita che evitano",
+  "brain": "-p hand_grip_s:=3.5 -p pregrasp_m:=0.08 -p hand_descend_time_s:=1.18 -p hand_close_timeout_s:=0.6 -p grasp_switch_n:=10 -p grasp_switch_hold_s:=0.3 -p grasp_commit_abs_pad_s:=0.8 -p grasp_pad_track_min_n:=5 -p grasp_pad_track_s:=0.7 -p hand_window_settle:=true -p pregrasp_m:=0.075 -p hand_descend_time_s:=1.1 -p grasp_pad_track_max_m:=0.03 -p hand_lateral_tol_m:=0.012 -p hand_descend_force_n:=20.0 -p hand_touch_close_m:=0.003 -p grip_pinch_n:=25.0 -p grasp_turn_clearance:=true -p follow_goal_band_xy_m:=0.003 -p follow_goal_band_z_m:=0.004 -p grasp_camera_3d:=true -p rot_omega:=6.0 -p target_omega:=15.0 -p approach_omega:=7.5 -p hand_descend_time_s:=1.05 -p grasp_view_back_m:=0.065 -p search_quiet_s:=0.8 -p grasp_q7_max_rad:=2.2 -p rot_omega:=6.5 -p grasp_settle_s:=0.10 -p rot_omega:=7.0 -p grasp_pad_track_max_m:=0.020 -p grasp_commit_n:=4 -p grasp_descend_wait_m:=0.043 -p hand_lateral_tol_m:=0.008 -p grasp_align_deg:=9.0 -p grasp_commit_abs_pad_s:=0.55 -p grasp_pad_track_s:=0.45 -p grasp_keep_s:=1.3 -p grasp_switch_n:=6 -p grasp_commit_n:=3 -p grasp_keep_s:=1.6 -p grasp_early_yaw_tau_s:=0.30 -p search_quiet_s:=0.5 -p grasp_view_back_m:=0.042 -p grasp_search_limit_s:=5.0 -p grasp_search_limit_s:=5.55 -p hand_arrival_extra_s:=0.55 -p hand_abort_rise_m:=0.075 -p grasp_switch_pad_m:=0.028 -p grasp_switch_pad_after:=1 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true -p grip_pinch_n:=40.0 -p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 ",
+  "pose": "-p rules_margin_w:=0.5 -p rules_hand_prefer_m:=0.012 -p rules_unique:=true -p rules_stand_from_palm:=true -p rules_settle_s:=0.2 -p rules_wait:=true -p rules_full_slice:=true -p rules_tilt_w:=1.2 -p rules_fingers_min_deg:=20.0 -p closing_wrist_radius_m:=0.033 -p rules_sphere:=true -p rules_retry_s:=0.55 -p rules_cross_view:=true -p rules_palm_filter:=true -p propagate_s:=0.20 -p rules_keep_published:=true -p rules_cross_delay_s:=1.0 -p rules_turn_w:=1.2 -p rules_reach_w:=0.6 -p rules_margin_w:=0.85 -p rules_settle_s:=0.18 -p rules_release_margin_m:=0.012 -p thumb_gap_m:=0.025 -p rules_hand_prefer_m:=0.015 -p rules_middle_w:=1.2 -p rules_tilt_w:=1.4 -p rules_live_guard:=true -p rules_k:=16 -p rules_retry_s:=0.4 -p rules_face_w:=0.25 -p rules_margin_w:=1.3 -p rules_pad_offset_w:=0.25 -p rules_turn_w:=0.8 -p rules_retry_s:=0.3 -p rules_track_prior:=true -p rules_bone_margin_m:=0.009 -p rules_still_m:=0.020 -p rules_cross_delay_s:=0.6 -p rules_hand_prefer_m:=0.018 -p rules_rim_reserve_m:=0.016 -p rules_retry_s:=0.25 -p rules_face_w:=0.85 -p rules_pad_offset_w:=0.55 -p rules_flat_tilt_deg:=45.0 -p palm_top_deg:=45.0 -p policy_antic_path:=/ros2_ws/src/franka_experiments/models/rl_grasp/policy_antic2.pt -p policy_antic_after_s:=1.5 -p rules_release_margin_m:=0.022 -p rules_keep_min_score:=0.05 -p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ },
+ {
+  "id": "PK",
+  "nome": "KA, dita che evitano",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 -p grasp_under_min_z:=true -p min_tcp_radius_m:=0.24 -p hand_grip_s:=3.0 -p hand_soft_n:=6.0 -p hand_soft_v_m_s:=0.06 -p hand_soft_max_m:=0.02 -p hand_soft_first:=true ",
+  "pose": "-p rules_margin_w:=0.5 -p rules_hand_prefer_m:=0.012 -p rules_unique:=true -p rules_stand_from_palm:=true -p rules_settle_s:=0.2 -p rules_wait:=true -p rules_full_slice:=true -p rules_tilt_w:=1.2 -p rules_fingers_min_deg:=20.0 -p closing_wrist_radius_m:=0.033 -p rules_sphere:=true -p rules_retry_s:=0.55 -p rules_cross_view:=true -p rules_palm_filter:=true -p propagate_s:=0.20 -p rules_keep_published:=true -p rules_cross_delay_s:=1.0 -p rules_turn_w:=1.2 -p rules_reach_w:=0.6 -p rules_margin_w:=0.85 -p rules_settle_s:=0.18 -p rules_release_margin_m:=0.012 -p thumb_gap_m:=0.025 -p rules_hand_prefer_m:=0.015 -p rules_middle_w:=1.2 -p rules_tilt_w:=1.4 -p rules_live_guard:=true -p rules_k:=16 -p rules_retry_s:=0.4 -p rules_face_w:=0.25 -p rules_margin_w:=1.3 -p rules_pad_offset_w:=0.25 -p rules_turn_w:=0.8 -p rules_retry_s:=0.3 -p rules_track_prior:=true -p rules_bone_margin_m:=0.009 -p rules_still_m:=0.020 -p rules_cross_delay_s:=0.6 -p rules_hand_prefer_m:=0.018 -p rules_rim_reserve_m:=0.016 -p rules_retry_s:=0.25 -p rules_face_w:=0.85 -p rules_pad_offset_w:=0.55 -p rules_flat_tilt_deg:=45.0 -p palm_top_deg:=45.0 -p policy_antic_path:=/ros2_ws/src/franka_experiments/models/rl_grasp/policy_antic2.pt -p policy_antic_after_s:=1.5 -p rules_release_margin_m:=0.022 -p rules_keep_min_score:=0.05 -p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_min_score:=0.02 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3",
+   "GRASP_SIM_FINGER_AVOID": "1"
+  }
+ }
+]

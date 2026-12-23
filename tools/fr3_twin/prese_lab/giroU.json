@@ -1,0 +1,44 @@
+[
+ {
+  "id": "UA",
+  "nome": "TA + fermo del braccio 4 mm",
+  "brain": "-p grasp_wait_still_m_s:=0.10 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true ",
+  "follower": "-p hold_exit_m:=0.004 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "UB",
+  "nome": "TA + attesa a 5.5 cm, vuoto < 0.8 mm",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "UC",
+  "nome": "TA + bordo 1.5 cm, camera 1 cm",
+  "brain": "-p grasp_wait_still_m_s:=0.10 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ },
+ {
+  "id": "UD",
+  "nome": "UA + UB + UC",
+  "brain": "-p grasp_wait_still_m_s:=0.10 -p grasp_descend_wait_m:=0.055 -p hand_empty_width_m:=0.0008 ",
+  "pose": "-p propagate_s:=0.3 -p rules_body_mesh:=true -p rules_edge_m:=0.015 -p rules_cam_free_extra_m:=0.01 ",
+  "follower": "-p hold_exit_m:=0.004 ",
+  "env": {
+   "GRASP_SIM_FINGER_SPRING": "1",
+   "GRASP_SIM_FINGER_OPEN_S": "0.3"
+  }
+ }
+]

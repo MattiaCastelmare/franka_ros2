@@ -39,6 +39,7 @@ from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.impl.implementation_singleton import rclpy_implementation as _rclpy
 from rclpy.node import Node
 from rosgraph_msgs.msg import Clock
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import Bool, Empty, Float64MultiArray, Header, String
 from tf2_msgs.msg import TFMessage
@@ -148,7 +149,15 @@ STRICT_CONTACT = os.environ.get('GRASP_SIM_STRICT_CONTACT') == '1'
 # that meets the robot stops and gives way (over FINGER_GIVE_N). Every contact is still measured and counted. Both off: as before
 FINGER_SPRING = os.environ.get('GRASP_SIM_FINGER_SPRING') == '1'
 FINGER_OPEN_S = float(os.environ.get('GRASP_SIM_FINGER_OPEN_S', '0'))
+# 22/12 night (force log of ZA, phone: 33 N; the user: "the finger enters the gripper: it must avoid it as it extends"): the scripted opening
+# went through the gripper, 18 mm inside its body. FINGER_AVOID: at every step the finger keeps FINGER_CLEAR_M from the gripper's own
+# shapes: it opens, stops, goes back, spreads (at most FINGER_SIDE_RAD) or bends backwards at the knuckle (FINGER_BACK_RAD), as open_step
+# chooses. A gripper that still reaches it is a contact like any other, measured and counted. Also the first 1 ms of a contact,
+# computed with the stiffness of the last body met (12.9 N, then 2.8 N at the same depth), starts from the softest one. Off: as before
+FINGER_AVOID = os.environ.get('GRASP_SIM_FINGER_AVOID') == '1'
+FINGER_CLEAR_M, FINGER_SIDE_RAD, FINGER_BACK_RAD, FINGER_TURN_RAD_S = 0.003, 0.35, 0.44, 4.0
 FINGER_K, FINGER_D, FINGER_GIVE_N, FINGER_OPEN_DT = 2000.0, 0.05, 1.0, 0.005
+FORCE_LOG = open(os.environ['GRASP_SIM_FORCE_LOG'], 'w', buffering=1) if os.environ.get('GRASP_SIM_FORCE_LOG') else None   # 22/12: see force_log
 LETGO_OPEN_S = 1.0   # 10/12/2026: the released object free of the hand this long
 STIFF_S, FINGER_ARMATURE = 0.004, 1.0  # 1/12: 4 ms fissi (= 2 dt del vecchio passo da 2 ms): stesso contatto a 1 kHz
 ROBOT, HAND = 3, 2             # contype / conaffinity bits: robot-hand and robot-objects collide, hand-objects not
@@ -413,6 +422,44 @@ def build_model():
 HANDS_MASK = True   # 12/12: also the D405 hands mask (/d405/d405/hands_mask)
 HANDS_NOT = ('pb_body', 'pb_head', 'chest', 'foot', 'knee', 'delt', 'upper', 'thigh', 'shin', 'pelvis', 'neck')
 PROF_C = {} if os.environ.get('GRASP_SIM_PROFILE', '0') == '1' else None   # 9/12: wall time inside control()
+
+
+def finger_turned(pts, curl, side, back):
+    """The finger's joints turned at the knuckle pts[0]: side = spread, back = away from curl (the way it closes)."""
+    pts = np.asarray(pts, float)
+    f = pts[-1] - pts[0]
+    f = f / max(fnorm(f), 1e-9)
+    n = np.asarray(curl, float) - (np.asarray(curl, float) @ f) * f
+    if fnorm(n) < 1e-6 or (side == 0.0 and back == 0.0):
+        return pts
+    n = n / fnorm(n)
+    Q = Rotation.from_rotvec(side * n) * Rotation.from_rotvec(back * np.cross(n, f))
+    return pts[0] + Q.apply(pts - pts[0])
+
+
+def open_step(state, clearance, dt):
+    """One step of a giver's finger that opens beside the gripper. state (s, side, back): s 0 grip -> 1 open; clearance(state) -> m from the
+    gripper. Of the moves of one step, those FINGER_CLEAR_M away: the most open, least bent one; none: the farthest from the gripper."""
+    ds, da = dt / FINGER_OPEN_S, FINGER_TURN_RAD_S * dt
+    s0, a0, b0 = state
+    direct = (min(s0 + ds, 1.0), a0 - float(np.clip(a0, -da, da)), max(b0 - da, 0.0))
+    if clearance(direct) >= 0.012:
+        return direct
+    best, top = state, None
+    for s_ in (s0 + ds, s0, s0 - ds):
+        for a_, b_ in ((0, 0), (da, 0), (-da, 0), (0, da), (0, -da)):
+            c = (float(np.clip(s_, 0.0, 1.0)), float(np.clip(a0 + a_, -FINGER_SIDE_RAD, FINGER_SIDE_RAD)), float(np.clip(b0 + b_, 0.0, FINGER_BACK_RAD)))
+            g = clearance(c)
+            v = ((1, c[0] - 0.15 * (abs(c[1]) / FINGER_SIDE_RAD + c[2] / FINGER_BACK_RAD) + 10.0 * min(g, 0.012)) if g >= FINGER_CLEAR_M
+                 else (0, g))
+            if top is None or v > top:
+                best, top = c, v
+    return best
+
+
+def finger_spring_soft(m, robot_bodies):
+    """finger_spring of the robot body where it gives the lowest force: before a contact the body is not known."""
+    return finger_spring(m, min((b for b in robot_bodies if m.body_invweight0[b][0] > 0.0), key=lambda b: m.body_invweight0[b][0]))
 
 
 def finger_spring(m, robot_body):
@@ -810,7 +857,7 @@ class World(Node):
                 self._opening = (self._grip_pts, op, palm.copy(), Rh.copy())
                 self.open_fingers(0.0)
             return
-        self._opening, self._open_s = None, {}
+        self._opening, self._open_s, self._open_turn = None, {}, {}
         post = scene.hand_posture(name).replace('_l', '')
         # 'pinch' closes like 'side' (each phalanx until it touches the object), the object at the thumb-index tips (skin_grip_delta):
         # the KUKA twin's 'pinch' only rested the object on the finger pads, the fingers stayed open
@@ -865,23 +912,74 @@ class World(Node):
         if FINGER_OPEN_S > 0.0:
             self._grip_pts = {f: np.array([Rh.T @ (q - palm) for q in v]) for f, v in self.tb.chain_pts.items()}
 
+    @staticmethod
+    def finger_points(g, o, s):
+        """The finger's joints (hand frame) s of the way from the grip g to open o."""
+        w = s * s * (3.0 - 2.0 * s)
+        pts = [g[0] + w * (o[0] - g[0])]
+        for k in range(3):
+            a, b = g[k + 1] - g[k], o[k + 1] - o[k]
+            la, lb = max(fnorm(a), 1e-9), max(fnorm(b), 1e-9)
+            v = (1.0 - w) * a / la + w * b / lb
+            pts.append(pts[-1] + v * ((1.0 - w) * la + w * lb) / max(fnorm(v), 1e-9))
+        return pts
+
+    def gripper_near(self, f, reach=0.03):
+        """The robot's colliding geoms within reach of the finger's bones, wherever it opens (its length)."""
+        m, d = self.m, self.d
+        p = self.tb.chain_pts[f][0]
+        L = float(np.sum([fnorm(b - a) for a, b in zip(self.tb.chain_pts[f], self.tb.chain_pts[f][1:])])) + reach
+        if not hasattr(self, '_robot_geoms'):
+            k = self.finger_geoms[f][0]
+            self._robot_geoms = [g for g in range(m.ngeom) if m.geom_bodyid[g] in self.robot_bodies
+                                 and (m.geom_contype[g] & m.geom_conaffinity[k] or m.geom_contype[k] & m.geom_conaffinity[g])]
+        return [g for g in self._robot_geoms if fnorm(d.geom_xpos[g] - p) - m.geom_rbound[g] < L]
+
+    def finger_clearance(self, f, pts, near, far=0.03):
+        """Signed distance (m, at most far) of the finger, its joints at pts, from the robot geoms near; d's geoms are left as they were."""
+        m, d, best = self.m, self.d, far
+        if not near:
+            return best
+        for k in range(3):
+            self.tb._seg(d, f'f_{f}_{k}', pts[k], pts[k + 1])
+        for x in self.finger_geoms.get(f, []):
+            i = m.body_mocapid[m.geom_bodyid[x]]
+            Rb = Rotation.from_quat(d.mocap_quat[i][[1, 2, 3, 0]]).as_matrix()
+            old = d.geom_xpos[x].copy(), d.geom_xmat[x].copy()
+            d.geom_xpos[x] = d.mocap_pos[i] + Rb @ m.geom_pos[x]
+            d.geom_xmat[x] = (Rb @ Rotation.from_quat(m.geom_quat[x][[1, 2, 3, 0]]).as_matrix()).ravel()
+            for g in near:
+                best = min(best, float(mujoco.mj_geomDistance(m, d, x, g, far, None)))
+            d.geom_xpos[x], d.geom_xmat[x] = old
+        return best
+
     def open_fingers(self, dt):
         """22/12: the giver's fingers from the grip to open in FINGER_OPEN_S, each bone turning at its fixed length; a finger pressed by
         the robot over FINGER_GIVE_N goes back until it is free."""
         grip, op, palm, Rh = self._opening
         force, self._finger_n = getattr(self, '_finger_n', {}), {}
+        if FINGER_AVOID and not hasattr(self, 'finger_geoms'):
+            self.finger_geoms, self.finger_soft = {}, finger_spring_soft(self.m, self.robot_bodies)
+            for x in range(self.m.ngeom):
+                n_ = self.m.body(self.m.geom_bodyid[x]).name
+                if n_.startswith('pb_f_') and (self.m.geom_contype[x] or self.m.geom_conaffinity[x]):
+                    self.finger_geoms.setdefault(n_.split('_')[2], []).append(x)
         for f, o in op.items():
             s = self._open_s.get(f, 0.0)
-            s = float(np.clip(s + (-1.0 if force.get(f, 0.0) > FINGER_GIVE_N else 1.0) * dt / FINGER_OPEN_S, 0.0, 1.0))
+            if FINGER_AVOID:
+                if force.get(f, 0.0) <= 0.0:
+                    for g in self.finger_geoms.get(f, []):
+                        self.m.geom_solref[g] = self.finger_soft
+                turn = self._open_turn.get(f, (0.0, 0.0))
+                near, curl = self.gripper_near(f), grip[f][-1] - o[-1]
+                place = lambda c: [palm + Rh @ q for q in finger_turned(self.finger_points(grip[f], o, c[0]), curl, c[1], c[2])]
+                if dt > 0.0:
+                    s, *turn = open_step((s, *turn), lambda c: self.finger_clearance(f, place(c), near), dt)
+                    self._open_turn[f] = tuple(turn)
+            else:
+                s = float(np.clip(s + (-1.0 if force.get(f, 0.0) > FINGER_GIVE_N else 1.0) * dt / FINGER_OPEN_S, 0.0, 1.0))
             self._open_s[f] = s
-            w, g = s * s * (3.0 - 2.0 * s), grip[f]
-            pts = [g[0] + w * (o[0] - g[0])]
-            for k in range(3):
-                a, b = g[k + 1] - g[k], o[k + 1] - o[k]
-                la, lb = max(fnorm(a), 1e-9), max(fnorm(b), 1e-9)
-                v = (1.0 - w) * a / la + w * b / lb
-                pts.append(pts[-1] + v * ((1.0 - w) * la + w * lb) / max(fnorm(v), 1e-9))
-            pts = [palm + Rh @ q for q in pts]
+            pts = place((s, *turn)) if FINGER_AVOID else [palm + Rh @ q for q in self.finger_points(grip[f], o, s)]
             self.tb.chain_pts[f] = pts
             for k in range(3):
                 self.tb._seg(self.d, f'f_{f}_{k}', pts[k], pts[k + 1])
@@ -1267,6 +1365,22 @@ class World(Node):
             r.append(np.full(len(q), rr))
         return (np.vstack(V), np.concatenate(r)) if V else (np.zeros((0, 3)), np.zeros(0))
 
+    def force_log(self, b1, b2, fc, dist):
+        """22/12 diag (GRASP_SIM_FORCE_LOG=file, read-only): every robot-hand contact over 0.5 N: how deep, how far the finger is open,
+        how fast the giver's hand and the gripper move (finite differences over the last 5 ms)."""
+        m, d = self.m, self.d
+        st = getattr(self, '_fl', None)
+        palm = np.array(self.hand[0], float) if getattr(self, 'hand', None) is not None else np.full(3, np.nan)
+        tcp = d.site_xpos[m.site('hand_tcp_site').id].copy()
+        if st is None or d.time - st[0] >= 0.005:
+            dt = d.time - st[0] if st is not None else np.nan
+            v = (fnorm(palm - st[1]) / dt, fnorm(tcp - st[2]) / dt) if st is not None and dt < 0.02 else (np.nan, np.nan)
+            self._fl = st = (d.time, palm, tcp, v)
+        n1, n2 = m.body(b1).name, m.body(b2).name
+        f = next((n.split('_')[2] for n in (n1, n2) if n.startswith('pb_f_')), '')
+        FORCE_LOG.write(f"{d.time:.4f} {n1} {n2} {fc:.1f} {1000 * dist:.2f} {getattr(self, '_open_s', {}).get(f, -1.0):.2f} "
+                        f"{int(getattr(self, '_opening', None) is not None)} {st[3][0]:.3f} {st[3][1]:.3f} {int(self.close)}\n")
+
     def physics_hold(self, posture, hand):
         """GRASP_SIM_PHYSICS: the held object on a soft weld to the hand body (placed once, when the person takes it), released when
         the person lets go; the robot-hand contact force measured."""
@@ -1377,6 +1491,8 @@ class World(Node):
                         self._finger_n[fn_] = max(self._finger_n.get(fn_, 0.0), fc)
                         if FINGER_SPRING:
                             m.geom_solref[gp_] = finger_spring(m, br_)
+                if FORCE_LOG is not None and fc > 0.5:
+                    self.force_log(b1, b2, fc, float(c.dist))
                 if fc > worst:
                     worst, who, at_ = fc, (m.body(b1).name, m.body(b2).name), (c.pos.copy(), float(c.dist))
         # 11/12/2026 (the user, watching a failed can: "the gripper bumps the can: for real it would fall"; the soft weld keeps it in
