@@ -8,6 +8,8 @@ No audio_common_msgs: the audio never leaves this process.
 """
 
 import os
+import time
+import json
 import threading
 
 import numpy as np
@@ -75,6 +77,12 @@ class VoiceMicrophone(Node):
         # All the device's channels (at most 2) are opened and every block uses the loudest one (log: 'channel')
         self.channels = max(1, min(2, int(sd.query_devices(dev, 'input')['max_input_channels'])))
         self.lv_ch = [0, 0]
+        # 23/12 (demo videos with sound): FRANKA_MIC_RECORD=<file>: everything the microphone hears, the robot's voice included, as raw
+        # 16-bit mono at the input rate; <file>.json: unix time of the first sample and the rate (scripts/make_video.py)
+        self.record_path = os.environ.get('FRANKA_MIC_RECORD', '')
+        self.record = open(self.record_path, 'wb') if self.record_path else None
+        self.record_t0, self.record_n, self.record_next = None, 0, 0
+        self.record_idx = open(self.record_path + '.csv', 'w', buffering=1) if self.record_path else None
         self.stream = sd.RawInputStream(samplerate=self.input_rate, blocksize=FRAME * k, channels=self.channels, dtype='int16', device=dev,
                                         callback=self.on_audio)
         self.stream.start()
@@ -97,6 +105,8 @@ class VoiceMicrophone(Node):
             c = int(np.argmax(np.abs(st.astype(np.int32)).sum(0)))
             audio = np.ascontiguousarray(st[:, c])
             self.lv_ch[min(c, 1)] += 1
+        if self.record is not None:
+            self.record_audio(audio)
         k = self.input_rate // RATE
         if k > 1:
             # 17/11 (Alienware): resample_poly on the int16 samples gave all zeros with this image's scipy (raw -58 dBFS, resampled -150):
@@ -178,6 +188,23 @@ class VoiceMicrophone(Node):
                         pass
             self.files = self.files[-20:]
 
+    def record_audio(self, audio):
+        try:
+            if self.record_t0 is None:
+                self.record_t0 = time.time() - audio.size / self.input_rate
+                with open(self.record_path + '.json', 'w') as fp:
+                    json.dump({'t0_unix': self.record_t0, 'rate': self.input_rate}, fp)
+            # 23/12 (the video's sound 0.99 s early: the first second lost while the models load): the clock against the samples written,
+            # four times a second; make_video.py puts silence where samples are missing
+            if self.record_n >= self.record_next:
+                self.record_idx.write(f'{time.time() - audio.size / self.input_rate:.4f},{self.record_n}\n')
+                self.record_next = self.record_n + self.input_rate // 4
+            self.record.write(audio.tobytes())
+            self.record_n += audio.size
+        except (OSError, ValueError) as e:   # disk full, file closed: the voice commands go on
+            self.record = None
+            self.get_logger().warn(f'audio recording stopped: {e}')
+
     def log_level(self):
         with self.lock:
             sq, n, peak, p, u, paused = self.lv_sq, self.lv_n, self.lv_peak, self.lv_p, self.lv_utt, self.paused
@@ -197,6 +224,8 @@ class VoiceMicrophone(Node):
             self.stream.close()
         except Exception:  # noqa: BLE001
             pass
+        if self.record is not None:
+            self.record.close()
         for f in self.files:
             try:
                 os.unlink(f)
