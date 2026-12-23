@@ -31,6 +31,53 @@ def _still_approaching(d, tcp, now):
     return dt <= 0.16 and (tcp - prev) @ d['axis'] > 0.02 * dt
 
 
+def lift_dir(self, d):
+    """22/12/2026 (twin, lab offers QA: 7 of 22 trials held the object but touched the hand, mostly the thumb against the closed
+    gripper's body on the way up): the unit direction of the lift. lift_back_frac of it back along the approach (out the way the
+    gripper came in), lift_palm_frac away from the giver's palm in the horizontal plane, the rest straight up; never downwards
+    (z at least lift_min_up). Both 0 = straight up, as before."""
+    up = np.array([0.0, 0.0, 1.0])
+    a, b = float(getattr(self, 'lift_back', 0.0)), float(getattr(self, 'lift_palm', 0.0))
+    if a <= 0.0 and b <= 0.0:
+        return up
+    away = np.zeros(3)
+    palm = d.get('palm')
+    if b > 0.0 and palm is not None:
+        h = np.asarray(self.p_t, float) - np.asarray(palm, float)
+        h[2] = 0.0
+        n = float(np.linalg.norm(h))
+        away = h / n if n > 1e-3 else away
+    v = max(0.0, 1.0 - a - b) * up + a * (-np.asarray(d['axis'], float)) + b * away
+    n = float(np.linalg.norm(v))
+    if n < 1e-6:
+        return up
+    v = v / n
+    zmin = float(getattr(self, 'lift_min_up', 0.5))
+    if v[2] < zmin:   # keep at least this much of the lift upwards: never drag the object along or into the hand
+        hz = v - v[2] * up
+        hn = float(np.linalg.norm(hz))
+        v = (hz / hn * np.sqrt(max(0.0, 1.0 - zmin ** 2)) if hn > 1e-6 else 0.0 * hz) + zmin * up
+    return v / float(np.linalg.norm(v))
+
+
+def sure_enough(self, scores, now):
+    """22/12 night (twin, 44 lab trials: 41 of the 44 first descents took the object, 0 of the 5 later ones within the 7 s; grasps not from
+    the rules under 0.6: 3 of 6, over it 19 of 21): everything ready for the descent, but the median score of the last 0.5 s (scores)
+    under descend_sure_score -> wait for a better grasp, at most descend_sure_s, then go anyway. 0 = off."""
+    need = getattr(self, 'descend_sure_score', 0.0)
+    if need <= 0.0 or (len(scores) and float(np.median(scores)) >= need):
+        self.sure_since = None
+        return True
+    since = getattr(self, 'sure_since', None)
+    if since is None or now - since[1] > 1.0:   # a new wait (the last one ended, or the hand moved on since)
+        since = (now, now)
+    self.sure_since = (since[0], now)
+    if now - since[0] < self.descend_sure_s:
+        return False
+    self.get_logger().info(f'grasp: no better score in {self.descend_sure_s:.1f} s, going down anyway', throttle_duration_sec=2.0)
+    return True
+
+
 class GraspCycleMixin:
 
     def grasp_fresh(self, now):
@@ -270,7 +317,9 @@ class GraspCycleMixin:
             self.settle_since = None
             return False
         self.settle_since = now if self.settle_since is None else self.settle_since
-        return now - self.settle_since >= (0.0 if fast else self.grasp_settle_s)
+        if now - self.settle_since < (0.0 if fast else self.grasp_settle_s):
+            return False
+        return sure_enough(self, sc, now)
 
     def wrist_turn(self, R):
         """Rotation still needed before the final approach to the object."""
@@ -342,6 +391,50 @@ class GraspCycleMixin:
         f = float(abs(_dls_force(J, self.tau - self.tau0)[:3] @ self.descend['axis']))
         self.peak_force = max(self.peak_force, f)
         return f
+
+    def slide_free(self, d, now, dt, top, F, f):
+        """23/12/2026 (twin, can and box on the palm: at a touch the gripper slid sideways while still pressing 15-80 N, the friction took
+        the object along (4.0 -> 4.4 cm off the middle in 1 s), the descent was given up and the next one closed after 8-14 s): a touch over
+        hand_soft_n first takes the target hand_soft_free_m over the REAL TCP, then steps hand_soft_max_m to the side of the finger that
+        touches, and only then goes down again; at most twice. Returns why the grasp is given up, or None."""
+        free = d.get('free')
+        if free is None:
+            if f <= self.soft_n:
+                d['soft_hold'] = False
+                return None
+            R = np.asarray(d['R'], float)
+            a, y, x = R[:, 2], R[:, 1], R[:, 0]
+            fa, T = -float(F @ a), getattr(self, 'tau_ext', None)
+            u, cy = np.zeros(3), 0.0
+            if fa > 0.5 * f and T is not None and float(np.linalg.norm(T)) > 0.0:
+                cy = -float(T @ x) / max(fa, 1e-3)
+                u = np.sign(cy) * y if abs(cy) > 0.005 else u
+            else:
+                side = F - (F @ a) * a
+                u = side / max(float(np.linalg.norm(side)), 1e-6)
+            if self.palm is not None:   # never towards the giver's hand
+                hp = np.asarray(self.palm, float) - top
+                hp = hp - (hp @ a) * a
+                if float(np.linalg.norm(hp)) > 1e-6 and float(u @ hp) > 0.0:
+                    u = np.zeros(3)
+            d['free_n'] = d.get('free_n', 0) + 1
+            if not np.any(u) or d['free_n'] > 2:
+                return f'contact {f:.0f} N on the way down, no way aside: up at once'
+            s = d['s'] if self.q is None else min(d['s'], d['h0'] - float((top - self.fk(self.q)[:3, 3]) @ d['axis']))
+            d['s'] = max(s, 0.0)
+            free = d['free'] = {'t': now, 'u': u, 's': max(s - self.soft_free, 0.0), 'to': d.get('soft_off', np.zeros(3)) + self.soft_max * u}
+            self.get_logger().info(f'soft contact: {f:.0f} N, the finger at {100 * cy:+.1f} cm along the closing: up '
+                                   f'{100 * self.soft_free:.1f} cm and {100 * self.soft_max:.1f} cm aside')
+        d['soft_hold'] = True
+        if now - free['t'] > self.soft_hold_s:
+            return f'soft contact {f:.0f} N for {self.soft_hold_s:.1f} s: again'
+        if d['s'] <= free['s'] + 1e-4:   # up: now aside
+            e = free['to'] - d.get('soft_off', np.zeros(3))
+            n = float(np.linalg.norm(e))
+            d['soft_off'] = d.get('soft_off', np.zeros(3)) + e * min(1.0, self.soft_v * dt / max(n, 1e-9))
+            if n <= self.soft_v * dt + 1e-6 and f <= self.soft_n:
+                d['free'], d['soft_hold'] = None, False
+        return None
 
     def grasp_goal(self, now):
         """Straight down on the grasp point, which moves with the palm: below ~13 cm the D405 is too close to see it (min range 7 cm)."""
@@ -462,12 +555,18 @@ class GraspCycleMixin:
                                        None if self.palm is None else np.asarray(self.palm, float) - top,
                                        self.grip_yield_v, self.grip_yield_n, self.grip_yield_max, dt)
             top = top + d.get('soft_off', np.zeros(3)) + d['grip_off']
+        elif self.phase == 'GRIP' and getattr(self, 'soft_free', 0.0) > 0.0:
+            top = top + d.get('soft_off', np.zeros(3))   # 23/12: the sideways step is kept at the closing
         if self.phase == 'DESCEND' and getattr(self, 'soft_n', 0.0) > 0.0 and getattr(self, 'gripper_active', False):
             # 13/12 soft contact (see franka_hand): a finger on the object's edge -> hold the descent, slide that finger off the edge
             top = top + d.get('soft_off', np.zeros(3))
             F = self.f_ext if (self.f_ext is not None and now - self.f_ext_t < 0.1) else None
             f = float(np.linalg.norm(F)) if F is not None else 0.0
-            if f > self.soft_n:
+            if getattr(self, 'soft_free', 0.0) > 0.0:
+                why = self.slide_free(d, now, dt, top, F, f)
+                if why:
+                    return self.abort_grasp(why)
+            elif f > self.soft_n:
                 d['soft_t'] = d.get('soft_t') or now
                 R_ = np.asarray(d['R'], float)
                 a_, y_, x_ = R_[:, 2], R_[:, 1], R_[:, 0]
@@ -490,6 +589,15 @@ class GraspCycleMixin:
                 if n_ > self.soft_max:
                     off = off * (self.soft_max / n_)
                 d['soft_off'], d['soft_hold'] = off, True
+                stop_n = getattr(self, 'soft_stop_n', 0.0)
+                if stop_n > 0.0:
+                    # 22/12 night (twin, cards on the palm: the gripper on the giver's thumb, 7 N at the touch, 172 N after the 1 s of the
+                    # hold: the target was ahead of the arm and kept pressing): the target back to where the TCP really is, and over
+                    # stop_n up at once
+                    if f > stop_n:
+                        return self.abort_grasp(f'contact {f:.0f} N on the way down: up at once')
+                    if self.q is not None:
+                        d['s'] = min(d['s'], max(d['h0'] - float((top - self.fk(self.q)[:3, 3]) @ d['axis']), 0.0))
                 if not d.get('soft_said'):
                     d['soft_said'] = True
                     self.get_logger().info(f'soft contact: {f:.0f} N, the finger at {100 * cy:+.1f} cm along the '
@@ -498,6 +606,13 @@ class GraspCycleMixin:
                     return self.abort_grasp(f'soft contact {f:.0f} N for {self.soft_hold_s:.1f} s: again')
             else:
                 d['soft_t'], d['soft_hold'] = None, False
+        if getattr(self, 'grip_hold_target', False):
+            # 22/12 night (twin, phone and stand: the gripper, already closed, moved 1-2 cm while the giver's fingers were opening): the
+            # x y target frozen at the end of the descent followed the D455 palm again from the closing on, the palm the gripper covers
+            if self.phase == 'DESCEND':
+                d['top_last'] = top.copy()
+            elif self.phase == 'GRIP' and d.get('top_last') is not None:
+                top = d['top_last'] + d.get('grip_off', np.zeros(3))
         if self.phase == 'DESCEND' and getattr(self, 'descend_refine', False) and d['h0'] - d['s'] > self.descend_wait_m:
             # 10/12/2026 14:40 (val11d, bag: the cube closed on its corners, the heading at the descent's start 32 deg off its faces,
             # the grasps published on the way down 7 deg; the user: "with the evaluator 86 %": the bench scored every frame's grasp):
@@ -522,7 +637,12 @@ class GraspCycleMixin:
                 s_next = max(d['h0'], 0.0) * (10.0 * tau ** 3 - 15.0 * tau ** 4 + 6.0 * tau ** 5)
             else:
                 s_next = d['s'] + self.descend_v * dt
-            if d.get('soft_hold'):   # 13/12 soft contact: no further down while a finger touches, and back up a little (2 cm/s, 1 cm)
+            if d.get('free'):   # 23/12: up off the object, at 10 cm/s, while the sideways step is made
+                s_next, tau = max(d['s'] - 0.10 * dt, d['free']['s']), d.get('tau', 0.0)
+                if T > 0.0 and d['h0'] > 0.0:
+                    x_ = min(max(s_next / d['h0'], 0.0), 1.0)
+                    tau = float(np.interp(x_, [10 * v ** 3 - 15 * v ** 4 + 6 * v ** 5 for v in np.linspace(0, 1, 51)], np.linspace(0, 1, 51)))
+            elif d.get('soft_hold'):   # 13/12 soft contact: no further down while a finger touches, and back up a little (2 cm/s, 1 cm)
                 s_next, tau = max(d['s'] - self.soft_up * dt, d.get('soft_s0', d['s']) - 0.01), d.get('tau', 0.0)
                 d.setdefault('soft_s0', d['s'])
                 if T > 0.0 and d['h0'] > 0.0:   # the min-jerk phase matching the backed-up height
@@ -718,7 +838,7 @@ class GraspCycleMixin:
                 self.last_fired = bool(held)
                 self.get_logger().info(f'Franka Hand closed: {"an object between the fingers" if held else "on nothing"}'
                                        f' ({1000 * (self.hand_width or 0.0):.1f} mm)')
-                self.lift_goal = (self.p_t + np.array([0.0, 0.0, self.lift_m]), d['R'])
+                self.lift_goal = (self.p_t + self.lift_m * lift_dir(self, d), d['R'])
                 self.set_phase('LIFT')
                 return self.lift_goal
             return top, d['R']
@@ -728,10 +848,13 @@ class GraspCycleMixin:
             self.get_logger().info('fired during the grip')
         elif now - d['grip_t'] >= self.grip_s or (self.last_fired and now - d['grip_t'] >= self.grip_fired_s):
             # 19/11 review: fired, staying pressed 0.5 s only pushed the claws onto the hand: up at once (grip_fired_s)
-            self.lift_goal = (self.p_t + np.array([0.0, 0.0, self.lift_m]), d['R'])
+            self.lift_goal = (self.p_t + self.lift_m * lift_dir(self, d), d['R'])
             self.set_phase('LIFT')
             return self.lift_goal
         return top - d['axis'] * (max(d['h0'] - d['s'], 0.0) - d.get('push', 0.0)), d['R']
+
+    def lift_dir(self, d):
+        return lift_dir(self, d)
 
     def give_clamp(self, goal):
         """19/11 review (153604: 3 PRESENT of 4 with joint_3 = joint_4 = 0, the elbow straight, Jacobian's smallest singular value 0, the

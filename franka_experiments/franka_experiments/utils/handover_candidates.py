@@ -486,7 +486,11 @@ class TemporalMemory:
         R = np.array([m['R'] for m in self.mem])
         return RL.action_of_batch(P, R, cv, A)
 
-    def update(self, score, i_mem0, n_mem, acts, cv, A, RL, palm, t, hand=None):
+    def origins(self, n):
+        """Where the first n remembered grasps were first proposed ('' if not known)."""
+        return [m.get('kind', '') for m in self.mem[:n]]
+
+    def update(self, score, i_mem0, n_mem, acts, cv, A, RL, palm, t, hand=None, kinds=None):
         """score (n,) of this frame's candidates (the remembered ones at i_mem0 ... i_mem0 + n_mem) -> the published scores."""
         q = np.asarray(score, np.float64).copy()
         seen = np.ones(len(q), int)
@@ -515,6 +519,7 @@ class TemporalMemory:
         if palm is not None:
             new = []
             for r_, j in enumerate(np.argsort(-pub)[:self.tk]):
-                new.append(dict(p_rel=pw[j] - palm, R=Rw[j], s=list(hist.get(j, [float(q[j])])), n=int(seen[j]), cur=r_ == 0))
+                new.append(dict(p_rel=pw[j] - palm, R=Rw[j], s=list(hist.get(j, [float(q[j])])), n=int(seen[j]), cur=r_ == 0,
+                                kind='' if kinds is None else str(kinds[j]).replace('memory:', '')))
             self.mem, self.t = new, t
         return pub

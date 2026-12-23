@@ -144,6 +144,12 @@ class ReleaseMixin:
         if (getattr(self, 'phase', None) == 'CONFIRM' and getattr(self, 'over_object', 0.0) > 0.0 and getattr(self, 'prev_goal', None) is not None
                 and float(np.linalg.norm(self.prev_goal - self.p_t)) > 0.04):
             return False
+        # 22/12 night (twin, 42 offers: 31 of the 126 trials went home up to 9 times in 15 s, one every 2 s, with 50-100 D455 views of the
+        # object in the hand and the hold score at 1.0: the D405 still far, or the object past its image's edge): that many D455 views in
+        # the last second keep the D405's 'empty' from sending the arm home; without a D405 object no grasp is chosen anyway
+        n_ = getattr(self, 'd405_veto_d455', 0)
+        if n_ > 0 and self.hold_score >= 0.8 and sum(1 for t in self.look_hits if now - t <= 1.0) >= n_:
+            return False
         # In CONFIRM only the frames of the look itself count (from 0.3 s after it began), not those of the hand moving in.
         since = self.phase_t + 0.3 if getattr(self, 'phase', None) == 'CONFIRM' else -1e9
         recent = [x for x in self.d405_raw if now - x[0] <= self.d405_veto_win and x[2] and x[0] >= since]

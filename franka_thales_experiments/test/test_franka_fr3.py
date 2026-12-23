@@ -1,6 +1,7 @@
 """What changes on the FR3 against the KUKA (1/12/2026): the Franka Hand (follow/franka_hand.py), the grasp cycle of an active
 gripper (follow/grasp_cycle.py, gripper_active) and the 7-joint follower IK with its null space (nodes/ruckig_follower.py)."""
 import numpy as np
+import pytest
 
 from franka_thales_experiments.follow.franka_hand import FrankaHandMixin
 from franka_thales_experiments.utils.robot_description import joint_names, tcp_frame, urdf_xml
@@ -523,3 +524,15 @@ def test_stop_before_first_joint_message_holds_first_measured_pose():
     p, R = TargetMixin._goal(h, h.t)
     assert np.array_equal(p, h.p_t) and np.array_equal(R, h.R_t)
     assert not np.shares_memory(p, h.p_t)
+
+
+@pytest.mark.parametrize('hold', [False, True])
+def test_target_while_closing_follows_the_palm_or_stays(hold):
+    """grip_hold_target (22/12): the gripper covers the hand and the tracked palm wanders 2 cm: a closing hand does not follow it."""
+    from franka_thales_experiments.follow.grasp_cycle import GraspCycleMixin
+    h = _closing_hand()
+    h.grip_hold_target = hold
+    h.descend['top_last'] = np.zeros(3)
+    h.palm = np.array([0.02, 0.0, 0.0])
+    goal, _ = GraspCycleMixin.grasp_goal(h, h.t)
+    assert np.allclose(goal, [0.0 if hold else 0.02, 0.0, 0.0])

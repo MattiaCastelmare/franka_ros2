@@ -30,6 +30,15 @@ from franka_thales_experiments.follow.give_force import GiveForceMixin
 from franka_thales_experiments.utils.params import yaml_params
 
 
+def grasp_floor(self):
+    """The lowest target height while following or grasping. 22/12/2026 (twin, the user's lab offers): min_tcp_z_m (18 cm) also stopped the
+    descents, the gripper 1-2 cm over every grasp point under it (stand at 16.9 cm: closed empty; cards at 15.7 cm: never closed).
+    grasp_under_min_z: in the grasp phases only target_floor_m holds, as the comment of the floor above says."""
+    if self.grasp_under_min_z and self.phase in ('DESCEND', 'PUSH', 'GRIP'):
+        return self.target_floor
+    return self.min_tcp_z
+
+
 class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMixin, PerceptionMixin, ReleaseMixin, TargetMixin, GraspCycleMixin, GestureMixin, InspectMixin, Node):
 
     def __init__(self):
@@ -460,7 +469,7 @@ class HandoverManager(GiveForceMixin, FrankaHandMixin, WorldStateMixin, ParamsMi
             if self.phase in ('HOME', 'RETURN', 'STOP'):
                 self.obj_h, self.obj_top_hist = None, []  # 16/11: one object height per hold
                 self.obj_off, self.obj_off_t = np.zeros(2), None  # 16/11: one object offset per hold
-            p_goal[2] = np.clip(p_goal[2], self.min_tcp_z, self.max_tcp_z)  # whatever the palm estimate says
+            p_goal[2] = np.clip(p_goal[2], grasp_floor(self), self.max_tcp_z)  # whatever the palm estimate says
             # not over the base: there the shortest way for the joints can be the arm turning round (simulation, 6/11)
             r = float(np.linalg.norm(p_goal[:2]))
             if r < self.min_radius:

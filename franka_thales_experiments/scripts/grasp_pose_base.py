@@ -305,6 +305,10 @@ class GraspPoseNode(Node):
         self.palm_approach = np.radians(float(par('palm_approach_deg', 70.0)))
         self.palm_max_age_s = float(par('palm_max_age_s', 0.3))
         self.propagate_s = float(par('propagate_s', 1.0))  # republished (moved) up to this after its cycle's frame
+        # 23/12/2026 (twin, 11566 republished grasps, SB: moved with the D455 palm they were 0.80 / 2.06 cm (p50 / p90) off the true
+        # object, left where they were 0.06 / 0.51; the brain's pad is the median of these): republished in the same place until the
+        # palm has moved by republish_still_m; 0 = as before. republish_flow False: not moved by the D405 flow either
+        self.republish_still, self.republish_flow = float(par('republish_still_m', 0.0)), bool(par('republish_flow', True))
         self.gripper = bool(par('gripper_camera', True))           # D405 on the flange
         self.palms = deque(maxlen=60)  # (stamp, palm position) of HandState, for the moved grasp
         self.source = None             # (GraspPose, palm position at its stamp) of the last new grasp
@@ -506,6 +510,8 @@ class GraspPoseNode(Node):
         inside the outline, depth of the moved outline in the new frame, D405 pose of each frame (the arm may move).
         17/10, D405 bag, 2722 pairs of detections 0.15-1.0 s apart, error on the object centre of the later one:
         moved with the main camera palm 11 / 58 mm (median / p90), not moved 6 / 31 mm, D405 flow 1 / 8 mm."""
+        if not self.republish_flow:
+            return
         view, t = self.view, stamp(rgb_msg)
         if (view is None or not 0.0 < t - view['t'] <= self.propagate_s or self.K is None
                 or (self.shift is not None and t - self.shift[0] < 0.06)):  # every other frame: 15 Hz is enough
@@ -557,6 +563,10 @@ class GraspPoseNode(Node):
         ok = closing_clear(p[None], axes[None], hand_frame_at(self, t), t, self.closing_wrist_radius, self.d455_gap)
         return bool(ok[0])
 
+    def _palm_move(self, d):
+        """The palm's displacement a republished grasp follows (republish_still_m)."""
+        return np.zeros(3) if float(np.linalg.norm(d)) < self.republish_still else d
+
     def on_palm(self, msg):
         t = msg.header.stamp.sec + 1e-9 * msg.header.stamp.nanosec
         n = np.array([msg.palm_normal.x, msg.palm_normal.y, msg.palm_normal.z])
@@ -580,7 +590,7 @@ class GraspPoseNode(Node):
         d405 = shift is not None and abs(shift[0] - t) <= 0.1
         if not d405 and palm0 is None:
             return
-        move = shift[1] if d405 else palm - palm0
+        move = shift[1] if d405 else self._palm_move(palm - palm0)
         self.stats['moved d405'] += d405
         p = np.array([src.pose.position.x, src.pose.position.y, src.pose.position.z]) + move
         if self.predict_s > 0.0 and msg.velocity_valid:  # where the hand will be: palm velocity x (age + predict_s), <= 3 cm

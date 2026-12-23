@@ -38,6 +38,8 @@ class FrankaHandMixin:
         # hand_soft_n the descent holds and the gripper moves sideways at hand_soft_v_m_s (at most hand_soft_max_m) so that the
         # finger that touches (from the moment of the force) goes off the object's edge; still touching after hand_soft_hold_s:
         # up and again. 0 = off
+        self.soft_free = float(par('hand_soft_free_m'))   # 23/12: see grasp_cycle.slide_free
+        self.soft_stop_n = float(par('hand_soft_stop_n'))   # 22/12: see grasp_goal
         self.soft_n, self.soft_v = float(par('hand_soft_n')), float(par('hand_soft_v_m_s'))
         self.grip_yield_v = float(par('grip_yield_v_m_s'))   # 22/12: see grasp_commit.grip_yield; 0 = off
         self.grip_yield_n, self.grip_yield_max = float(par('grip_yield_n')), float(par('grip_yield_max_m'))
@@ -59,6 +61,7 @@ class FrankaHandMixin:
         self.standoff_wait = float(par('grasp_standoff_wait_s'))
         self.standoff_keep = bool(par('grasp_standoff_keep'))
         self.retry_grace = float(par('grasp_retry_grace_s'))
+        self.lock_remembers = bool(par('grasp_lock_remembers'))   # 23/12: see targets.camera_away
         self.heading_rare = bool(par('grasp_heading_rare'))   # 12/12: see targets.camera_away
         self.goal_band_xy, self.goal_band_z = float(par('follow_goal_band_xy_m')), float(par('follow_goal_band_z_m'))   # 12/12: handover_manager   # 12/12: see targets (FOLLOW, object gone)
         self.standoff_reach_m = float(par('grasp_standoff_reach_m'))   # 10/12 v32: 0 = off   # 10/12 v31: at most this long held at the standoff gate     # 10/12: with a fresh grasp the follow goes to its standoff pose   # 10/12: the real TCP at the standoff before the descent

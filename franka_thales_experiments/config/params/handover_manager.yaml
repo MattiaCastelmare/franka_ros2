@@ -133,9 +133,14 @@ evidence_d405: 0.15
 evidence_confirm: 0.8
 d405_confirm_frames: 8
 confirm_timeout_s: 2.5
+confirm_extend_fraction: 0.0     # 23/12: > 0: in the extra wait below the arm goes nearer, up to this part of the way (0 = it stands still)
 confirm_extend_s: 3.0
 object_lost_s: 1.0
 min_tcp_z_m: 0.18
+grasp_under_min_z: false         # 22/12: true = a descent may go under min_tcp_z_m, down to target_floor_m (false = stopped there)
+grip_hold_target: false          # 22/12: from the closing on the target stays where the descent ended (off: it follows the D455 palm)
+grasp_descend_sure_score: 0.0    # 22/12: > 0: a descent waits for a grasp scored at least this ...
+grasp_descend_sure_s: 1.0        # ... at most this long, then it starts anyway
 target_floor_m: 0.05
 stop_follow_max_m: 0.4
 max_tcp_z_m: 0.75
@@ -259,6 +264,9 @@ give_shoulder_z_m: 0.3
 give_wrist_above_tcp_m: 0.268
 give_arm_max_m: 0.7
 lift_m: 0.12
+lift_back_frac: 0.0              # 22/12: > 0: this share of the lift goes back along the approach (out the way the gripper came), not straight up
+lift_palm_frac: 0.0              # ... and this share away from the giver's palm, horizontally (the thumb against the closed gripper)
+lift_min_up: 0.5                 # ... the lift keeps at least this much upwards (unit vector z)
 grasp_abort_wait_s: 0.5
 grasp_abort_move_m: 0.05
 grasp_heading_sticky_s: 0.0  # 11/12 twin: the grasp heading chosen last kept (no 180 deg flip-flop of the wrist) while refreshed within this; 0 = off
@@ -325,6 +333,7 @@ start_needs_motion: true
 start_move_m: 0.03
 d455_fresh_s: 0.3
 d405_veto_frames: 4
+d405_veto_d455_hits: 0           # 22/12: > 0: this many D455 views of the held object in the last 1 s overrule the D405's 'empty hand'
 d405_veto_window_s: 0.6
 d455_empty_release: false
 left_spot_m: 0.06
@@ -446,6 +455,8 @@ grip_yield_n: 3.0                # ... over this sideways force
 grip_yield_max_m: 0.015          # ... at most this far (half of it towards the giver's palm)
 hand_soft_first: false           # 21/12: true = the touch abort waits while the soft slide runs
 hand_soft_n: 0.0                 # 13/12: > 0: soft contact in the descent over this force (hold, slide the touching finger off the edge)
+hand_soft_stop_n: 0.0            # 22/12: > 0: at a soft contact the target goes back to the real TCP (no pressing), over this force up at once
+hand_soft_free_m: 0.0            # 23/12: > 0: at a soft contact first up this much over the real TCP, then aside, then down again
 hand_soft_v_m_s: 0.03            # ... sideways at this speed
 hand_soft_max_m: 0.015           # ... at most this far
 hand_soft_up_m_s: 0.02          # 13/12: ... and backs up at this speed while touching (at most 1 cm): the force eases
@@ -466,6 +477,7 @@ grasp_commit_abs_pad: false      # 12/12: true = the committed grasp changes onl
 grasp_commit_abs_pad_s: 0.5       # 14/12: the committed pad = the median of the poses of this long (twin: ~8 D405 masks/s, ~1 cm per pose)
 grasp_retry_grace_s: 0.0         # 12/12: after a missed grasp (gripper still armed) the object is not called gone for this long: the retry happens
 grasp_stop_short_m: 0.0          # 21/12: > 0: the descent stops this far before the grasp point (dry run without the hand, scripts/franka_voice.sh NOGRIPPER=1)
+grasp_lock_remembers: false      # 23/12: a heading locked by the camera is remembered for the next grasps
 grasp_heading_rare: false        # 12/12: the grasp's heading kept (the one nearer the tool), the other only if not feasible or clearly better
 grasp_wait_still_m_s: 0.0         # 22/12: > 0: no grasp chosen (and the chosen one dropped) while the hand is faster than this: the arm waits over it, looking
 grasp_wait_still_s: 0.3

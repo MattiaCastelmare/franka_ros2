@@ -351,6 +351,10 @@ class TargetMixin:
         of the palm (the user: "the camera must not hit the fingers") and its camera is farther."""
         F = np.diag([-1.0, -1.0, 1.0])
         if getattr(self, 'grasp_cam_locked', False):
+            if getattr(self, 'lock_remembers', False):
+                # 23/12 (twin, 546 offers: with the lock coming and going before the descent 5 of 19 complete, 385 of 527 without): the locked
+                # heading was not remembered, the next grasp without a lock went back to the old one, half a turn each time
+                self._heading_last = (self.now(), R)
             return R   # 10/12: only this heading keeps the D405 off the hand / object (grasp node): never turned 180 deg
         sticky = getattr(self, 'heading_sticky_s', 0.0)
         last = getattr(self, '_heading_last', None)
@@ -776,13 +780,17 @@ class TargetMixin:
             elif confirmed:
                 self.grasp_search_start = now
                 self.set_phase('FOLLOW', 'object confirmed')
-            elif now - self.phase_t >= self.confirm_timeout:
+            elapsed, waiting = self.phase == 'CONFIRM' and now - self.phase_t >= self.confirm_timeout, False
+            if elapsed:
                 # With the D455 still seeing the object the arm waits in CONFIRM up to confirm_extend_s more for the D405, instead of
                 # going home and coming back.
                 if (now - self.phase_t < self.confirm_timeout + self.confirm_extend
                         and self.d455_run(now) >= max(1, getattr(self, 'look_consecutive', 3))):
-                    self.confirm_hold = getattr(self, 'confirm_hold', None) or (self.p_t.copy(), self.R_t.copy())
-                    return self.confirm_hold
+                    if getattr(self, 'confirm_extend_frac', 0.0) <= 0.0:
+                        self.confirm_hold = getattr(self, 'confirm_hold', None) or (self.p_t.copy(), self.R_t.copy())
+                        return self.confirm_hold
+                    waiting = True
+            if elapsed and not waiting:
                 self.confirm_hold = None
                 # No D405 "held" in the whole look is a veto too: a new look only after look_retry_s (or the hand held out again)
                 # and new evidence.
@@ -796,6 +804,10 @@ class TargetMixin:
             # confirm_far_fraction; FOLLOW still only on the D405's "held".
             if (not self.palm_in_d405() and sum(1 for t in self.look_hits if now - t <= 1.0) >= self.confirm_far_hits):
                 frac = max(frac, self.confirm_far_fraction)
+            if waiting:
+                # 23/12 (twin, ball on the left palm: 5.5 s still at 30 % of the way, the D455 sure of the object, the D405 too far to
+                # call it; then home): in the extra wait the arm goes nearer, 50 % of the way per second, up to confirm_extend_fraction
+                frac = max(frac, min(self.confirm_extend_frac, frac + 0.5 * (now - self.phase_t - self.confirm_timeout)))
             a = frac * float(np.clip((now - self.phase_t) / 0.8, 0.0, 1.0))
             p = home_p + a * (p - home_p) if self.phase == 'CONFIRM' else p
             if self.phase == 'CONFIRM' and getattr(self, 'confirm_above', 0.0) > 0.0 and self.palm is not None:

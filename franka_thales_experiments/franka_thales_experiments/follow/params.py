@@ -154,6 +154,7 @@ class ParamsMixin:
         # The D405 close-up wins at a start: d405_veto_frames 'empty hand' in d405_veto_window_s with the palm in its image and
         # no 'held' = false alarm; the D455 alone starts again only from a NEW run of positives (gap d455_new_run_s).
         self.d405_veto_n, self.d405_veto_win = int(par('d405_veto_frames')), float(par('d405_veto_window_s'))
+        self.d405_veto_d455 = int(par('d405_veto_d455_hits'))  # 22/12: see release.d405_says_empty
         self.d455_new_gap = float(par('d455_new_run_s'))
         self.d405_raw, self.d455_run_t, self.d455_veto_t, self.d405_held_raw_t = [], -1e9, -1e9, -1e9
         self.d405_veto_follow_s = float(par('d405_veto_follow_s'))  # also in the first s of FOLLOW, while the D405 never saw it held (13/11: 1.5 -> 4 s, lab_voice_20261113_150833 FOLLOW at 36.5 s: the D405 said empty after 1.5 s)
@@ -287,9 +288,13 @@ class ParamsMixin:
         self.d405_confirm_n = int(par('d405_confirm_frames'))
         self.confirm_timeout = float(par('confirm_timeout_s'))
         self.confirm_extend = float(par('confirm_extend_s'))   # 20/11: CONFIRM held this much longer while the D455 still sees the object
+        self.confirm_extend_frac = float(par('confirm_extend_fraction'))   # 23/12: see targets.py CONFIRM
         self.object_lost_s = float(par('object_lost_s'))    # FOLLOW with no object seen this long: HOME, hand or not
         # geometry
         self.min_tcp_z = float(par('min_tcp_z_m'))
+        self.grasp_under_min_z = bool(par('grasp_under_min_z'))   # 22/12: see grasp_floor (nodes/handover_manager.py)
+        self.grip_hold_target = bool(par('grip_hold_target'))
+        self.descend_sure_score, self.descend_sure_s = float(par('grasp_descend_sure_score')), float(par('grasp_descend_sure_s'))
         self.target_floor = float(par('target_floor_m'))   # 20/11: no target under this (base frame z: the cabinet top), any phase
         self.stop_follow_max = float(par('stop_follow_max_m'))   # 20/11: STOP follows an arm moved by another controller this far at most           # [m] base frame
         self.max_tcp_z = float(par('max_tcp_z_m'))
@@ -472,6 +477,9 @@ class ParamsMixin:
         self.give_wrist = float(par('give_wrist_above_tcp_m'))
         self.give_arm_max = float(par('give_arm_max_m'))
         self.lift_m = float(par('lift_m'))
+        # 22/12: see grasp_cycle.lift_dir; both 0 = straight up
+        self.lift_back, self.lift_palm = float(par('lift_back_frac')), float(par('lift_palm_frac'))
+        self.lift_min_up = float(par('lift_min_up'))
         self.abort_wait = float(par('grasp_abort_wait_s'))   # 24/11: an abort in the PUSH waits this long, still, for the gripper's firing
         self.abort_move = float(par('grasp_abort_move_m'))   # hand moved this far during the way down: back up
         self.descend_palm_deadband = float(par('grasp_descend_palm_deadband_m'))   # 11/12: see grasp_cycle.grasp_goal; 0 = off

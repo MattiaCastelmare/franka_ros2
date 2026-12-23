@@ -297,6 +297,11 @@ class RLPoseNode(HP.PriorPoseNode):
         # (obs, cv, A, palm) over the last 3 s and, when the rules decide, their grasps with the palm of the decision: the
         # policy learns from partial views the grasp that the rules will choose on the settled hand. Off when unset
         self.antic_dir = os.environ.get('GRASP_SIM_ANTIC_DUMP', '')
+        # 23/12 (diagnosis, twin only, never a candidate): GRASP_SIM_ORACLE_CLOUD=1 gives the rules the TRUE surface and motion of the held
+        # object: what is left failing is not perception
+        self.oracle = None
+        if os.environ.get('GRASP_SIM_ORACLE_CLOUD', '') == '1':
+            self._oracle_start()
         self._antic_buf, self._antic_done, self._antic_n = [], None, 0
         if self.antic_dir:
             os.makedirs(self.antic_dir, exist_ok=True)
@@ -382,7 +387,22 @@ class RLPoseNode(HP.PriorPoseNode):
         self._rules_set = None
         self.rules_settle, self.rules_redo = float(par('rules_settle_s', 0.6)), float(par('rules_redo_m', 0.06))
         self.rules_bone_margin, self.rules_skin = float(par('rules_bone_margin_m', 0.006)), float(par('rules_skin_m', 0.012))
+        self.rules_now_frac = float(par('rules_now_frac', 0.0))   # 23/12: the view of the moment when it has this part of the best one's points
+        self.rules_in_range = bool(par('rules_in_range', False))   # 23/12: see the decision; False = as before
+        self.rules_track_freeze = bool(par('rules_track_freeze', False))   # 23/12: the decided grasps stay where they are until the next decision
+        self.rules_track_still = bool(par('rules_track_still', False))   # 23/12: grasp_rules.still_shift; False = as before
+        self.rules_lock_view = bool(par('rules_lock_view', False))   # 23/12: grasp_rules.lock_to_view; False = as before
         self.rules_dump = str(par('rules_dump_dir', ''))
+        if self.rules_dump == 'antic':   # 23/12: beside the twin's own dump, one directory per run
+            self.rules_dump = os.path.join(self.antic_dir, 'regole') if self.antic_dir else ''
+        # 23/12: angle_net.py: the rules' first grasp gives way to one whose closing is more probably within the pads' friction cone
+        self.rules_angle, self.rules_angle_enough = None, float(par('rules_angle_enough', 0.8))
+        self.rules_angle_gain, path_ = float(par('rules_angle_gain', 0.2)), str(par('rules_angle_net', ''))
+        if path_:
+            from franka_experiments.utils.angle_net import AngleJudge
+            self.rules_angle = AngleJudge(path_, 'cuda' if torch.cuda.is_available() else 'cpu')
+            self.get_logger().info(f'rules_mode: closing angle judged by {path_}')
+        self.rules_depth, self.rules_depth_clear = float(par('rules_depth_m', 0.0)), float(par('rules_depth_clear_m', 0.006))   # 22/12: grasp_rules.deepest; 0 = off
         self.rules_edge = float(par('rules_edge_m', 0.0))   # 22/12: grasp_rules.edges_last; 0 = off
         self.rules_cam_free_extra = float(par('rules_cam_free_extra_m', 0.0))   # 22/12: free to turn 180 deg only with this much more clearance
         self.rules_core, self.rules_gate = int(par('rules_core_px', 4)), float(par('rules_gate_m', 0.012))
@@ -422,6 +442,7 @@ class RLPoseNode(HP.PriorPoseNode):
                 GRm.W = dict(GRm.W, margin=mw_)
             tw_, hp_ = float(par('rules_tilt_w', 0.0)), float(par('rules_hand_prefer_m', 0.0))
             GRm.SWEEP_BOTH = bool(par('rules_sweep_both', False))   # 22/12: see grasp_rules.release_sweep
+            GRm.HAND_BODY = GRm.HAND_BODY_MESH if bool(par('rules_body_mesh', False)) else GRm.HAND_BODY_OLD   # 22/12: see grasp_rules.HAND_BODY
             if tw_ > 0.0:
                 GRm.W = dict(GRm.W, tilt=tw_)
             if hp_ > 0.0:
@@ -991,7 +1012,16 @@ class RLPoseNode(HP.PriorPoseNode):
             # was missing (nothing taken off) -> with rules_hands_mask, only views that have one, when there are any
             hv = [v for v in views if len(v) > 3 and v[3] is not None] if self.rules_hands_mask else []
             best = max(hv or views, key=lambda v: len(v[2]))
+            if self.rules_now_frac > 0. and (hv or views)[-1][0] == t and len((hv or views)[-1][2]) >= self.rules_now_frac * len(best[2]):
+                best = (hv or views)[-1]   # 23/12: the view of the moment, when nearly as complete: nothing to move
             obj = best[2] + (palm - best[1])
+            if self.rules_lock_view and best[0] < t:   # 23/12: grasp_rules.lock_to_view: on the points seen now, not only by the palm
+                e_ = self.GR.lock_to_view(obj, of)
+                if e_ is not None:
+                    obj = obj + e_
+                self.get_logger().info('rules_mode: cloud locked to the view of the moment, ' + ('no' if e_ is None else f'{1000 * float(np.linalg.norm(e_)):.0f} mm'))
+            true_ = self._oracle_cloud() if getattr(self, 'oracle', None) is not None else None
+            obj = obj if true_ is None else true_
             obj = obj[::max(1, len(obj) // 2000)]   # the rules take ~2 s on 1500 points
             skel = self._skeleton_now
             if skel is None:
@@ -1221,6 +1251,8 @@ class RLPoseNode(HP.PriorPoseNode):
                 C = list(safe) if self.rules_upright or getattr(self, 'rules_adaptive', False) else safe
             if self.rules_upright:
                 C.sort(key=lambda c: (c['clear'] < self.GR.HAND_PREFER, c['kind'] != 'upright'))
+            if self.rules_depth > 0.:   # 22/12: the deeper twin of a shallow grasp first, where the hand leaves room
+                C = self.GR.deepest(list(C), self.rules_depth, self.rules_depth_clear)
             pick = self.GR.shortlist(C, self.rules_k, self.rules_unique)
             if over_:
                 pick = list(pick) + over_
@@ -1248,6 +1280,8 @@ class RLPoseNode(HP.PriorPoseNode):
                     pick = self.GR.adaptive_order(pick, weights, clouds, self.rules_k)
                 else:
                     pick = self.GR.ranked(pick, weights)
+                    if self.rules_depth > 0.:
+                        pick = self.GR.deepest(pick, self.rules_depth, self.rules_depth_clear)
                 self.get_logger().info(f"rules_mode: selected reach factor {pick[0]['reach']:.2f} of {len(pick)} poses")
             elif pick and self.rules_reach_w > 0.0:
                 age = None if state is None else round(now - state[0], 3)
@@ -1258,10 +1292,28 @@ class RLPoseNode(HP.PriorPoseNode):
                 pick = list(pick[:n_top]) + self.GR.edges_last(pick[n_top:], obj, self.rules_edge)
                 if pick[0] is not first:
                     self.get_logger().info('rules_mode: a grasp of the body put before one of the edge')
+            if pick and self.rules_in_range and getattr(self, '_obs_now', None) is not None:
+                # 23/12: the grasps go out through the policy's action, clipped at OFFSET_M (5 cm) a side from the cloud's centre: 5 % of
+                # them, on long objects, came back up to 6.5 cm from where they were decided: after the others, or not at all
+                cv_, A_ = self._obs_now[1:]
+                near_ = [c for c in pick if np.abs((np.asarray(c['p']) - cv_) @ A_).max() <= 0.96 * RL.OFFSET_M]
+                if len(near_) < len(pick):
+                    self.get_logger().info(f'rules_mode: {len(pick) - len(near_)} of {len(pick)} grasps too far from the centre, left out')
+                    pick = near_
+            if getattr(self, 'rules_angle', None) is not None and len(pick) > 1 and getattr(self, '_obs_now', None) is not None:
+                from franka_experiments.utils.angle_net import squarest_first
+                n_top = len(top_) if top_ else 0
+                rest = list(pick[n_top:])
+                if rest and not n_top:
+                    good = self.rules_angle.good(*self._obs_now, [c['p'] for c in rest], [c['R'] for c in rest])
+                    order = squarest_first([c.get('kind') for c in rest], [c['clear'] for c in rest], good, self.rules_angle_enough,
+                                           self.rules_angle_gain, self.GR.HAND_PREFER)
+                    self.get_logger().info(f'rules_mode: angle {good[0]:.2f}' + (f' -> {good[order[0]]:.2f}, another grasp first' if order[0] else ''))
+                    pick = [rest[i] for i in order]
             if self.rules_dump:
                 try:
                     os.makedirs(self.rules_dump, exist_ok=True)
-                    np.savez_compressed(os.path.join(self.rules_dump, f'{time.time():.2f}.npz'), obj=obj, H=H, r=r, palm=palm, normal=_n, obj_frame=getattr(self, '_obj_frame', np.zeros((0, 3))),
+                    np.savez_compressed(os.path.join(self.rules_dump, f'{time.time():.2f}.npz'), obj=obj, H=H, r=r, t=t, kind=np.array([str(c.get('kind')) for c in pick]), palm=palm, normal=_n, obj_frame=getattr(self, '_obj_frame', np.zeros((0, 3))),
                                         p=np.array([c['p'] for c in pick]), R=np.array([c['R'] for c in pick]), d455_n=getattr(self, '_rules_d455_n', 0),
                                         **({'sweep': sweep} if margin > 0. else {}))
                 except OSError:
@@ -1282,7 +1334,11 @@ class RLPoseNode(HP.PriorPoseNode):
                                    + (f", track ok {getattr(self, 'track_ok', 0)} / off {getattr(self, 'track_bad', 0)}" if self.rules_track else '')
                                    + (f", colour: {getattr(self, 'color_cut', 0)} px cut, separation {getattr(self, 'color_sep', float('nan')):.2f}, {getattr(self, 'color_skip', 0)} frames too alike" if self.rules_color else '') + ")" if self.rules_hands_mask else ''))
             self._rules_hand_px = 0
-        return RL.action_of_batch(rs[2] + self._rules_track(t, palm, rs), rs[3], cv, A)
+        sh_ = self._rules_track(t, palm, rs)
+        if getattr(self, 'antic_dir', ''):   # 23/12: the twin's record only: how far the decided grasps are moved now
+            with open(os.path.join(self.antic_dir, 'traccia.csv'), 'a') as f_:
+                f_.write(','.join(f'{v:.5f}' for v in (t, rs[0], *sh_, *(palm - rs[1]), *rs[2][0], *cv)) + '\n')
+        return RL.action_of_batch(rs[2] + sh_, rs[3], cv, A)
 
     def _side_low(self, obj, H, r, sweep, radius, normal):
         """19/12: level or rising grasps across the object, clear of the opening fingers and on the palm's side (rules_side_low)."""
@@ -1442,6 +1498,43 @@ class RLPoseNode(HP.PriorPoseNode):
         c[why.split(' (')[0].split(' 0')[0][:40]] = c.get(why.split(' (')[0].split(' 0')[0][:40], 0) + 1
         self.get_logger().info(f'rules_mode: not decided: {why} (so far {c})', throttle_duration_sec=2.0)
 
+    def _oracle_start(self):
+        sys.path.append('/ros2_ws/src/grasp_sim')
+        import scene
+        from std_msgs.msg import String
+        from tf2_msgs.msg import TFMessage
+        self.oracle = {'name': None, 'pose': None, 'pts': {}, 'ref': None}
+
+        def tf(m):
+            for x in m.transforms:
+                if x.child_frame_id == 'grasp_sim_object':
+                    p, q = x.transform.translation, x.transform.rotation
+                    self.oracle['pose'] = (np.array([p.x, p.y, p.z]), scene.quat_matrix([q.w, q.x, q.y, q.z]))
+
+        def points(name):
+            P, rng = [scene.object_points(name, 2000)], np.random.default_rng(1)
+            for kind, size, pos, quat, _ in scene.OBJECTS[name]['parts']:
+                if kind == 'cylinder':   # object_points leaves the two ends open
+                    a, rad = rng.uniform(0, 2 * np.pi, 600), size[0] * np.sqrt(rng.uniform(0, 1, 600))
+                    ends = np.c_[rad * np.cos(a), rad * np.sin(a), size[1] * rng.choice([-1., 1.], 600)]
+                    P.append(ends @ scene.quat_matrix(quat).T + np.asarray(pos, float))
+            P = np.vstack(P)
+            return P[rng.permutation(len(P))[:2000]]
+        self.oracle['points'] = points
+        self.create_subscription(TFMessage, '/tf', tf, 50)
+        self.create_subscription(String, '/grasp_sim/held', lambda m: self.oracle.update(name=m.data), 10)
+        self.get_logger().warn('GRASP_SIM_ORACLE_CLOUD: the rules see the TRUE object (diagnosis only)')
+
+    def _oracle_cloud(self):
+        o = self.oracle
+        if o is None or not o['name'] or o['pose'] is None:
+            return None
+        if o['name'] not in o['pts']:
+            o['pts'][o['name']] = o['points'](o['name'])
+        p, R = o['pose']
+        o['ref'] = p.copy()
+        return o['pts'][o['name']] @ R.T + p
+
     def _rules_track(self, t, palm, rs):
         """How far the decided grasps move now. Without rules_track: as the palm (the D455 tracker, ~1 cm of noise). 12/12 (twin RT5-RT8:
         the failed closes 3-6 cm off the object's centre, after a finger push): rules_track: as the OBJECT the D405 sees now - this
@@ -1451,8 +1544,18 @@ class RLPoseNode(HP.PriorPoseNode):
         dpalm = palm - rs[1]
         if not self.rules_track or getattr(self, '_rules_ref', None) is None:
             return dpalm
+        if getattr(self, 'oracle', None) is not None and self.oracle['ref'] is not None:
+            return self.oracle['pose'][0] - self.oracle['ref']
         ref, _ = self._rules_ref
         t0, sh0, palm0 = getattr(self, '_rules_shift', (t, dpalm, palm))
+        if getattr(self, 'rules_track_freeze', False):   # 23/12 (twin, 2527 frames: 0.40 / 1.17 cm off (p50 / p90) left where decided, 0.73 / 2.24 registered);
+            return np.zeros(3)        # a hand that really moves is decided again (rules_redo)
+        if getattr(self, 'rules_track_still', False):   # 23/12: grasp_rules.still_shift
+            now_ = getattr(self, '_obj_frame', None) if getattr(self, '_obj_frame_t', None) == t else None
+            sh, seen = self.GR.still_shift(ref, now_, sh0, palm - palm0)
+            if seen:
+                self._rules_shift = (t, sh, palm.copy())
+            return sh
         cur = getattr(self, '_obj_frame', None)
         if cur is not None and len(cur) >= 60 and getattr(self, '_obj_frame_t', None) == t:
             from scipy.spatial import cKDTree
@@ -1633,6 +1736,7 @@ class RLPoseNode(HP.PriorPoseNode):
             obj = self._fused(obj)
         self._mark('context')
         obs, cv, A = RL.observation(obj, ctx, self.rng)
+        self._obs_now = (obs, cv, A)
         with torch.no_grad():
             if self.multimodal:
                 props = self.net.proposals(torch.as_tensor(obs[None]))[0].numpy()
@@ -1742,7 +1846,7 @@ class RLPoseNode(HP.PriorPoseNode):
             ma = self.tmem.candidates(None if t_fp is None else t_fp[1], cv, A, RL,
                                       t_fp[0] if t_fp is not None else time.monotonic())
             if len(ma):
-                acts, kinds = list(acts) + list(ma), list(kinds) + ['memory'] * len(ma)
+                acts, kinds = list(acts) + list(ma), list(kinds) + [f'memory:{k_}' for k_ in self.tmem.origins(len(ma))]
                 t_n_mem = len(ma)
         gq_score = None
         if not self.gq5 and self.gq is None:
@@ -1863,14 +1967,14 @@ class RLPoseNode(HP.PriorPoseNode):
             if self.tmem is not None and not self._rules_n:
                 gq_score = self.tmem.update(gq_score, t_i_mem0, t_n_mem, acts, cv, A, RL,
                                             None if t_fp is None else t_fp[1], t_fp[0] if t_fp is not None else time.monotonic(),
-                                            hand)
+                                            hand, kinds=kinds if len(kinds) == len(acts) else None)
             elif self.tmem is not None and self.rules_mix and len(acts) > self._rules_n:
                 # rules_mix at a standstill: the memory sees only the policy's part (the rules keep their own tracking)
                 k_ = self._rules_n
                 q_ = np.asarray(gq_score, dtype=np.float64).copy()
                 q_[k_:] = self.tmem.update(q_[k_:], t_i_mem0 - k_, t_n_mem, list(acts)[k_:], cv, A, RL,
                                            None if t_fp is None else t_fp[1], t_fp[0] if t_fp is not None else time.monotonic(),
-                                           hand)
+                                           hand, kinds=list(kinds)[k_:] if len(kinds) == len(acts) else None)
                 gq_score = q_
             if self.side_only and up and getattr(self, '_side_tall', False):
                 # 11/12 (the user: "offered this high, from above is hard: from the side, the robot's side"): a tall object on an
@@ -1998,6 +2102,9 @@ class RLPoseNode(HP.PriorPoseNode):
         if len(kinds) == len(score):  # the evaluator's first choice, before the hand checks of publish()
             k = kinds[int(np.argmax(score))]
             self._kind_n[k] = self._kind_n.get(k, 0) + 1
+            if k != getattr(self, '_kind_last', None):   # 22/12: who proposed the grasp the arm goes to
+                self._kind_last = k
+                self.get_logger().info(f'choice origin: {k} ({float(np.max(score)):.2f})')
             if self.side_v2:   # 11/12: how the side_v2 candidates fare against the frame's best (diagnosis)
                 sk = np.array([c == 'side' for c in kinds])
                 ss = getattr(self, '_side_stats', [])

@@ -25,10 +25,19 @@ CAMERA = (0.059, -0.002, -0.054)
 CAMERA_HALF = (0.021, 0.021, 0.0115)
 
 
+# The Franka Hand's body (centre, half sizes) in the TCP frame. 22/12/2026 (twin, the lab's offers: 7 of 22 trials held the object
+# but the closed gripper's body pressed the giver's thumb or middle finger, 95-728 N, 2-4 mm from the visible skin): the hand's own
+# mesh (franka_description hand, the twin's collision geometry) reaches 3.74 cm from the TCP and 3.16 cm across, not 4.5 and 3.0:
+# the rules saw 7.6 mm of room under the body that is not there. HAND_BODY_MESH is that extent (the grasp node's rules_body_mesh)
+HAND_BODY_OLD = ((0.0, 0.0, -0.0725), (0.03, 0.10, 0.0275))
+HAND_BODY_MESH = ((0.0, -0.0018, -0.0687), (0.0316, 0.1022, 0.0313))
+HAND_BODY = HAND_BODY_OLD
+
+
 def boxes(opening):
     """The gripper in the TCP frame (x, y closing, z approach) with the fingers that far apart: hand, fingers, D405."""
     f = 0.5 * opening + FINGER[1]
-    return (((0.0, 0.0, -0.0725), (0.03, 0.10, 0.0275)), ((0.0, f, -0.0175), FINGER), ((0.0, -f, -0.0175), FINGER),
+    return (HAND_BODY, ((0.0, f, -0.0175), FINGER), ((0.0, -f, -0.0175), FINGER),
             (CAMERA, CAMERA_HALF))
 
 
@@ -759,6 +768,71 @@ def edges_last(poses, points, edge):
         e = pad_edge(points, c['p'], c['R']) if c.get('kind') in ('box', 'across') else None
         return c['clear'] < HAND_PREFER, e is not None and e[0] < min(edge, 0.7 * e[1])
     return sorted(poses, key=key)
+
+
+def deepest(ordered, depth, clear_min):
+    """22/12/2026 night (twin, 439 closings: the object covered by the fingertips for < 1 cm held 43 %, 1-1.5 cm 74 %, >= 2 cm 93 %; the
+    published grasps covered 2.4 cm in the median, the shallowest depth of the list: the farthest from the hand comes first, and the unique
+    shortlist then drops its deeper twins 8 mm away): a grasp shallower than depth is preceded by its own deeper twin (same approach, closing
+    and place), the least deep one that reaches depth, else the deepest, if at least clear_min from the hand. No grasp is removed."""
+    if not ordered:
+        return ordered
+    P, R = np.array([c['p'] for c in ordered]), np.array([c['R'] for c in ordered])
+    D, K = np.array([c['depth'] for c in ordered]), np.array([c['clear'] for c in ordered])
+    out, used = [], set()
+    for i, c in enumerate(ordered):
+        if c.get('kind') in ('box', 'across') and D[i] < depth - 1e-4:
+            v = P - P[i]
+            along = v @ R[i][:, 2]
+            twin = ((along > 0.001) & (np.linalg.norm(v - along[:, None] * R[i][:, 2], axis=1) < 0.004) & (K >= clear_min) & (D > D[i])
+                    & (np.abs(R - R[i]).max(axis=(1, 2)) < 1e-6))
+            j = np.flatnonzero(twin)
+            if len(j):
+                deep = j[D[j] >= depth - 1e-4]
+                j = int(deep[np.argmin(D[deep])] if len(deep) else j[np.argmax(D[j])])
+                if j not in used:
+                    used.add(j)
+                    out.append(ordered[j])
+        if i not in used:
+            used.add(i)
+            out.append(c)
+    return out
+
+
+def lock_to_view(cloud, now, most=0.03, n=500, start=None):
+    """23/12/2026 (twin, 57 decisions against the true object: the rules' cloud, the most complete view of the last 0.2 s moved by the TRACKED
+    palm's motion, was 2 mm off sideways in the median and 10 mm at the 90th percentile; the view of the moment 0.4 and 0.9 mm): the shift
+    that puts cloud on the points seen now (translation only, trimmed nearest neighbours). None when there is too little to compare or it does
+    not settle within most."""
+    from scipy.spatial import cKDTree
+    if cloud is None or now is None or len(cloud) < 40 or len(now) < 40:
+        return None
+    A, B = cloud[::max(1, len(cloud) // (2 * n))], now[::max(1, len(now) // n)]
+    first = np.zeros(3) if start is None else np.asarray(start, float)
+    tree, e = cKDTree(A), first.copy()
+    for _ in range(60):
+        d, i = tree.query(B - e)
+        k = d <= np.percentile(d, 75)
+        step = (B[k] - e - A[i[k]]).mean(0)
+        e = e + step
+        if np.linalg.norm(step) < 2e-5:
+            break
+    return e if np.linalg.norm(e - first) <= most and np.percentile(tree.query(B - e)[0], 75) < 0.006 else None
+
+
+def still_shift(ref, now, last, dpalm, still=0.003, hand=0.03):
+    """23/12/2026 (twin, 333 frames after a decision: the object had moved 0.3 cm in the median, 0.95 at the 90th percentile, the shift given
+    to the decided grasps was 1.39 and 2.63 cm off: it started from the tracked palm, 1.5 cm of noise, and the nearest neighbours of a smooth
+    surface do not bring it back): (shift, seen). From the last shift, not from the palm; changed only when the points seen now show more
+    than still; the palm (dpalm: its motion since the last registered shift) counts from hand on: first as another start for the points,
+    alone only when nothing is seen."""
+    moved = float(np.linalg.norm(dpalm)) > hand
+    e = lock_to_view(ref, now, start=last)
+    if e is None and moved:
+        e = lock_to_view(ref, now, start=last + dpalm)
+    if e is not None:
+        return (e if np.linalg.norm(e - last) > still else last), True
+    return (last + dpalm if moved else last), False
 
 
 def rule_motion_cost(poses):
