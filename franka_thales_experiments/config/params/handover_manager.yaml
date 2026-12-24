@@ -545,6 +545,9 @@ give_touch_m: 0.15                # 13/12 night: the grip loosened only with the
 give_soft_weight_k: 4.0           # ... and never below this x the object's weight (0: give_soft_force_n alone, as before)
 give_max_hold_s: 0.05             # a pull over give_max_n releases once it has lasted this long (0: at once, as before)
 give_yield_release_m: 0.03        # 14/12: the arm having followed a pull this far releases (0: never)
+give_still_rad_s: 0.0             # 24/12: the object is presented only once no joint moves faster than this (0: the TCP over the hand is enough)
+give_follow_m_s: 0.0              # 24/12: the release decided, the arm goes on with the pull at this speed while the fingers open (0: it stops)
+give_follow_max_m: 0.04           # ... at most this much further
 give_lift_m: 0.03                 # 14/12: the object resting on the palm at the zero (reads up): up this much, a new zero (0: never)
 give_down_if_touch: false          # 22/12: true: ... unless the receiver's palm is within give_touch_m of the TCP (the user pulls down)
 give_down_reject_cos: 0.8         # 14/12: a force within ~37 deg of straight down is not a take (> 1: any)

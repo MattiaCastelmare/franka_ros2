@@ -56,6 +56,10 @@ COMPACT = os.environ.get('GRASP_SIM_COMPACT') == '1'
 # 13/12/2026: the external wrench's rate. The real franka_robot_state_broadcaster publishes at the controller's rate (1 kHz); here
 # with the TF at 30 Hz unless GRASP_SIM_WRENCH_HZ asks more (the robot-to-human release reacts to a pull within a few ms)
 WRENCH_DT = 1.0 / float(os.environ.get('GRASP_SIM_WRENCH_HZ', '30'))
+# 24/12/2026 GRASP_SIM_TAU_LINK=1: the arm's effort in /joint_states is the torque after the gearbox, as the FR3 publishes (tau_J of its joint
+# sensors: franka_hardware_interface.cpp). By default it is the motor's, with the joint friction (1.1 Nm) in it: at rest the friction
+# unloads slowly and the release by the joint torques read up to 15 N with nobody touching the robot (R5P: opened in 9 of 9 without a take)
+TAU_LINK = os.environ.get('GRASP_SIM_TAU_LINK', '0') == '1'
 JOINT_STATE_EVERY = int(os.environ.get('GRASP_SIM_JS_EVERY', '1'))  # 1/12: 1 = joint states a ogni passo (1 kHz con DT 1 ms)  # physics steps (2 ms each): 2 = 250 Hz; 13/11: 1 = 500 Hz for the
 # motion CSVs of franka_replay.sh (the real FR3 publishes 1 kHz; 1 kHz here would need a 1 ms physics step: ~0.5 x real time)
 COMMAND_TIMEOUT_S, BRAKE_S = 0.1, 0.2
@@ -484,6 +488,15 @@ def grasp_force_limit():
     if not 0.0 < force <= scene.GRASP_FORCE_N:
         raise ValueError(f'GRASP_SIM_GRASP_FORCE_N must be in (0, {scene.GRASP_FORCE_N}]')
     return force
+
+
+def link_torque(m, d, dofs):
+    """Torque [Nm] through the joints after the gearbox: the motor's less friction, damping and the rotor's inertia. At rest: gravity
+    less the external forces' share (J^T F)."""
+    fr = np.zeros(m.nv)
+    rows = np.flatnonzero(d.efc_type[:d.nefc] == mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF)
+    np.add.at(fr, d.efc_id[rows], d.efc_force[rows])
+    return (d.qfrc_applied + d.qfrc_passive + fr - m.dof_armature * d.qacc)[dofs]
 
 
 class World(Node):
@@ -1846,7 +1859,7 @@ class World(Node):
             sb[1] = d.time
             sb[2:9], sb[9:11] = d.qpos[self.arm_q], d.qpos[self.finger_q]
             sb[11:18], sb[18:20] = d.qvel[self.arm_v], d.qvel[self.finger_v]
-            sb[20:27], sb[27:29] = d.qfrc_applied[self.arm_v], d.qfrc_applied[self.finger_v]
+            sb[20:27], sb[27:29] = link_torque(self.m, d, self.arm_v) if TAU_LINK else d.qfrc_applied[self.arm_v], d.qfrc_applied[self.finger_v]
             sb[0] = seq + 1.0                             # even: ready
             return
         d, stamp = self.d, self.stamp()
@@ -1858,7 +1871,7 @@ class World(Node):
         qa, va = qa + rng.normal(0.0, JS_Q_STD), va + rng.normal(0.0, JS_DQ_STD)
         js.position = [*map(float, qa), *map(float, d.qpos[self.finger_q])]
         js.velocity = [*map(float, va), *map(float, d.qvel[self.finger_v])]
-        js.effort = [*map(float, d.qfrc_applied[self.arm_v]), *map(float, d.qfrc_applied[self.finger_v])]
+        js.effort = [*map(float, link_torque(self.m, d, self.arm_v) if TAU_LINK else d.qfrc_applied[self.arm_v]), *map(float, d.qfrc_applied[self.finger_v])]
         for pub in self.js_pubs:
             pub.publish(js)
         rt = getattr(self, 'robot_tf', None)

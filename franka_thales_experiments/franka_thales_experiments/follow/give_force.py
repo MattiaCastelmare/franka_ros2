@@ -18,6 +18,7 @@ franka_hand.hand_step). The FR3 has torque sensors in every joint and an electri
                        as the receiver takes the load: Mason & MacKenzie, Exp Brain Res 2005; Chan et al., HRI 2012).
             4. release the pull over give_pull_n for give_pull_hold_s, or the receiver carrying give_share of the weight (load
                        transfer: Chan et al., IJRR 2013), or any pull over give_max_n at once: the hand opens at give_open_speed_m_s.
+                       While the fingers open the arm goes on with the pull (give_follow_m_s, at most give_follow_max_m).
                        A release needs the person's palm seen within give_need_hand_m in the last give_need_hand_s (a bump on the
                        arm with no hand at the object is not a take).
             No pull: the hand gone or give_timeout_s -> home with the object, the grip force back to the grasp's.
@@ -81,6 +82,14 @@ class GiveForceMixin:
         # 22/12/2026 (lab, 14 gives, 11 real pulls: 7 of them within 37 deg of straight down, all lost by the rule above): with the receiver's
         # palm at the gripper (give_touch_m) a pull down is a take
         self.gf_down_touch = bool(par('give_down_if_touch'))
+        # 24/12/2026 (the user: "while I pull, the robot comes slowly towards me, as a person would, not too much, so that the gripper has the
+        # time to open"): the decision to release stopped the arm where it was until the fingers were 1 cm apart (up to 0.6 s of a hand
+        # pulling on a still arm). The arm now keeps going along the pull at give_follow_m_s while they open, give_follow_max_m at most, and
+        # stops once nothing pulls it (0: it stops, as before). The yield before the decision is the admittance's (give_adm_*)
+        self.gf_follow_v, self.gf_follow_max = float(par('give_follow_m_s')), float(par('give_follow_max_m'))
+        # 24/12/2026 (twin R5VID t2: a bottle grasped from the side, the TCP over the hand and the wrist still turning it upright: PRESENT, the
+        # torques of the turn read as a 9 N pull: opened, the bottle fell): PRESENT only once no joint moves faster than this (0: not asked)
+        self.give_still_v = float(par('give_still_rad_s'))
         # the twin's Franka Hand (no franka_gripper action servers in the lockstep): grip force / opening speed on this topic, then the
         # gripper service closes / opens; '' = the Franka Hand's grasp / move actions (the real robot)
         from std_msgs.msg import Float64MultiArray
@@ -165,6 +174,21 @@ class GiveForceMixin:
         self.gf = {'t0': now, 'F0': None, 'W': None, 'd': np.zeros(3), 'last': now, 'soft': False, 'pull_t': None, 'share_t': None,
                    'open_t': None, 'peak': 0.0, 'p0': None if self.give_goal_p is None else self.give_goal_p.copy(), 'w_open': None}
 
+    def arm_still(self, now, win=0.2, wait=3.0):
+        """OFFER, the TCP over the hand: every joint under give_still_rad_s over the last win s (or waited for wait s). Called every cycle."""
+        if getattr(self, 'give_still_v', 0.0) <= 0.0 or self.q is None:
+            return True
+        H = [x for x in getattr(self, 'still_q', []) if now - x[0] <= win + 0.05] + [(now, np.array(self.q, float))]
+        self.still_q = H
+        if now - getattr(self, 'still_call_t', -1e9) > 0.5:                   # a new wait
+            self.still_t0 = now
+        self.still_call_t = now
+        if now - self.still_t0 >= wait:
+            self.get_logger().warn(f'give: the arm still moving after {wait:.0f} s over the hand: presented anyway', throttle_duration_sec=2.0)
+            return True
+        span = now - H[0][0]
+        return span >= 0.75 * win and float(np.max(np.abs(H[-1][1] - H[0][1]))) / span < self.give_still_v
+
     def gf_hand_near(self, now):
         palm = getattr(self, 'palm_raw', None)
         if palm is not None and self.hand_fresh(now) and float(np.linalg.norm(palm - self.p_t)) <= self.gf_hand_m:
@@ -193,6 +217,26 @@ class GiveForceMixin:
         self.gf = None
         self.set_phase(phase, why)
 
+    def gf_above(self, p):
+        """p, not under the lowest TCP allowed."""
+        p = np.asarray(p, float).copy()
+        p[2] = max(p[2], self.min_tcp_z)
+        return p
+
+    def gf_follow_pull(self, now, g):
+        """The fingers opening: the arm goes on along the pull that released (give_follow_m_s), while something still pulls it."""
+        v, dt = getattr(self, 'gf_follow_v', 0.0), float(np.clip(now - g['last'], 0.0, 0.05))
+        g['last'] = now
+        if v <= 0.0 or g.get('dir') is None or g['F0'] is None:
+            return
+        pull = float((self.F - g['F0']) @ g['dir']) if self.force_fresh(now) else 0.0
+        if pull < self.gf_dead:                                               # the object gone from the fingers: the arm stops there
+            g['dir'] = None
+            return
+        step = min(v * dt, self.gf_follow_max - g.get('followed', 0.0))
+        if step > 0.0:
+            g['d'], g['followed'] = g['d'] + step * g['dir'], g.get('followed', 0.0) + step
+
     def gf_present_goal(self, now, home_p, home_R):
         """PRESENT with the force release (see the module docstring): the target, and the phase changes."""
         g = self.gf
@@ -211,18 +255,19 @@ class GiveForceMixin:
                 and self.observer_state(now) == 'APPROACHING' and self.gf_hand_touch(now)):
             self.gf_regrasp(self.gf_soft_grip(g), 'the receiver\'s hand is coming: loosened')
             g['soft'] = True
-        # opened: RELEASED once the fingers have moved 1 cm apart (or 0.6 s), the arm where it gave
+        # opened: RELEASED once the fingers have moved 1 cm apart (or 0.6 s), the arm where it gave (or going on with the pull)
         if g['open_t'] is not None:
+            self.gf_follow_pull(now, g)
             w = getattr(self, 'hand_width', None)
             if (w is not None and g['w_open'] is not None and w - g['w_open'] >= 0.01) or now - g['open_t'] >= 0.6:
-                self.give_goal_p = p0 + g['d']
+                self.give_goal_p = self.gf_above(p0 + g['d'])
                 self.give_peak = g['peak']
                 self.give_failed_t = -1e9
                 why = g.get('why', 'pulled')
                 self.gf = None
                 self.set_phase('RELEASED', f'released by force ({why})')
                 return self.give_goal_p, home_R
-            return p0 + g['d'], home_R
+            return self.gf_above(p0 + g['d']), home_R
         if not self.force_fresh(now):
             self.get_logger().warn('give: no external force estimate (ext_wrench_topic): no release by force', throttle_duration_sec=2.0)
         # the bias: the object's weight and the estimate's offset here
@@ -306,6 +351,7 @@ class GiveForceMixin:
             self.get_logger().warn(f'give: {why} but no hand at the object: not released', throttle_duration_sec=1.0)
             why = None
         if why is not None:
+            g['dir'] = dF / f if f >= self.gf_dead else None                      # the arm goes on this way while the fingers open
             g['open_t'], g['why'], g['w_open'] = now, why + f', peak {g["peak"]:.1f} N, yield {100 * float(np.linalg.norm(g["d"])):.1f} cm', \
                 getattr(self, 'hand_width', None)
             self.get_logger().info(f'give: release ({g["why"]}, {now - g["t0"]:.2f} s after PRESENT)')

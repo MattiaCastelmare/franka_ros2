@@ -243,3 +243,67 @@ def test_a_palm_coming_up_under_the_object_is_not_lifted_away():
     z0 = b.p_t[2]
     b.feed(np.array([0.0, 0.0, 10.0]), 0.5)
     assert b.gf['p0'][2] < z0 + 0.01
+
+
+def _follow(v, F_after, seconds=0.3):
+    """A pull that releases, then F_after while the fingers open; the arm's target along the pull before and after [m]."""
+    b = _start(push_cos=2.0)
+    b.gf_follow_v, b.gf_follow_max = v, 0.04
+    pull = np.array([0.0, -8.0, 0.0])                       # towards the person at the table's edge
+    while not b.opened:
+        b.feed(WEIGHT + pull, 0.01)
+    d0 = b.gf['d'].copy()
+    b.feed(WEIGHT + F_after, seconds)
+    return b, d0, b.gf['d'].copy()
+
+
+def test_the_arm_goes_on_with_the_pull_while_the_fingers_open():
+    """24/12, the user: the robot comes slowly along while the hand pulls, so that the gripper has the time to open."""
+    b, d0, d1 = _follow(0.08, np.array([0.0, -8.0, 0.0]))
+    assert 0.020 < -(d1 - d0)[1] < 0.026 and abs((d1 - d0)[0]) < 1e-6      # 8 cm/s for 0.3 s, straight along the pull
+    b, d0, d1 = _follow(0.0, np.array([0.0, -8.0, 0.0]))
+    assert np.allclose(d0, d1)                                             # off by default: it stops where it gave
+
+
+def test_the_arm_stops_once_nothing_pulls_it():
+    b, d0, d1 = _follow(0.08, np.zeros(3))
+    assert np.linalg.norm(d1 - d0) < 0.002
+
+
+def test_the_arm_follows_a_few_centimetres_at_most():
+    b, d0, d1 = _follow(0.30, np.array([0.0, -8.0, 0.0]), 0.5)
+    assert abs(np.linalg.norm(d1 - d0) - 0.04) < 1e-6
+
+
+def test_a_pull_down_never_takes_the_arm_under_its_lowest_height():
+    b = _start(push_cos=2.0)
+    b.gf_follow_v, b.gf_follow_max, b.gf_down_cos = 0.30, 0.04, 2.0
+    b.min_tcp_z = b.p_t[2] - 0.01
+    while not b.opened:
+        b.feed(WEIGHT + np.array([0.0, 0.0, -9.0]), 0.01)
+    b.feed(WEIGHT + np.array([0.0, 0.0, -9.0]), 0.2)
+    p, _ = b.gf_present_goal(b.t, np.zeros(3), np.eye(3))
+    assert p[2] >= b.min_tcp_z - 1e-9
+
+
+def _turning(v, rate, seconds, dt=0.01):
+    """The answers of arm_still with one joint turning at rate(t) [rad/s]."""
+    b = Fake()
+    b.give_still_v, b.q, out = v, np.zeros(7), []
+    for _ in range(int(round(seconds / dt))):
+        b.t += dt
+        b.q = b.q + np.r_[np.zeros(6), rate(b.t) * dt]
+        out.append(b.arm_still(b.t))
+    return out
+
+
+def test_the_object_is_presented_only_with_the_wrist_still():
+    """R5VID t2: PRESENT with the wrist still turning the bottle upright, the turn's torques read as a pull: it fell."""
+    r = _turning(0.08, lambda t: 1.0 if t < 0.8 else 0.0, 1.5)
+    assert not any(r[:80]) and r[-1] and r.index(True) <= 105               # still within ~0.25 s of the end of the turn
+    assert all(_turning(0.0, lambda t: 1.0, 0.5))                            # off by default
+
+
+def test_an_arm_never_still_is_presented_after_a_wait():
+    r = _turning(0.08, lambda t: 0.5, 3.5)
+    assert not any(r[:290]) and r[-1]

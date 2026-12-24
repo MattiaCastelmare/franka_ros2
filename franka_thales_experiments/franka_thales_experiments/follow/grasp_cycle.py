@@ -1519,7 +1519,8 @@ class GraspCycleMixin:
                 P_ = np.array([x[1] for x in self.offer_palms])
                 slow = float(np.max(np.linalg.norm(P_ - np.median(P_, axis=0), axis=1))) <= 0.03
             self.give_still_t = (self.give_still_t or now) if (slow and near) else None
-            if self.give_still_t is not None and now - self.give_still_t >= 0.5:
+            if (self.give_still_t is not None and now - self.give_still_t >= 0.5
+                    and (not getattr(self, 'gf_on', False) or self.arm_still(now))):
                 self.give_goal_p, self.give_peak, self.give_pull_t = self.p_t.copy(), 0.0, None
                 self.give_palm0 = palm.copy()  # 16/11: the believed palm (see give_jump_m)
                 self.tau0 = None if self.tau is None else self.tau.copy()  # the load of the object and of the pose: from here on only the pull
