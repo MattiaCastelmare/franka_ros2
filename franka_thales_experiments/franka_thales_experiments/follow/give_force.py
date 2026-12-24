@@ -35,6 +35,9 @@ class GiveForceMixin:
     def _init_give_force(self, par):
         self.gf_on = bool(par('give_force_release'))
         self.gf_sign = float(par('ext_wrench_sign'))          # +1: the force ON the robot (the twin); -1 if the estimate is the robot's
+        # 24/12: the measured torques HOLD the arm (tau = g - J^T F of the hand: checked on the robot, 23/12), so their change is minus the force
+        # of the hand on the tool: with +1 the arm that yields goes against the hand
+        self.gf_tau_sign = float(par('give_tau_sign'))
         self.gf_lp = float(par('ext_wrench_lp_s'))
         self.gf_bias_s = float(par('give_bias_s'))
         self.gf_k, self.gf_tau = float(par('give_adm_k_n_m')), float(par('give_adm_tau_s'))
@@ -127,7 +130,7 @@ class GiveForceMixin:
         """ext_wrench_topic 'torques': the force of this cycle from the joint torques since the zero of PRESENT."""
         if self.tau is None or self.tau0 is None:
             return
-        f = self.ext_force()
+        f = getattr(self, 'gf_tau_sign', 1.0) * self.ext_force()
         self.F = f if self.F is None or now - self.F_t > 0.5 else self.F + (1.0 - np.exp(-max(now - self.F_t, 0.0) / max(self.gf_lp, 1e-4))) * (f - self.F)
         self.F_t = now
         self.F_hist = [x for x in self.F_hist if now - x[0] <= 2.0] + [(now, self.F.copy())]

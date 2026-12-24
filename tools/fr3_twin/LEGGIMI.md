@@ -727,6 +727,7 @@ mostra i tempi di ogni offerta e i collegamenti ai video delle serie complete.
 | `installa.sh` | crea il container unico `franka_ros2` (robot vero, gemello, sviluppo) |
 | `libera_pc_per_kuka.sh` | ferma i gemelli quando parte una run del KUKA in laboratorio |
 | `analisi/` | strumenti sui risultati (tabella sotto) |
+| `rigioca/` | gli inseguimenti veri dell'FR3 (22-23/12) rigiocati nel gemello: ritardo e distanza dei tool (sotto) |
 | `../../gemello/sim_franka.launch.py` | i processi della run: mondo, scenario, tracker, nodo della presa, cervello, pianificatore |
 | `../../grasp_sim/` | `mujoco_world.py` (fisica, camere, persona), `grasp_sim.py` (scenario, percezione simulata, punteggi), `scene.py` (oggetti, camere, offerte), `human/` (corpo e prese della persona), `lockstep_site/` (lockstep e traccia delle righe eseguite) |
 
@@ -741,4 +742,22 @@ mostra i tempi di ogni offerta e i collegamenti ai video delle serie complete.
 | `movimenti.py RUN...` | oscillazioni e su/giù del braccio in FOLLOW |
 | `identici.py RUN_A RUN_B` | due run dello stesso seme, prova per prova (verifica dei refactoring) |
 | `taglia_obiettivo.py`, `video_unico.py`, `player.py` | clip delle consegne, video unico in fila, player nel browser |
+| `rilascio.py ID...` (da `risultati/`) | rilascio robot->persona: aperture giuste, forze, spostamento del braccio |
 | `misura_hz.py BAG`, `hz_vivo.py` | frequenze dei topic in un bag / nel gemello acceso |
+
+## Rigiocare le sessioni vere (`rigioca/`)
+
+La mano, l'oggetto e i comandi registrati sul robot entrano nel cervello e nel pianificatore veri; il braccio simulato parte dai giunti
+veri. I dati stanno in `risultati/rigioca/` (fuori da git).
+
+1. Sul PC del laboratorio: `python3 gemello/gesto_registrato.py cache SESSIONE/bag RUN.pkl` (i messaggi da rigiocare) e `snello.py`
+   (il moto vero, `RUN_reale.npz`, dai segnali già estratti in `experiment_logs/dati_run_fr3`).
+2. `CONT=fr3_g1,fr3_g2,fr3_g3 python3 tools/fr3_twin/rigioca/tutti.py`: i 17 inseguimenti, circa 6 minuti con tre container.
+3. `python3 tools/fr3_twin/rigioca/confronta.py` nel container `franka_ros2`: ritardo, stesse finestre nei due, e distanza dei tool.
+
+Il robot vero pubblica i giunti nell'ordine 1 3 6 7 2 4 5: vanno riordinati per nome (`ordine` in `tutti.py`).
+
+## Forza della mano dai giunti
+
+Le coppie misurate reggono il braccio, quindi la loro variazione è l'opposto della forza della mano sull'utensile. `give_tau_sign: -1` la
+corregge; il default 1 è il comportamento di prima. `GRASP_SIM_R2H_TRACE=1` salva forza e moti di ogni consegna.

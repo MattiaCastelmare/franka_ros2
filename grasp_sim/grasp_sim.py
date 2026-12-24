@@ -164,6 +164,7 @@ SLIP_M = 0.03
 AUDIT_WITHDRAWAL = (os.environ.get('GRASP_SIM_STRICT_CONTACT') == '1' and os.environ.get('GRASP_SIM_LOCKSTEP') == '1')
 R2H = os.environ.get('GRASP_SIM_R2H', '0') == '1'
 R2H_REACT_S, R2H_PULL_M, R2H_PULL_S = 0.4, 0.10, 0.8
+R2H_TRACE = os.environ.get('GRASP_SIM_R2H_TRACE') == '1'   # 24/12: the force and the motions from the take on, in the trial's result
 R2H_NOTAKE_N, R2H_WAIT_S, R2H_GIVEN_S = int(os.environ.get('GRASP_SIM_R2H_NOTAKE', '2')), 15.0, 1.0   # the last R2H_NOTAKE_N hand-overs of a run: the hand never takes
 R2H_TOUCH_N = 15.0   # 13/12 night (R2C7 t7: the reaching hand drove into the gripper at 1238 N): a person stops the reach on touching
 MULTI_PIECE = os.environ.get('GS_MULTI_PIECE', '0') == '1'  # object outline with all its pieces (see detect)
@@ -284,6 +285,10 @@ class GraspSim(Node):
             self.create_subscription(WrenchStamped, '/NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame',
                                      lambda m: setattr(self, 'f_ext', float(np.linalg.norm([m.wrench.force.x, m.wrench.force.y,
                                                                                             m.wrench.force.z]))), qos_profile_sensor_data)
+            if R2H_TRACE:
+                self.f_vec = [0.0] * 3
+                self.create_subscription(WrenchStamped, '/NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame',
+                                         lambda m: setattr(self, 'f_vec', [m.wrench.force.x, m.wrench.force.y, m.wrench.force.z]), qos_profile_sensor_data)
         self.arm_home_pub = self.create_publisher(Empty, '/grasp_sim/arm_home', 10)
         self.create_service(SetBool, '/NS_1/gripper_controller/set_gripper', self.on_gripper)
         self.create_subscription(CameraInfo, '/camera/camera/color/camera_info', self.on_frame, qos_profile_sensor_data)
@@ -1168,6 +1173,9 @@ class GraspSim(Node):
         # 24/12: the whole way the arm goes with the hand, and the force on it, while the fingers open too (they were read up to the command only)
         if rr['grab_t'] is not None and rr['tcp0'] is not None and tcp is not None:
             rr['with_m'] = max(rr.get('with_m', 0.0), float(np.linalg.norm(tcp[0] - rr['tcp0'])))
+            if R2H_TRACE:                                                      # seconds, force [N], tool, hand, object, the gripper told to open
+                tr.setdefault('r2h_trace', []).append([round(float(x), 4) for x in (t - rr['grab_t'], *self.f_vec, *tcp[0], *self.hand[0],
+                                                      *(obj[0] if obj is not None else [0.0] * 3), rr['open_t'] is not None)])
             if rr['open_t'] is not None and t - rr['open_t'] <= 0.6:
                 rr['peak_open'] = max(rr.get('peak_open', 0.0), getattr(self, 'f_ext', 0.0) - rr.get('f0', 0.0))
         done = None

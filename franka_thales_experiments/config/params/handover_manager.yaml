@@ -522,6 +522,7 @@ hand_close_timeout_s: 2.0        # close anyway 2 s after the target reached the
 give_force_release: false
 ext_wrench_topic: /NS_1/franka_robot_state_broadcaster/external_wrench_in_base_frame   # O_F_ext_hat_K (the twin: the same topic)
 ext_wrench_sign: 1.0              # +1 = the force on the robot; check on the robot: an object's weight must read down (-z)
+give_tau_sign: 1.0                # ext_wrench_topic torques: -1 = the force of the hand ON the tool (the measured torques hold the arm: their change is its opposite)
 ext_wrench_lp_s: 0.03             # low-pass of the estimate
 gripper_action_ns: /NS_1/franka_gripper   # Franka Hand actions grasp / move (the force and speed of the give)
 give_bias_s: 0.3                  # PRESENT: the force zero over this long (the object's weight and the estimate's offset)

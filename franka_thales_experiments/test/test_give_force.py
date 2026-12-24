@@ -307,3 +307,35 @@ def test_the_object_is_presented_only_with_the_wrist_still():
 def test_an_arm_never_still_is_presented_after_a_wait():
     r = _turning(0.08, lambda t: 0.5, 3.5)
     assert not any(r[:290]) and r[-1]
+
+
+def _torques(sign, hand, seconds, push_cos=0.7, lift=0.0):
+    """The give on the joint torques: the arm holds the object's weight and the hand's force (N, on the tool), so its torques read the opposite."""
+    b = Fake(push_cos=push_cos)
+    b.gf_lift_m = lift
+    b.gf_torques, b.gf_tau_sign, b.tau, b.tau0, on_tool = True, sign, np.zeros(7), np.zeros(7), [WEIGHT]
+    b.ext_force = lambda: -on_tool[0]
+    for k in range(int(round(seconds / 0.01)) + 50):
+        b.t += 0.01
+        on_tool[0] = WEIGHT + (np.asarray(hand, float) if k >= 50 else 0.0)
+        if b.opened:
+            break
+        b.gf_present_goal(b.t, np.zeros(3), np.eye(3))
+    return b
+
+
+def test_the_arm_yields_with_the_hand_and_not_against_it():
+    hand = np.array([0.0, -4.0, 0.0])
+    assert _torques(-1.0, hand, 0.3).gf['d'][1] < -0.002                       # the arm goes where the hand pulls
+    assert _torques(1.0, hand, 0.3).gf['d'][1] > 0.002                         # as it read until 24/12: against it
+
+
+def test_a_pull_away_from_the_robot_releases_and_a_push_towards_it_does_not():
+    out = np.array([0.5, -0.2, 0.0]) / np.hypot(0.5, 0.2)                      # from the base to the tool
+    assert _torques(-1.0, 9.0 * out, 1.0).opened and not _torques(-1.0, -9.0 * out, 1.0).opened
+    assert not _torques(1.0, 9.0 * out, 1.0).opened                            # the default reads that pull as a push: never released
+
+
+def test_the_weight_of_the_object_is_not_read_as_the_palm_under_it():
+    assert _torques(-1.0, np.zeros(3), 1.0, lift=0.03).gf.get('lifts', 0) == 0
+    assert _torques(1.0, np.zeros(3), 1.0, lift=0.03).gf.get('lifts', 0) == 1     # the default lifts the arm 3 cm for a 300 g object: its weight reads up
