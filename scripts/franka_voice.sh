@@ -208,9 +208,11 @@ FOL_ARGS="-p k_track:=3.0 -p max_joint_acceleration:=5.0 -p kd_ref:=10.0 -p kp_r
 # 22/12 (the user: "very wide and quick motions for some grasps"): wide joint motions penalised (the base turned 60-100 deg for 10 cm of the
 # gripper once the elbow was at its limit; the 5 replayed grasps: 3-14 deg)
 FOL_ARGS="-p posture_penalty:=${POSTURE_PENALTY:-0.2} -p joint4_low_margin_free:=true $FOL_ARGS"
-# 22/12: the give released by the FORCE of the pull (5.5 N for 0.1 s, any direction with the palm at the gripper), from the joint torques; no
-# compliance yet (give_adm_yield_m 0). GIVE_FORCE=0: as before, the hand still at the gripper opens it
-[ "${GIVE_FORCE:-1}" = 1 ] && SAFE="$SAFE -p give_force_release:=true -p ext_wrench_topic:=torques -p give_down_if_touch:=true -p give_pull_n:=5.5 -p give_adm_yield_m:=0.0"
+# 22/12: the give released by the FORCE of the pull (5.5 N for 0.1 s, any direction with the palm at the gripper), from the joint torques.
+# 24/12 (the user: "while I pull the robot comes gently towards me"): the hand's force with its right sign (the torques read its opposite), the
+# arm gives way up to 5 cm, the object presented only once the arm is still. Twin: 86 hand-overs of 86; noise of the real torques, arm still: 0
+# openings in 70 windows, at most 1.5 cm. GIVE_YIELD_M=0: stiff arm. GIVE_FORCE=0: as before, the hand still at the gripper opens it
+[ "${GIVE_FORCE:-1}" = 1 ] && SAFE="$SAFE -p give_force_release:=true -p ext_wrench_topic:=torques -p give_down_if_touch:=true -p give_pull_n:=5.5 -p give_tau_sign:=-1.0 -p give_adm_yield_m:=${GIVE_YIELD_M:-0.05} -p give_still_rad_s:=0.08"
 # 22/12 (the user): the D405 is taped to the flange and joint 7 pulled its cable with 7.8 Nm: the flange does not turn. 23/12: on its real mount, free again; FLANGE=0: locked
 LOCK7=
 if [ "$NG" = 1 ] && [ "$WRIST" = 1 ] && [ "${FLANGE:-1}" != 1 ]; then
