@@ -392,7 +392,8 @@ def place(name, pose, V, rng):
 ROM = dict(sup=88.0, pron=65.0, flex=54.0, ext=60.0, radial=17.0, ulnar=30.0)
 # per pose: (supination range, flexion range) [deg]; the deviation is searched over its whole range
 POSE_ANGLES = {'palm': ((78, 88), (-10, 10)), 'cupped': ((78, 88), (-10, 10)), 'onfingers': ((78, 88), (-10, 10)), 'end': ((70, 88), (-15, 10)), 'fist': ((-5, 20), (-15, 5)),
-               'pinch': ((5, 30), (-25, 0)), 'cup': ((-5, 15), (-10, 10))}
+               'pinch': ((5, 30), (-25, 0)), 'cup': ((-5, 15), (-10, 10)), 'plate': ((20, 88), (-40, 30)), 'nfist': ((-10, 80), (-30, 20))}
+FIST_DEG = 55.0   # natural.FIST_DEG
 
 
 def hinge(sh, el, wr, fwd=None):
@@ -502,6 +503,10 @@ def present_to(wr, fwd, side='l'):
     return t / n if n > 1e-6 else fwd
 
 
+def known_pose(pose):
+    return pose in POSES_ALL or str(pose).startswith(('plate', 'nfist'))
+
+
 def _angles(key):
     (s0, s1), fl = POSE_ANGLES[key]
     if PRESENT and key in ('fist', 'pinch', 'cup'):
@@ -529,7 +534,18 @@ def pose_cost(pose, side, R, fwd, upright=False, to=None):
     x, y, z = R[:, 0], R[:, 1], R[:, 2]
     want = lambda el_deg: np.cos(np.radians(el_deg)) * f + np.sin(np.radians(el_deg)) * up
     ang = lambda u, v: float(np.degrees(np.arccos(np.clip(u @ v / max(fnorm(u) * fnorm(v), 1e-12), -1, 1))))
-    if pose == 'onfingers':   # 12/12: the palm level and the fingers (the part sticking out) towards the robot
+
+    def aim(l):   # the free part towards the robot (across +- 8 deg are the same to a person), anywhere between level and 40 deg up
+        h = np.r_[l[:2], 0.0]
+        return 0.7 * max(0.0, (ang(h, f) if fnorm(h) > 1e-6 else 90.0) - 8.0) + max(0.0, abs(90.0 - ang(l, up) - 20.0) - 20.0)
+    if pose.startswith('plate'):   # 23/12, natural.py: the object's face up, its free end towards the robot and a little up (his cards: 23 deg, pen 17, stand 8)
+        a = np.radians(float(pose[5:]))
+        l, n = np.cos(a) * x + np.sin(a) * z, -np.sin(a) * x + np.cos(a) * z
+        cost = aim(l) + 0.5 * max(0.0, ang(n, up) - 30.0)
+    elif pose == 'nfist':          # the handle's free part at the robot, 15 deg up
+        cost = aim(np.cos(np.radians(FIST_DEG)) * x + np.sin(np.radians(FIST_DEG)) * sgy * y)
+        cost += 0.5 * max(0.0, 60.0 - ang(z, up))   # 24/12: a closed hand with the thumb up, not the palm (the left one lay a tool on its open side)
+    elif pose == 'onfingers':   # 12/12: the palm level and the fingers (the part sticking out) towards the robot
         xh = np.r_[x[:2], 0.0]
         cost = ang(z, up) + 0.5 * (ang(xh, f) if fnorm(xh) > 1e-6 else 90.0)
     elif pose in ('palm', 'cupped'):
@@ -548,7 +564,14 @@ def pose_cost(pose, side, R, fwd, upright=False, to=None):
 def _key(pose, upright):
     if pose in FIST_END:
         return 'fist'
+    if str(pose).startswith('plate'):
+        return 'plate'
     return 'cup' if (pose == 'fist' and upright) else pose
+
+
+def _ease(pose):
+    """Weight of the wrist's angles: 23/12, the natural grips use a comfortable wrist, not one at the end of its range."""
+    return 0.10 if str(pose).startswith(('plate', 'nfist')) else 0.02
 
 
 def solve_hand(pose, side, sh, el, wr, fwd, rng=None, upright=False, to=None):
@@ -559,7 +582,7 @@ def solve_hand(pose, side, sh, el, wr, fwd, rng=None, upright=False, to=None):
     for sup in np.linspace(s0, s1, 5 if not PRESENT else 9):                  # a coarse grid (5 x 5 x 10), then local steps of 1.5 deg
         for fl in np.linspace(f0, f1, 5):
             for dv in np.linspace(-ROM['ulnar'], ROM['radial'], 10):
-                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, sup, fl, dv, fwd), fwd, upright, to) + 0.02 * (abs(dv) + abs(fl))
+                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, sup, fl, dv, fwd), fwd, upright, to) + _ease(pose) * (abs(dv) + abs(fl))
                 if best is None or c < best:
                     best, arg = c, (float(sup), float(fl), float(dv))
     for _ in range(12):
@@ -580,7 +603,7 @@ def refine_hand(pose, side, sh, el, wr, fwd, angles, upright=False, step=1.5, to
         for df in (-step, 0.0, step):
             for dd in (-step, 0.0, step):
                 a = tuple(float(np.clip(v + dv, lo, hi)) for v, dv, (lo, hi) in zip(angles, (ds, df, dd), lim))
-                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, *a, fwd=fwd), fwd, upright, to) + 0.02 * (abs(a[2]) + abs(a[1]))
+                c = pose_cost(pose, side, hand_from_angles(sh, el, wr, side, *a, fwd=fwd), fwd, upright, to) + _ease(pose) * (abs(a[2]) + abs(a[1]))
                 if best is None or c < best - 1e-6:
                     best, arg = c, a
     return hand_from_angles(sh, el, wr, side, *arg, fwd=fwd), arg

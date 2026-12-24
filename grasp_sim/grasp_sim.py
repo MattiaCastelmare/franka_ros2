@@ -786,6 +786,8 @@ class GraspSim(Node):
         if name in getattr(scene, 'LAB_OFFERS', {}):   # 22/12: the user's own offer of this object, as in the lab
             lo = scene.LAB_OFFERS[name]
             lo = dict(lo[sum(1 for r_ in self.results if r_.get('object') == name) % len(lo)])
+            if scene.NATURAL:
+                lo = scene.natural_lab(name, lo, rng)
             bag_pose = (lo.pop('give'), lo.pop('Rh'))
             offer = lo
             scene.OFFER[name] = {k: v for k, v in lo.items() if k != 'label'}

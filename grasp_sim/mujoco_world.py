@@ -868,6 +868,13 @@ class World(Node):
                 self.open_fingers(0.0)
             return
         self._opening, self._open_s, self._open_turn = None, {}, {}
+        ch_ = scene.OFFER.get(name, {}).get('chain')
+        self.tb.given_chain = None if ch_ is None else (ch_, scene.OFFER[name]['thumb_axis'])
+        if ch_ is not None:   # 23/12: the grip solved beforehand on the skin
+            self.tb.fingers(d, m, palm, Rh, 'hold')
+            if FINGER_OPEN_S > 0.0:
+                self._grip_pts = {f: np.array([Rh.T @ (q - palm) for q in v]) for f, v in self.tb.chain_pts.items()}
+            return
         post = scene.hand_posture(name).replace('_l', '')
         # 'pinch' closes like 'side' (each phalanx until it touches the object), the object at the thumb-index tips (skin_grip_delta):
         # the KUKA twin's 'pinch' only rested the object on the finger pads, the fingers stayed open
@@ -1115,7 +1122,7 @@ class World(Node):
             if n in live:
                 if n in self.asleep:
                     m.geom_contype[g], m.geom_conaffinity[g] = self.coll0[n]
-                    m.body_gravcomp[b] = 0.0
+                    m.body_gravcomp[b] = 1.0 if getattr(self, '_held_mask', None) and self._held_body == b else 0.0   # 23/12: carried by the person
                     self.asleep.discard(n)
                 continue
             if n not in self.asleep:
@@ -1405,8 +1412,18 @@ class World(Node):
             d.qpos[a:a + 7], d.qvel[v:v + 6] = self.parked[self.attached], 0.0
             want = None
         if want != self.welded:
+            if getattr(self, '_held_mask', None):   # 23/12: the palm as before for everything but the object it held
+                for g, (ca, ct) in self._held_mask.items():
+                    m.geom_conaffinity[g], m.geom_contype[g] = ca, ct
+                self._held_mask = None
+                m.body_gravcomp[self._held_body] = 0.0
             if self.welded is not None:
                 d.eq_active[self.grip_eq[self.welded]] = 0
+                oa_, wn_ = getattr(self, 'offer_angles', None), self.welded[1]   # 24/12: how it was really held when it left the hand
+                if oa_ is not None and getattr(self, 'hand_angles', None) is not None:
+                    ha_ = self.hand_angles[1]
+                    self.get_logger().info(f'AUDIT given: {wn_} pose {scene.OFFER.get(wn_, {}).get("pose")} side {self.hand_angles[0]}, forearm supination '
+                                           f'{ha_[0]:.0f}, wrist flexion {ha_[1]:.0f}, deviation {ha_[2]:.0f} at sim {d.time:.2f} s')
                 # 11/12 (the user, on the videos: "it does not hit the hand: the man stretches his thumb as he lets go, and the thumb hits the
                 # robot"): the giver's fingers are rigid and scripted: opening against the closed gripper they pushed with 100-5000 N and
                 # tripped the FR3's reflexes. A person's fingers give way: from the release they do not push the robot until the hand is
@@ -1448,6 +1465,16 @@ class World(Node):
                 e = self.grip_eq[want]
                 m.eq_data[e][:] = np.r_[np.zeros(3), p_g, scene.matrix_quat(R_g), 1.0]
                 d.eq_active[e] = 1
+                if scene.OFFER.get(self.attached, {}).get('rigid'):
+                    # 23/12 (natural.py): the grip is solved on the real palm, hollow; its collision body is the convex hull, 1-1.5 cm above the
+                    # hollow: it pushed the bottle and the handles into the fingers. Held = no contact with this palm (the robot still meets it).
+                    # The person carries its weight until letting go: on the soft weld a hammer sank 28 mm into the hand
+                    self._held_body = m.body(self.attached).id
+                    m.body_gravcomp[self._held_body] = 1.0
+                    hg = [g for g in range(m.ngeom) if m.geom_bodyid[g] == b]
+                    self._held_mask = {g: (int(m.geom_conaffinity[g]), int(m.geom_contype[g])) for g in hg}
+                    for g in hg:
+                        m.geom_conaffinity[g], m.geom_contype[g] = int(m.geom_conaffinity[g]) & ~1, int(m.geom_contype[g]) & ~1
                 self.last_object = self.attached
                 # 21/12 (the user: "check at every run that the twin does it all right, offer and object"): the audit line
                 self.get_logger().info(f'AUDIT object in hand: {self.attached} ({want[0]}) at sim {d.time:.2f} s')
@@ -1575,11 +1602,14 @@ class World(Node):
         cur = getattr(self, 'hand_angles', None)
         if cur is None or cur[0] != sd:   # the first pose of this arm: from where the commanded hand is
             cur = (sd, GR.clip_angles(GR.angles_of(sh, el, wr, sd, self.tb.Rh_cmd, f)))
-        if o.get('skin') and o.get('pose') in getattr(GR, 'POSES_ALL', GR.POSES):
+        if o.get('skin') and GR.known_pose(o.get('pose')):
             up_ = bool(o.get('upright'))
             key = (name, o.get('pose'), sd, tuple(np.round(np.asarray(o.get('stand', (0.0, 0.0)), float), 3)))
             if getattr(self, 'offer_angles', None) is None or self.offer_angles[0] != key:
-                _, ang = GR.solve_hand(o['pose'], sd, sh, el, wr, f, None, upright=up_, to=GR.present_to(wr, f, sd) if GR.PRESENT and sd == 'l' else None)
+                if o.get('wrist'):   # 24/12: solved with the grip for the arm at the hand-over; solved again on the resting arm it stayed at the wrist's limits all along
+                    ang = tuple(float(a) for a in o['wrist'])
+                else:
+                    _, ang = GR.solve_hand(o['pose'], sd, sh, el, wr, f, None, upright=up_, to=GR.present_to(wr, f, sd) if GR.PRESENT and sd == 'l' else None)
                 self.offer_angles = (key, ang)
                 self._offer_key_t = self.d.time   # 21/12: see pose_ready
                 # 2/12, 12:40 (the user's screenshot 12:35:01: the cup on a vertical palm while the hand came): a new offer starts with
@@ -1615,7 +1645,7 @@ class World(Node):
         name = self.attached or ''
         o = scene.OFFER.get(name, {}) if name else {}
         sd = getattr(self.tb, 'side', None) if self.tb is not None else None
-        if not o.get('skin') or o.get('pose') not in getattr(GR, 'POSES_ALL', GR.POSES):
+        if not o.get('skin') or not GR.known_pose(o.get('pose')):
             return True
         # 21/12/2026 (the user: "in the left fist there is no screwdriver"; 13 of 13 left-fist screwdrivers never put in the hand: the
         # arm's pose kept the cost over 20 deg, the object parked out of the scene all along): GRASP_SIM_READY_MAX_S after the offer
@@ -1637,7 +1667,7 @@ class World(Node):
         d, m = self.d, self.m
         posture, name = self.welded
         o = scene.OFFER.get(name, {})
-        if not o.get('upright'):
+        if not o.get('upright') or o.get('rigid'):   # rigid (23/12): held by the fingers as solved, it turns with the hand
             return
         e = self.grip_eq[self.welded]
         p_g, R_g = self.grip[name]
@@ -2080,6 +2110,68 @@ class VideoRec:
         self.meta.close()
 
 
+class VideoHD:
+    """23/12/2026 (videos for the thesis): GRASP_SIM_VIDEO_HD=<file without extension> records at 30 frames per SIMULATED second separate clean
+    videos (no text): one per free camera of GRASP_SIM_VIDEO_CAMS (name:distance:azimuth:elevation[:x:y:z], comma separated; without x:y:z it
+    follows the gripper and the hand), 1280x720, and _d405 (the wrist camera); <file>.csv gives each frame's simulated time, offer and phase. Read-only on the physics, as VideoRec."""
+
+    def __init__(self, model, data, world, path):
+        import cv2
+        self.cv2, self.d, self.world, self.fps = cv2, data, world, 30.0
+        self.big, self.small = mujoco.Renderer(model, 720, 1280), mujoco.Renderer(model, 480, 640)
+        self.link7, self.look = model.body('fr3_link7').id, None
+        self.cams = {}
+        self.fixed = set()
+        for spec in os.environ.get('GRASP_SIM_VIDEO_CAMS', 'scena:2.0:90:-14:0.45:-0.05:0.35,presa:0.85:90:-22').split(','):
+            name, *v = spec.split(':')
+            v = [float(x) for x in v]
+            dist, az, el = v[:3]
+            c = mujoco.MjvCamera()
+            if len(v) == 6:
+                c.lookat[:] = v[3:]
+                self.fixed.add(name)
+            c.type, c.distance, c.azimuth, c.elevation = mujoco.mjtCamera.mjCAMERA_FREE, dist, az, el
+            self.cams[name] = c
+        os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+        code = cv2.VideoWriter_fourcc(*'mp4v')
+        self.w = {n: cv2.VideoWriter(f'{path}_{n}.mp4', code, self.fps, size) for n, size in [(n, (1280, 720)) for n in self.cams] + [('d405', (640, 480))]}
+        self.meta = open(path + '.csv', 'w', encoding='utf-8')
+        self.meta.write('frame,sim_t,offer,phase\n')
+        self.next_t, self.n = 0.0, 0
+
+    def tick(self):
+        d = self.d
+        if d.time < self.next_t:
+            return
+        self.next_t += 1.0 / self.fps
+        wrist = d.xpos[self.link7].copy()
+        hand = self.world.hand[0] if self.world.hand is not None else wrist
+        tgt = 0.5 * (wrist + np.asarray(hand, float))
+        self.look = tgt if self.look is None else self.look + 0.05 * (tgt - self.look)
+        for name in self.cams:
+            if name not in self.fixed:
+                self.cams[name].lookat[:] = self.look
+        for name, r, cam in [(n, self.big, c) for n, c in self.cams.items()] + [('d405', self.small, 'd405')]:
+            r.update_scene(d, camera=cam)
+            img = self.cv2.cvtColor(r.render(), self.cv2.COLOR_RGB2BGR)
+            # the empty background is pure black: light grey in the video (large areas only, never a dark detail of the scene)
+            k, lab, st, _ = self.cv2.connectedComponentsWithStats((img.max(2) == 0).astype(np.uint8), connectivity=4)
+            for j in range(1, k):
+                if st[j, self.cv2.CC_STAT_AREA] > 3000:
+                    img[lab == j] = (236, 232, 228)
+            self.w[name].write(img)
+        ov = self.world.overlay
+        self.meta.write(f'{self.n},{d.time:.3f},"{ov.get("offer", "")}",{ov.get("phase", "")}\n')
+        self.n += 1
+        if self.n % 50 == 0:
+            self.meta.flush()
+
+    def close(self):
+        for w in self.w.values():
+            w.release()
+        self.meta.close()
+
+
 def main():
     # 9/12: the GIL hand-over interval between the physics loop and the ROS executor thread (Python's default 5 ms let the
     # executor's callbacks hold the loop for whole milliseconds at 1 kHz); GRASP_SIM_SWITCH_S to change it
@@ -2171,6 +2263,8 @@ def main():
         renderers = make_renderers_()
     world.get_logger().info('MuJoCo world ready (FR3, D455, D405, ' + ', '.join(scene.OBJECTS) + ')')
     VREC = VideoRec(model, data, world, os.environ['GRASP_SIM_VIDEO']) if os.environ.get('GRASP_SIM_VIDEO') else None   # 11/12
+    if os.environ.get('GRASP_SIM_VIDEO_HD'):
+        VREC = VideoHD(model, data, world, os.environ['GRASP_SIM_VIDEO_HD'])
 
     wall0, step, next_camera = time.perf_counter(), 0, 0.0
     next_cam = {n: 0.0 for n in scene.CAMERAS}

@@ -716,11 +716,71 @@ def _grips():
     return grips
 
 
+NATURAL = os.environ.get('GRASP_SIM_NATURAL', '0') == '1'   # 23/12: the offers held as a person holds them (human/natural.py); off = as before
+
+
+_PLANE = {}
+
+
+def mirror_plane(name):
+    """The reflection (diagonal, object frame) that leaves this object as it is: the left hand's grip is the right one's mirror image, and so
+    must the object be (a T-shaped one mirrored across the wrong plane was held in the air)."""
+    if name not in _PLANE:
+        P = object_points(name, 500)
+        err = {}
+        for k in (1, 0, 2):
+            S = np.ones(3)
+            S[k] = -1.0
+            err[k] = max(abs(float(object_distance(name, q * S)) - float(object_distance(name, q))) for q in P[::2])   # (points inside another part count too)
+        k = 1 if err[1] < 0.0015 else min(err, key=err.get)
+        S = np.ones(3)
+        S[k] = -1.0
+        _PLANE[name] = np.diag(S), err[k]
+    return _PLANE[name][0]
+
+
+def natural_offer(name, mode, side, rng):
+    """Put the natural grip of this object (human/natural.py) in OFFER and return it, or None."""
+    G = _grips()
+    import natural
+    up = name in G.UPRIGHT
+    pl = natural.place(name, OBJECTS[name]['parts'], object_points(name, 500), mode, rng, upright=up, near_z=U_PINCH)
+    if pl is None:
+        return None
+    M = np.diag([1.0, -1.0, 1.0]) if side == 'l' else np.eye(3)
+    OFFER[name] = dict(posture=pl['posture'] + ('_l' if side == 'l' else ''), palm=pl['palm'], t=(M @ pl['t']).tolist(), R=(M @ pl['R'] @ (mirror_plane(name) if side == 'l' else M)).tolist(), mode=mode, side=side,
+                       skin=True, upright=pl['pose'] == 'fist', rigid=True, pose=pl['pose'], grip=(M @ pl['grip']).tolist(),
+                       chain={f: (np.asarray(c) @ M).tolist() for f, c in pl['chain'].items()}, thumb_axis=(np.linalg.det(M) * M @ pl['thumb_axis']).tolist())
+    return OFFER[name]
+
+
+def natural_lab(name, lo, rng):
+    """One of the user's lab offers (LAB_OFFERS) with the natural grip: where he stood and held it kept, the object in the hand and the hand's
+    orientation solved (the measured ones came from landmarks: centimetres off the fingers)."""
+    import twin_body as TB
+    G = _grips()
+    off = natural_offer(name, lo['mode'], lo.get('side', 'r'), rng)
+    if off is None:
+        return dict(lo)
+    side, up = off['side'], np.array([0.0, 0.0, 1.0])
+    f = np.asarray(lo['facing'], float)[:2] / np.linalg.norm(lo['facing'][:2])
+    fw, palm, R = np.r_[f, 0.0], np.asarray(lo['give'], float), np.asarray(lo['Rh'], float)
+    lat = np.cross(up, fw) * (1.0 if side == 'l' else -1.0)
+    sh = np.r_[np.asarray(lo['stand'], float)[:2], FLOOR_Z] + up * (TB.L['thigh'] + TB.L['shin'] + 0.07 + TB.L['torso'] * 0.96) + lat * TB.L['shoulder']
+    for _ in range(4):
+        el, wr, _ = TB.sagittal_arm(sh, fw, up, palm - R @ np.array([0.075, 0.0, 0.0]), TB.L['upper'], TB.L['fore'], medial=-lat)
+        R, _ang = G.solve_hand(off['pose'], side, sh, el, wr, f, upright=off['upright'], to=G.present_to(wr, f, side) if G.PRESENT and side == 'l' else None)
+    off.update(stand=lo['stand'], facing=lo['facing'], give=palm.tolist(), Rh=R.tolist(), wrist=[float(a) for a in _ang])
+    return dict(off)
+
+
 def offer_set(name, mode, side, rng):
     """Put this way in OFFER (left hand: the right hand's placement mirrored across the hand's xz plane); returns the dict or None.
     2/12: with the KUKA person, 'skin': the placement is on the visible hand (mujoco_world adds no skin offset), 'grip': where the thumb
     closes (hand frame), 'upright': a container (the world keeps its +z up whatever the wrist does)."""
     OFFER.pop(name, None)
+    if NATURAL:
+        return natural_offer(name, mode, side, rng)
     pl = _grips().place(name, mode, object_points(name, 400), rng)
     if pl is None:
         # Some handles and flat objects do not fit the generic section test.
@@ -774,9 +834,14 @@ def offer_pose_person(mode, side, rng, name=None):
     ty = max(PERSON_Y, edge - 0.165 - 0.047)
     up = np.array([0.0, 0.0, 1.0])
     upright = (name in G.UPRIGHT) if name else False
-    for _ in range(400):
+    if name and OFFER.get(name, {}).get('rigid'):   # 23/12: the natural grip's own way of facing the robot
+        mode, upright = OFFER[name]['pose'], OFFER[name]['upright']
+    natural_, best_ = bool(name and OFFER.get(name, {}).get('rigid')), None
+    for i_ in range(400):
         k = -1
         tx = float(rng.uniform(0.30, 0.85 if side == 'l' else 0.60))   # 2/12, 12:40 (the user): across the table, the offer in front of the robot; 10/12: the left hand from further along (OFFER_R_M)
+        if natural_ and side == 'l':   # 24/12: with a long object in the left hand no place up to 0.85 m was far enough from the robot's base: a person stands further along
+            tx = 0.60 + (tx - 0.30) * 0.42 / 0.55
         # 10/12/2026 (the user: "the arm at 90 deg to the robot, offering perpendicular to the table"): the person
         # faces straight across the table (+y), not the FR3's base (oblique by 30-55 deg)
         f = np.array([0.0, 1.0])
@@ -799,7 +864,11 @@ def offer_pose_person(mode, side, rng, name=None):
         el, wr, _ = TB.sagittal_arm(sh, fw, up, wr_t, TB.L['upper'], TB.L['fore'], medial=-(1.0 if side == 'l' else -1.0) * left)
         to = G.present_to(wr, f, side) if G.PRESENT and side == 'l' else None
         R, ang = G.solve_hand(mode, side, sh, el, wr, f, rng, upright=upright, to=to)
-        if G.pose_cost(mode, side, R, f, upright, to) > (10.0 if mode == 'palm' else 15.0):   # 2/12: this arm cannot do the pose: another
+        c_ = G.pose_cost(mode, side, R, f, upright, to)
+        if c_ > (10.0 if mode == 'palm' else 15.0) and not natural_:   # 2/12: this arm cannot do the pose: another
+            continue
+        c_ += 0.2 * max(0.0, abs(ang[2]) - 10.0) + 0.1 * max(0.0, abs(ang[1]) - 20.0)   # 24/12: natural = a comfortable wrist
+        if natural_ and best_ is not None and c_ >= best_[0]:
             continue
         palm = wr + R @ np.array([0.075, 0.0, 0.0])
         # 10/12/2026 (the user: "offered with the left hand it struggles"; cup runs 10m-10s: left 2/14, right 10/15): the left hand
@@ -814,8 +883,19 @@ def offer_pose_person(mode, side, rng, name=None):
         # 10/12 15:30 (A/B: a cup offered with the palm 77 cm out, past the observer's observer_max_base_m 0.75, never seen as an
         # offer): the palm itself within r_hi too (the lab's p95 72 cm)
         if r_lo <= np.hypot(oc[0], oc[1]) <= r_hi and np.hypot(palm[0], palm[1]) <= r_hi and palm[1] >= edge + 0.05 and 0.15 <= palm[2] <= 0.55:
-            return dict(stand=[tx, ty], facing=f.tolist(), palm=palm, R=R, angles=ang, sample=k, sh=sh, el=el, wr=wr)
-    return None
+            got = dict(stand=[tx, ty], facing=f.tolist(), palm=palm, R=R, angles=ang, sample=k, sh=sh, el=el, wr=wr)
+            if natural_:   # 24/12: the wrist's angles go with the offer: the world starts from them, not from a solution of its own on the resting arm
+                got['wrist'] = [float(a) for a in ang]
+            if not natural_ or c_ < (6.0 if mode == 'palm' else 8.0):
+                OFFER.get(name, {}).update(wrist=got['wrist']) if natural_ else None
+                return got
+            best_ = (c_, got)
+        if natural_ and best_ is not None and i_ >= 60:                  # the most comfortable of 60 arms when none is at ease
+            break
+    if best_ is None:
+        return None
+    OFFER[name].update(wrist=best_[1]['wrist'])
+    return best_[1]
     P, Rs = _OFFER_POSES[f'palm_{side}'], _OFFER_POSES[f'R_{side}']
     nz = Rs[:, 2, 2]
     thumb = (-1.0 if side == 'r' else 1.0) * Rs[:, 2, 1]

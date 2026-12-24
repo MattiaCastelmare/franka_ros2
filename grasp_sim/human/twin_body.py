@@ -1089,6 +1089,19 @@ class TwinBody:
         closes AROUND the object, resting on its surface; 'open' and 'fist' as before, but never inside it."""
         side = getattr(self, 'side_now', 'l')
         self.palm_pose = (np.asarray(palm, float).copy(), np.asarray(Rh, float).copy())
+        given = getattr(self, 'given_chain', None)   # 23/12: the grip solved on the skin (natural.py): (joints per finger, the thumb's bend axis), hand frame
+        if given is not None and hand == 'hold':
+            import natural
+            self.seg_ref = Rh[:, 1]
+            self.chain_pts = {}
+            for fname, c in given[0].items():
+                pts = [palm + Rh @ np.asarray(q, float) for q in c]
+                self.chain_pts[fname] = [np.array(q, float) for q in pts]
+                for k in range(3):
+                    ref = None if fname != 'thumb' else Rh @ natural.thumb_ref_side(np.asarray(c[k], float), np.asarray(c[k + 1], float), np.asarray(given[1], float), side)
+                    self._seg(d, f'f_{fname}_{k}', pts[k], pts[k + 1], ref)
+            self.skin_hands(d, side, palm, Rh)
+            return
         self.seg_ref = Rh[:, 1]   # 26/11: the fingers' twist (the skin's binding)
         c_max = CURL['fist'] if hand in ('hold', 'fist') else CURL.get(hand, CURL['open'])
         # 26/11 (the user: "held tight in the fist the robot never finds a grasp: the object raised between the thumb and the other four
